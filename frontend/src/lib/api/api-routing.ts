@@ -1,3 +1,7 @@
+export function publicEventPath(slug: string) {
+  return `/e/${encodeURIComponent(slug)}`
+}
+
 export interface ApiRoutingConfig {
   workersUrl?: string
 }
@@ -17,6 +21,9 @@ interface WorkersRoute {
 }
 
 export const WORKERS_READ_ROUTES: readonly WorkersRoute[] = [
+  { method: "GET", path: /^\/api\/v1\/events\/[A-Za-z0-9]{24}$/, samplePath: "/api/v1/events/ExampleEventToken1234567" },
+  { method: "GET", path: /^\/api\/v1\/events\/[A-Za-z0-9]{24}\/registrations$/, samplePath: "/api/v1/events/ExampleEventToken1234567/registrations" },
+  { method: "GET", path: /^\/api\/v1\/calendar\/events\/\d+\/registration$/, samplePath: "/api/v1/calendar/events/7/registration" },
   { method: "GET", path: /^\/api\/v1\/projects\/\d+\/status_options$/, samplePath: "/api/v1/projects/42/status_options" },
   { method: "GET", path: /^\/api\/v1\/calendar-list-invites\/[^/]+$/, samplePath: "/api/v1/calendar-list-invites/inviteToken" },
   { method: "GET", path: /^\/api\/v1\/calendar\/lists\/\d+\/members$/, samplePath: "/api/v1/calendar/lists/7/members" },
@@ -68,6 +75,9 @@ export const WORKERS_READ_ROUTES: readonly WorkersRoute[] = [
 ]
 
 export const WORKERS_WRITE_ROUTES: readonly WorkersRoute[] = [
+  { method: "PATCH", path: /^\/api\/v1\/calendar\/events\/\d+\/registration$/, samplePath: "/api/v1/calendar/events/7/registration" },
+  { method: "POST", path: /^\/api\/v1\/events\/[A-Za-z0-9]{24}\/registrations$/, samplePath: "/api/v1/events/ExampleEventToken1234567/registrations" },
+  { method: "DELETE", path: /^\/api\/v1\/events\/[A-Za-z0-9]{24}\/registrations$/, samplePath: "/api/v1/events/ExampleEventToken1234567/registrations" },
   { method: "DELETE", path: /^\/api\/v1\/account$/, samplePath: "/api/v1/account" },
   { method: "POST", path: /^\/api\/v1\/account\/rejoin$/, samplePath: "/api/v1/account/rejoin" },
   { method: "PATCH", path: /^\/api\/v1\/me$/, samplePath: "/api/v1/me" },

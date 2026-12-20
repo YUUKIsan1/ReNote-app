@@ -1,5 +1,6 @@
 "use client"
 
+import { EventRegistrationSettings } from "./EventRegistrationSettings"
 import { EventMemos } from "./CalendarMemos"
 import { useState } from "react"
 import { Check, Plus, Tag, X } from "lucide-react"
@@ -331,6 +332,9 @@ export function EditEventPanel({
           </div>
         </div>
 
+        {editingEvent.event.can_edit && editingEvent.event.can_manage_registration && (
+          <EventRegistrationSettings key={editingEvent.event.id} id={editingEvent.event.id} />
+        )}
         <EventMemos event={editingEvent.event} />
         <div className="mt-5 flex justify-end gap-2">
           <button

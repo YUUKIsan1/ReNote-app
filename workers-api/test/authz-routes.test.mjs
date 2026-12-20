@@ -20,6 +20,9 @@ import test from "node:test";
 const CLASSES = new Set(["internal", "public", "authenticated", "owner", "member", "boundary"]);
 
 const ROUTE_CLASSES = new Map([
+  ["/api/v1/events/:param", "public"],
+  ["/api/v1/events/:param/registrations", "authenticated"],
+  ["/api/v1/calendar/events/:id/registration", "owner"],
   ["/api/v1/calendar-list-invites/:param/join", "boundary"],
   ["/api/v1/calendar-list-invites/:param", "boundary"],
   ["/api/v1/calendar/lists/:id/memos", "member"],
@@ -152,6 +155,9 @@ test("every classification uses a known class", () => {
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 const ROUTE_CONTRACTS = new Map([
+  ["/api/v1/events/:param", ["authz-event-registrations.test.mjs: publication is creator-only and disabled links stop working without losing seats"]],
+  ["/api/v1/events/:param/registrations", ["authz-event-registrations.test.mjs: concurrent last seat, idempotence, cancellation, reactivation, cutoff and withdrawal"]],
+  ["/api/v1/calendar/events/:id/registration", ["authz-event-registrations.test.mjs: publication is creator-only and disabled links stop working without losing seats"]],
   ["/api/v1/calendar-list-invites/:param/join", [
     "worker.test.mjs: calendar sharing requires authentication and handles invite and member operations",
     "authz-calendar-sharing.test.mjs: calendar invite management, simultaneous joins, revocation and repeat joins",
