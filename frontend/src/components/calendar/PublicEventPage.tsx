@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react"
 import { ArrowUpRight, CalendarDays, Check, Download, MapPin, Video } from "lucide-react"
+import EventNotFound from "./EventNotFound"
 import { ReNoteMark } from "@/components/layout/ReNoteMark"
 import { ApiException } from "@/lib/api/client"
 import { createSupabaseBrowserClient } from "@/lib/supabase/client"
@@ -38,6 +39,7 @@ function EventDetail({ event, slug, viewer }: { event: PublicEvent; slug: string
   const [seat, setSeat] = useState<Seat | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
+  const [revision, setRevision] = useState(0)
   const [gone, setGone] = useState(false)
   const { day, hours } = eventTime(event)
   const { host } = event
@@ -63,7 +65,7 @@ function EventDetail({ event, slug, viewer }: { event: PublicEvent; slug: string
       else setError("申し込み状況を取得できませんでした")
     })
     return () => { active = false }
-  }, [viewer, slug])
+  }, [viewer, slug, revision])
 
   async function change() {
     if (busy || !viewer || !seat) return
@@ -80,7 +82,7 @@ function EventDetail({ event, slug, viewer }: { event: PublicEvent; slug: string
     } finally { setBusy(false) }
   }
 
-  if (gone) return <main className="px-5 py-24 text-center">イベントが見つかりません</main>
+  if (gone) return <EventNotFound />
   const disabled = ended || remaining === 0
   return (
     <main className="min-h-dvh bg-primary text-text-primary">
@@ -127,7 +129,7 @@ function EventDetail({ event, slug, viewer }: { event: PublicEvent; slug: string
             : seat?.registered ? <>
               <p role="status" className="flex items-center justify-center gap-2 font-semibold text-brand"><Check size={20} />申し込み済み</p>
               <button type="button" className="min-h-11 text-sm text-text-secondary underline" disabled={busy} onClick={change}>申し込みをキャンセル</button>
-            </> : !seat && error ? <button type="button" onClick={() => window.location.reload()} className={primary}>再読み込み</button>
+            </> : !seat && error ? <button type="button" onClick={() => { setError(""); setRevision(v => v + 1) }} className={primary}>再読み込み</button>
             : viewer === undefined || (viewer && !seat) ? <button className={primary} disabled>確認中…</button>
             : !viewer ? <a href={login} className={primary}>{disabled ? "ログインして申し込み状況を確認" : "ログインして申し込む"}</a>
             : <button className={primary} type="button" disabled={disabled || busy} onClick={change}>

@@ -1,5 +1,5 @@
 /**
- * Soft fallback for `app/loading.tsx`.
+ * Soft fallback for page content in AppShell.
  * Prefer a content-shaped skeleton over a full-page progress bar so route
  * transitions don't feel like a blocking wait on top of client data fetches.
  */

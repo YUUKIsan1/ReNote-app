@@ -1,5 +1,4 @@
 import { NextResponse, type NextRequest } from "next/server"
-import { readPublicEvent } from "@/lib/api/public-event"
 import { createLoginPath, isPublicReaderPath } from "@/lib/auth/redirects"
 import { isPublicPolicyPath } from "@/lib/public-routes"
 import { updateSession } from "@/lib/supabase/proxy"
@@ -37,21 +36,6 @@ function isPublicPath(pathname: string) {
 
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl
-  // The root loading boundary streams a 200 before the page can call notFound().
-  // Resolve direct document requests before streaming. RSC navigation uses the page.
-  if (pathname.startsWith("/e/") && !request.headers.has("rsc")) {
-    const event = await readPublicEvent(pathname.slice(3))
-    if (!event) {
-      return new NextResponse("イベントが見つかりません。リンクが間違っているか、公開が停止されています。", {
-        status: 404,
-        headers: {
-          "Content-Type": "text/plain; charset=utf-8",
-          "Cache-Control": "private, no-store",
-          "X-Robots-Tag": "noindex",
-        },
-      })
-    }
-  }
   if (isPublicPath(pathname)) {
     return NextResponse.next()
   }

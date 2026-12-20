@@ -20,6 +20,7 @@ import { createSupabaseBrowserClient } from "@/lib/supabase/client"
 import { useIsDesktop } from "@/lib/use-is-desktop"
 import { JournalReminderProvider } from "@/components/journal/JournalReminderProvider"
 import { isShelllessPath } from "@/lib/app-shell-paths"
+import { RouteLoadingSkeleton } from "@/components/common/RouteLoadingSkeleton"
 import { OutboxStatusBar } from "@/components/common/OutboxStatusBar"
 
 const CreateFab = dynamic(
@@ -72,8 +73,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     }
   }, [isShelllessPage])
 
+  // A streaming fallback would send HTTP 200 before the event lookup can
+  // return notFound(). Keep the loading skeleton for all other routes.
+  const content = pathname.startsWith("/e/") ? children : (
+    <Suspense fallback={<RouteLoadingSkeleton />}>{children}</Suspense>
+  )
   if (isShelllessPage) {
-    return <>{children}</>
+    return <>{content}</>
   }
 
   // Only public reader routes start locked while the session is unresolved.
@@ -119,7 +125,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     aria-hidden
                     className="pointer-events-none fixed inset-x-0 top-14 h-64 bg-[radial-gradient(circle_at_70%_0%,rgba(130,213,170,0.07),transparent_48%)] md:top-[3.75rem]"
                   />
-                  {children}
+                  {content}
                 </main>
               </div>
               {!isGuest ? (
