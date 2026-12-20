@@ -1508,7 +1508,7 @@ test("reply results require a live owned document and the original grant, even i
   await create({ reply_to_request_id: root.id });
   assert.equal((await read()).reply_to_result_id, f.documentId);
 
-  const other = await f.user("other_reply_owner");
+  const other = await f.user("reply_other");
   await f.client.query("RESET ROLE");
   const project = await seedProject(f.client, other.id);
   await f.client.query(`SET ROLE ${f.role}`);
