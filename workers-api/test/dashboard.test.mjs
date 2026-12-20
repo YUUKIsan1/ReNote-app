@@ -100,8 +100,9 @@ test("dashboard full preserves Rails envelopes, limits, and insight priority", a
 
 test("dashboard announcements are owned by the Workers contract", () => {
   const ids = OPERATOR_ANNOUNCEMENTS.map((item) => item.id);
-  assert.deepEqual(ids.slice(0, 20), [
+  assert.deepEqual(ids.slice(0, 21), [
     "beta-feedback",
+    "update-20261220-calendar-sharing-memos",
     "update-20261210-mobile-calendar-history",
     "update-20261208-bot-request-composer",
     "update-20261206-item-history-bot-choice",
@@ -123,7 +124,13 @@ test("dashboard announcements are owned by the Workers contract", () => {
     "update-20261018-update-prompt-app-only",
   ]);
   assert.equal(new Set(ids).size, ids.length);
+  const sharing = OPERATOR_ANNOUNCEMENTS.find((item) => item.id === "update-20261220-calendar-sharing-memos");
+  assert.equal(sharing.title, "アップデート情報");
+  assert.equal(sharing.href, "/calendar");
+  assert.equal(sharing.published_at, "2026-12-20T19:15:00+09:00");
+  assert.equal(sharing.body, "「予定ラベル」から招待リンクを送り、相手1人と予定を共有できるようになりました。共有したラベルでは、お互いに予定のタイトルと説明を確認できます。予定ラベルや個々の予定にメモを残せます。予定の参加者も、その予定のメモを読んだり書いたりできます。");
   const calendarHistory = OPERATOR_ANNOUNCEMENTS.find((item) => item.id === "update-20261210-mobile-calendar-history");
+  assert.ok(Date.parse(sharing.published_at) > Date.parse(calendarHistory.published_at));
   assert.equal(calendarHistory.title, "アップデート情報");
   assert.equal(calendarHistory.href, "/calendar");
   assert.equal(calendarHistory.published_at, "2026-12-10T08:00:00+09:00");
@@ -217,7 +224,7 @@ test("dashboard announcements are owned by the Workers contract", () => {
   assert.ok(Number.isFinite(Date.parse(botPanel.published_at)));
   assert.ok(Date.parse(botPanel.published_at) > Date.parse(OPERATOR_ANNOUNCEMENTS.find((item) => item.id === "update-20261115-bot-request-copy").published_at));
   assert.doesNotMatch(botPanel.body, /初期状態では渡しません|渡すかを選べます/);
-  const ANN = OPERATOR_ANNOUNCEMENTS.filter((item) => !["update-20261210-mobile-calendar-history", "update-20261208-bot-request-composer", "update-20261206-item-history-bot-choice", "update-20261205-bot-request-history", "update-20261129-sheets-bot-request", "update-20261127-bot-request-guidance", "update-20261126-mascot-memo", "update-20261124-bot-mascot", "update-20261124-task-bot-entry", "update-20261123-project-create-delete", "update-20261122-project-ui-completion", "update-20261119-muse-request-core", "update-20261119-bot-request-panel"].includes(item.id));
+  const ANN = [OPERATOR_ANNOUNCEMENTS[0], ...OPERATOR_ANNOUNCEMENTS.slice(ids.indexOf("update-20261115-bot-request-copy"))];
   assert.equal(ANN[1].title, "アップデート情報");
 
   assert.equal(ANN[1].body, "Botへの依頼を保存したあとの案内を、依頼したBotへ確認を頼む文言にしました。Documentでは、タイトルと保存本文を渡すかを選べます。初期状態では渡しません。");
