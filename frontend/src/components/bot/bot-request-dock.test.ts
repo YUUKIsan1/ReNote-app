@@ -865,6 +865,10 @@ test("prompt helpers, references and output choices use only the visible instruc
   try {
     await openDock(ui)
     await enterInstruction(ui.container, "要点を確認")
+    await ui.click("対象読者・狙い")
+    await ui.click("避けたいこと（NG）")
+    assert.equal(ui.container.querySelector("textarea")!.value, "要点を確認\n\n対象読者：\n狙い：\n\n避けたいこと（NG）：")
+    await enterInstruction(ui.container, "要点を確認")
     await ui.click("誤字・ファクトチェック")
     assert.match(ui.container.querySelector("textarea")!.value, /要点を確認\n\n誤字や表記/)
     const output = [...ui.container.querySelectorAll("select")].find(node => node.closest("label")?.textContent?.startsWith("出力形式"))!
@@ -914,6 +918,10 @@ test("1000-character overflow is visible and helpers never truncate the instruct
   try {
     await openDock(ui)
     await enterInstruction(ui.container, "あ".repeat(1000))
+    await ui.click("対象読者・狙い")
+    await ui.click("避けたいこと（NG）")
+    assert.equal(ui.container.querySelector("textarea")!.value, "あ".repeat(1000))
+    assert.match(ui.container.textContent!, /追加すると1,000文字を超えます/)
     await ui.click("競合調査・論点整理")
     assert.equal(ui.container.querySelector("textarea")!.value, "あ".repeat(1000))
     assert.match(ui.container.textContent!, /追加すると1,000文字を超えます/)

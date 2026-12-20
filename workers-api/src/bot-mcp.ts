@@ -29,7 +29,9 @@ import {
   draftWriteSchema,
   linkedDraftWriteSchema,
   linkedRequestIdHint,
-  LinkedRequestIdMismatch,
+  botWriteHint,
+  draftToolBody,
+  sectionToolBody,
   linkedStatusWriteSchema,
   statusWriteSchema,
   runBotWrite,
@@ -43,7 +45,7 @@ import {
 import type { AuditEntry } from "./audit.ts";
 import { errorResponse } from "./http.ts";
 import { rateLimitedResponse } from "./rate-limit.ts";
-import type { Env, RateLimitBinding } from "./types.ts";
+import type { BotSession, Env, RateLimitBinding } from "./types.ts";
 
 const MAX_REQUEST = 128 * 1024;
 const MAX_RESULT = 64 * 1024;
@@ -68,11 +70,59 @@ const failedTool = (message: string) => ({
   isError: true,
   content: [{ type: "text" as const, text: message }],
 });
-function failedWrite(error: unknown) {
-  const result = failedTool(error instanceof BotWriteError ? error.code : "Write is unavailable");
-  if (error instanceof LinkedRequestIdMismatch) {
-    result.content.push({ type: "text", text: linkedRequestIdHint });
+// Registration and guidance share the verified grant, not the client's requested scopes.
+function capabilities(env: Env, { scopes }: BotSession) {
+  const documents = mcpDocumentReadsEnabled(env) && scopes.includes("documents:read");
+  const writes = botWritesEnabled(env);
+  const requests = mcpBotRequestsEnabled(env) && validCursorSecret(env.MCP_CURSOR_SECRET);
+  const send = mcpBotRequestCreateEnabled(env) && scopes.includes("bot_requests:create");
+  const received = requests && scopes.includes("bot_requests:read");
+  return {
+    tasks: mcpReadsEnabled(env) && scopes.includes("tasks:read"),
+    resume: mcpReadsEnabled(env) && scopes.includes("resume:read"),
+    documents, style: documents && env.MCP_STYLE_NOTE_ENABLED === "true",
+    received, send, sent: requests && send,
+    replies: received && botRequestConversationsEnabled(env),
+    draft: writes && scopes.includes("documents:draft:create"),
+    status: writes && scopes.includes("tasks:status:update"),
+    append: mcpDocumentAppendEnabled(env) && scopes.includes("documents:append"),
+  };
+}
+type Capabilities = ReturnType<typeof capabilities>;
+
+function workflow(c: Capabilities) {
+  const steps = ["公開・承認は行わず、判断は利用者に委ねてください。"];
+  if (c.style) steps.push("作成・修正の前に最初にget_style_noteを読み、style_note・metrics・recent_feedbackを反映してください。");
+  if (c.received) {
+    steps.push("list_bot_requestsで未処理の依頼を確認してください。");
+    if (c.documents) {
+      if (c.replies) steps.push("返信・やり直しにreply_to_result_idがあれば、get_documentで前回の下書きを読んでから修正してください。");
+      steps.push("instruction内の参考資料：[...](/documents/<id>)もget_documentで確認してください。");
+    } else if (c.replies) steps.push("reply_to_result_idは前回の下書きIDです。本文が必要なら利用者に確認してください。");
+    const tools = [c.draft && "create_document_draft", c.status && "set_task_status"].filter(Boolean);
+    if (tools.length) steps.push(`依頼完了時は${tools.join("または")}に、同じ依頼のidをbot_request_id、write_request_idをrequest_idとして組で渡してください。`);
   }
+  const flags = [
+    (c.tasks || c.resume || c.documents) && "truncated",
+    c.received && "source_snapshot_truncated",
+    c.documents && c.append && "body_omitted",
+  ].filter(Boolean);
+  if (flags.length) steps.push(`${flags.join("・")}がtrueなら全文として扱わず、${c.documents ? "必要な本文をget_documentで補うか、" : ""}利用者に確認してください。`);
+  if (c.append) steps.push(`${c.style ? "スタイルノートへの" : ""}学びは自動上書きせず、append_document_sectionで末尾に「Botの学び（提案）」として追記し、本人の判断に委ねてください。`);
+  return steps.join("\n");
+}
+
+function failedWrite(error: unknown, tool: Parameters<typeof botWriteHint>[1], available: Capabilities) {
+  // Only the byte/length limits are deferred from the SDK to the strict write schemas.
+  if ((tool === "create_document_draft" || tool === "append_document_section") &&
+      error instanceof z.ZodError && error.issues.some(issue => issue.path[0] === "body" &&
+        (issue.code === "too_big" || issue.code === "custom"))) {
+    error = new BotWriteError("document_too_large");
+  }
+  if (!(error instanceof BotWriteError)) return failedTool("Write is unavailable");
+  const result = failedTool(error.code);
+  const hint = botWriteHint(error, tool, available);
+  if (hint) result.content.push({ type: "text", text: hint });
   return result;
 }
 const unavailable = () =>
@@ -233,13 +283,15 @@ async function serve(
     if (observation) observation.connectionChecked = true;
     const handler = createMcpHandler(
       () => {
-        const server = new McpServer({ name: "ReNote", version: "1.0.0" });
+        const can = capabilities(env, session);
+        const instructions = workflow(can);
+        const server = new McpServer({ name: "ReNote", version: "1.0.0" }, { instructions });
         const annotations = {
           readOnlyHint: true,
           destructiveHint: false,
           openWorldHint: false,
         };
-        if (mcpReadsEnabled(env) && session.scopes.includes("tasks:read"))
+        if (can.tasks)
           server.registerTool(
             "list_tasks",
             {
@@ -280,7 +332,7 @@ async function serve(
               }
             },
           );
-        if (mcpReadsEnabled(env) && session.scopes.includes("resume:read"))
+        if (can.resume)
           server.registerTool(
             "get_resume_cards",
             {
@@ -298,7 +350,7 @@ async function serve(
               }
             },
           );
-        if (mcpDocumentReadsEnabled(env) && session.scopes.includes("documents:read")) {
+        if (can.documents) {
           server.registerTool("list_documents", {
             description: "本人所有Documentの一覧。既定は下書き。タイトル最大200文字と更新時刻を返し、本文・要約は含まない。",
             inputSchema: documentListSchema, annotations,
@@ -316,7 +368,7 @@ async function serve(
             }
           });
           server.registerTool("get_document", {
-            description: "documents:readで本人所有Document 1件の本文を読む。別の接続が作った下書きも対象。本文はUTF-8で64KiBまで。追記フラグONかつdocuments:appendありの場合、有効なシートにはsheet（revision・row_count・columnsのID/名前/型/選択肢）も返す。sheetにセル値は含めない。大きいシート本文、またはJSON変換後のシート応答が大きい場合は、本文を短縮せず省きbody_omitted=true・元のbody_bytes・sheetを返す。省略した本文を読んだものとして扱わない。それ以外の大きい本文は拒否する。",
+            description: "documents:readで本人所有Document 1件の本文を読む。別の接続が作った下書きも対象。本文はUTF-8で64KiBまで。" + (can.append ? "documents:appendありの場合、有効なシートにはsheet（revision・row_count・columnsのID/名前/型/選択肢）も返す。sheetにセル値は含めない。大きいシート本文、またはJSON変換後のシート応答が大きい場合は、本文を短縮せず省きbody_omitted=true・元のbody_bytes・sheetを返す。省略した本文を読んだものとして扱わない。それ以外の大きい本文は拒否する。" : ""),
             inputSchema: documentGetSchema, annotations,
           }, async input => {
             try {
@@ -329,13 +381,17 @@ async function serve(
                 return textResult({ ...document, body: undefined, body_omitted: true });
               return result;
             } catch (error) {
-              return failedTool(error instanceof BotDocumentError ? error.code : "Document data is unavailable");
+              if (!(error instanceof BotDocumentError)) return failedTool("Document data is unavailable");
+              const failure = failedTool(error.code);
+              if (error.code === "document_too_large")
+                failure.content.push({ type: "text", text: "本文が64KiBを超えるため読めません。必要な範囲を利用者に確認してください。" });
+              return failure;
             }
           });
         }
-        if (mcpDocumentReadsEnabled(env) && env.MCP_STYLE_NOTE_ENABLED === "true" && session.scopes.includes("documents:read"))
+        if (can.style)
           server.registerTool("get_style_note", {
-            description: "最初に読む本人のスタイルノート・数字の元・直近20件の判断。参照先は本人の保存済み設定から引く。style_noteのbodyはUTF-8で16KiBまで、body_bytesは元の長さ。truncated=trueの本文を全文として扱わない。metricsは列名と保存順末尾の新しい20行（新しい順）、columnsとrowsのJSON合計16KiBまで完全行で返す。original_bytesは選んだ20行と列の元バイト数、truncated=trueなら一部行を省略。未設定・SQL未準備はnull、判断の列が未適用なら空配列。学びの書戻しは自動上書きせず、許可済みappend_document_sectionで『Botの学び（提案）』を追記し本人が判断する。",
+            description: "最初に読む本人のスタイルノート・数字の元・直近20件の判断。参照先は本人の保存済み設定から引く。style_noteのbodyはUTF-8で16KiBまで、body_bytesは元の長さ。truncated=trueの本文を全文として扱わない。metricsは列名と保存順末尾の新しい20行（新しい順）、columnsとrowsのJSON合計16KiBまで完全行で返す。original_bytesは選んだ20行と列の元バイト数、truncated=trueなら一部行を省略。未設定・SQL未準備はnull、判断の列が未適用なら空配列。" + (can.append ? "学びの書戻しは自動上書きせず、許可済みappend_document_sectionで『Botの学び（提案）』を追記し本人が判断する。" : ""),
             inputSchema: z.strictObject({}), annotations,
           }, async () => {
             try { signal.throwIfAborted(); const result = await queryBotStyleNote(client, session); signal.throwIfAborted(); return textResult(result); }
@@ -345,12 +401,16 @@ async function serve(
         const requestReadSchema = overnightRequests
           ? mcpBotRequestCreateEnabled(env) ? overnightBotRequestExchangeReadSchema : overnightBotRequestReadSchema
           : mcpBotRequestCreateEnabled(env) ? botRequestExchangeReadSchema : botRequestReadSchema;
-        if (mcpBotRequestsEnabled(env) && (session.scopes.includes("bot_requests:read") || (mcpBotRequestCreateEnabled(env) && session.scopes.includes("bot_requests:create"))) && validCursorSecret(env.MCP_CURSOR_SECRET))
+        if (can.received || can.sent)
           server.registerTool(
             "list_bot_requests",
             {
               description:
-                (mcpBotRequestCreateEnabled(env) ? "direction=receivedはこの接続宛ての依頼。direction=sentとview=completedは、この接続が作成した依頼の完了とresult_id。" : "この接続の依頼だけを取得する。未処理か、この接続の完了履歴。") + "受信側もview=completedではresult_idとresult_statusを返す。result_statusは依頼完了時点の値で、その後の変更は反映されない。結果が削除済みまたは本人の対象外ならresult_idはnull。ユーザーや接続は指定できない。" + (overnightRequests ? "mode=overnightは「朝までに」の依頼だけを古い順に返す（指定しなければ従来どおり新しい順）。" : "") + "本人が明示的にTask/Documentを添付した依頼は、タイトルと保存本文（最大16KiB）を含む。Task本文は目的・判断/問題/成果・作成時の説明だけで、関連資料は含まない。MCPから作る依頼は添付しない。instructionは常に全文。source_snapshot_truncatedがtrueのとき添付は先頭の一部だけで、source_snapshot_bytesが元のUTF-8長。その一部を全文として扱わない。Documentはget_documentを利用できる場合に開き直し、Taskの不足分やDocumentの読取権限がない場合は利用者へ確認する。取得しても状態は変えない。",
+                (mcpBotRequestCreateEnabled(env) ? "direction=receivedはこの接続宛ての依頼。direction=sentとview=completedは、この接続が作成した依頼の完了とresult_id。" : "この接続の依頼だけを取得する。未処理か、この接続の完了履歴。") + "受信側もview=completedではresult_idとresult_statusを返す。result_statusは依頼完了時点の値で、その後の変更は反映されない。結果が削除済みまたは本人の対象外ならresult_idはnull。ユーザーや接続は指定できない。" + (overnightRequests ? "mode=overnightは「朝までに」の依頼だけを古い順に返す（指定しなければ従来どおり新しい順）。" : "") + "本人が明示的にTask/Documentを添付した依頼は、タイトルと保存本文（最大16KiB）を含む。Task本文は目的・判断/問題/成果・作成時の説明だけで、関連資料は含まない。MCPから作る依頼は添付しない。instructionは常に全文。source_snapshot_truncatedがtrueのとき添付は先頭の一部だけで、source_snapshot_bytesが元のUTF-8長。その一部を全文として扱わない。" +
+                (can.documents ? "Documentはget_documentで開き直し、Taskの不足分は利用者へ確認する。" : "不足分は利用者へ確認する。") +
+                (can.replies ? "受信した返信のreply_to_result_idは前回の下書きのDocument ID。参照できない場合はnull。" +
+                  (can.documents ? "get_documentで読み直してから修正する。" : "本文が必要なら利用者に確認する。") : "") +
+                "取得しても状態は変えない。",
               inputSchema: requestReadSchema,
               annotations,
             },
@@ -372,7 +432,7 @@ async function serve(
               }
             },
           );
-        if (mcpBotRequestCreateEnabled(env) && session.scopes.includes("bot_requests:create"))
+        if (can.send)
           server.registerTool("create_bot_request", {
             description: "本人がMuse担当に固定した有効な接続へ、本人所有Task/Documentの依頼を保存する。自動添付は不可。本文は受信側が読取scopeで取得する。client_operation_idは同じ内容の再送で再利用。source読取scopeも必要。許可する操作は下書き作成と未着手/進行中の変更だけ。公開・承認は不可。保存は配送・完了ではなく、Museが取りに来る方式。",
             inputSchema: mcpBotRequestCreateSchema,
@@ -390,14 +450,14 @@ async function serve(
             }
           });
         if (botWritesEnabled(env)) {
-          if (session.scopes.includes("documents:draft:create"))
+          if (can.draft)
             server.registerTool(
               "create_document_draft",
               {
-                description: mcpBotRequestsEnabled(env)
+                description: can.received
                   ? "本人所有Projectまたは未所属のDocument下書きを作る。公開しない。同じrequest_idで再送する。bot_request_idを付けると、その依頼の結果保存と完了を同時に行う。" + linkedRequestIdHint
                   : "本人所有Projectまたは未所属のDocument下書きを作る。公開しない。同じrequest_idで再送する。",
-                inputSchema: mcpBotRequestsEnabled(env) ? linkedDraftWriteSchema : draftWriteSchema,
+                inputSchema: (can.received ? linkedDraftWriteSchema : draftWriteSchema).extend({ body: draftToolBody }),
                 annotations: {
                   readOnlyHint: false,
                   destructiveHint: false,
@@ -416,50 +476,48 @@ async function serve(
                       attemptId,
                       signal,
                       entry => audits.push(entry),
-                      { botRequestsEnabled: mcpBotRequestsEnabled(env), assigneesEnabled: botRequestAssigneesEnabled(env) },
+                      { botRequestsEnabled: can.received, assigneesEnabled: botRequestAssigneesEnabled(env) },
                     ),
                   );
                 } catch (error) {
-                  return failedWrite(error);
+                  return failedWrite(error, "create_document_draft", can);
                 }
               },
             );
-          if (mcpDocumentAppendEnabled(env) && session.scopes.includes("documents:append")) {
-            const appendOptions = { botRequestsEnabled: mcpBotRequestsEnabled(env), origins: frontendOrigins(env) };
+          if (can.append) {
+            const appendOptions = { botRequestsEnabled: can.received, origins: frontendOrigins(env) };
             const appendAnnotations = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false };
-            const appendFailure = (error: unknown) =>
-              failedTool(error instanceof BotWriteError ? error.code : "Write is unavailable");
             server.registerTool("append_sheet_rows", {
-              description: "本人所有の下書きシートの末尾に1〜20行を足す。既存の行は変更・削除しない。rowsの各行は{列ID: 値}で、列IDと型はget_documentのsheet.columnsを使う。expected_revisionはsheet.revision。合計200行や容量の上限を超える場合は短縮せず拒否する。同じrequest_idで再送する。" +
-                (mcpBotRequestsEnabled(env) ? "bot_request_idは確認だけに使い、依頼は完了しない。" : ""),
-              inputSchema: mcpBotRequestsEnabled(env) ? linkedSheetAppendSchema : sheetAppendSchema,
+              description: "本人所有の下書きシートの末尾に1〜20行を足す。既存の行は変更・削除しない。rowsの各行は{列ID: 値}で、" + (can.documents ? "列IDと型はget_documentのsheet.columnsを使う。" : "") + "expected_revisionはsheet.revision。合計200行や容量の上限を超える場合は短縮せず拒否する。同じrequest_idで再送する。" +
+                (can.received ? "bot_request_idは確認だけに使い、依頼は完了しない。" : ""),
+              inputSchema: can.received ? linkedSheetAppendSchema : sheetAppendSchema,
               annotations: appendAnnotations,
             }, async (input) => {
               try {
                 return textResult(await runBotAppend(client, session, "append_sheet_rows", input, attemptId, signal,
                   entry => audits.push(entry), appendOptions));
-              } catch (error) { return appendFailure(error); }
+              } catch (error) { return failedWrite(error, "append_sheet_rows", can); }
             });
             server.registerTool("append_document_section", {
-              description: "本人所有の下書きDocument（シート以外）の本文末尾に「## 見出し」と本文を足す。既存本文は書き換え・削除しない。expected_versionはget_documentのversion。本文は16KiBまで、追記後の本文が64KiBを超える場合は拒否。公開済みは不可。同じrequest_idで再送する。" +
-                (mcpBotRequestsEnabled(env) ? "bot_request_idは確認だけに使い、依頼は完了しない。" : ""),
-              inputSchema: mcpBotRequestsEnabled(env) ? linkedSectionAppendSchema : sectionAppendSchema,
+              description: "本人所有の下書きDocument（シート以外）の本文末尾に「## 見出し」と本文を足す。既存本文は書き換え・削除しない。expected_versionは" + (can.documents ? "get_documentの" : "最新の") + "version。本文は16KiBまで、追記後の本文が64KiBを超える場合は拒否。公開済みは不可。同じrequest_idで再送する。" +
+                (can.received ? "bot_request_idは確認だけに使い、依頼は完了しない。" : ""),
+              inputSchema: (can.received ? linkedSectionAppendSchema : sectionAppendSchema).extend({ body: sectionToolBody }),
               annotations: appendAnnotations,
             }, async (input) => {
               try {
                 return textResult(await runBotAppend(client, session, "append_document_section", input, attemptId, signal,
                   entry => audits.push(entry), appendOptions));
-              } catch (error) { return appendFailure(error); }
+              } catch (error) { return failedWrite(error, "append_document_section", can); }
             });
           }
-          if (session.scopes.includes("tasks:status:update"))
+          if (can.status)
             server.registerTool(
               "set_task_status",
               {
-                description: mcpBotRequestsEnabled(env)
+                description: can.received
                   ? "本人所有Taskを未着手・進行中の間で変更。expected_versionは依頼作成時の値。同じrequest_idで再送する。承認・公開は不可。bot_request_idを付けると、その依頼の結果保存と完了を同時に行う。" + linkedRequestIdHint
-                  : "本人所有Taskを未着手・進行中の間で変更。expected_versionはlist_tasksの値。同じrequest_idで再送する。承認・公開は不可。",
-                inputSchema: mcpBotRequestsEnabled(env) ? linkedStatusWriteSchema : statusWriteSchema,
+                  : "本人所有Taskを未着手・進行中の間で変更。expected_versionは" + (can.tasks ? "list_tasksの値。" : "最新の値。") + "同じrequest_idで再送する。承認・公開は不可。",
+                inputSchema: can.received ? linkedStatusWriteSchema : statusWriteSchema,
                 annotations: {
                   readOnlyHint: false,
                   destructiveHint: true,
@@ -478,11 +536,11 @@ async function serve(
                       attemptId,
                       signal,
                       entry => audits.push(entry),
-                      { botRequestsEnabled: mcpBotRequestsEnabled(env), assigneesEnabled: botRequestAssigneesEnabled(env) },
+                      { botRequestsEnabled: can.received, assigneesEnabled: botRequestAssigneesEnabled(env) },
                     ),
                   );
                 } catch (error) {
-                  return failedWrite(error);
+                  return failedWrite(error, "set_task_status", can);
                 }
               },
             );
