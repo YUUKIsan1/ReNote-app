@@ -1,0 +1,342 @@
+@import "tailwindcss";
+@import "@heroui/styles";
+
+@theme {
+  /* ReNote brand — shared with the landing page */
+  --color-brand: #82d5aa;
+  --color-brand-hover: #a0e1bf;
+  --color-brand-muted: rgba(130, 213, 170, 0.11);
+  --color-brand-light: #b2e5c9;
+  --color-brand-foreground: #0b0d0c;
+
+  /* HeroUI-inspired semantic surfaces */
+  --color-primary: #0b0d0c;
+  --color-secondary: #101310;
+  --color-card: #141815;
+  --color-hover: #1b211c;
+
+  /* Navigation surfaces */
+  --color-sidebar-bg: #0f120f;
+  --color-sidebar-panel: #141815;
+  --color-sidebar-active: #1b3024;
+  --color-sidebar-hover: #191e1a;
+  --color-sidebar-border: #292e2a;
+
+  /* Foreground */
+  --color-text-primary: #f1ede3;
+  --color-text-secondary: #b8bbb4;
+  --color-text-muted: #838983;
+
+  /* Separator */
+  --color-border-default: #292e2a;
+
+  /* Status */
+  --color-status-pending: #d5bd8c;
+  --color-status-running: #82d5aa;
+  --color-status-approved: #78b992;
+  --color-status-success: #78b992;
+  --color-status-revising: #d5bd8c;
+  --color-status-failed: #e68383;
+
+  /* Font */
+  --font-sans: "Inter", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", monospace;
+}
+
+:root {
+  color-scheme: dark;
+
+  /* HeroUI semantic bridge. ReNote tokens remain the product source of truth. */
+  --background: #0b0d0c;
+  --foreground: #f1ede3;
+  --surface: #141815;
+  --surface-foreground: #f1ede3;
+  --surface-secondary: #101310;
+  --surface-secondary-foreground: #f1ede3;
+  --surface-tertiary: #1b3024;
+  --surface-tertiary-foreground: #f1ede3;
+  --overlay: #141815;
+  --overlay-foreground: #f1ede3;
+  --muted: #838983;
+  --default: #1b211c;
+  --default-foreground: #f1ede3;
+  --accent: #82d5aa;
+  --accent-foreground: #0b0d0c;
+  --field-background: #141815;
+  --field-foreground: #f1ede3;
+  --field-placeholder: #838983;
+  --field-border: #292e2a;
+  --border: #292e2a;
+  --separator: #292e2a;
+  --focus: #82d5aa;
+  --link: #f1ede3;
+  --radius: 0.5rem;
+
+  --app-canvas: #0b0d0c;
+  --app-surface: #141815;
+  --app-surface-raised: #191e1a;
+  --app-border-strong: #3a463e;
+  --app-accent-dark: #1b3024;
+  --app-accent-bright: #b2e5c9;
+  --app-shadow: 0 24px 70px rgba(0, 0, 0, 0.28);
+  --app-shadow-raised: 0 28px 90px rgba(0, 0, 0, 0.42);
+}
+
+html {
+  background: var(--app-canvas);
+}
+
+body {
+  background:
+    radial-gradient(circle at 72% -12%, rgba(130, 213, 170, 0.08), transparent 34rem),
+    var(--app-canvas);
+}
+
+::selection {
+  background: var(--color-brand);
+  color: var(--app-canvas);
+}
+
+button,
+a,
+input,
+textarea,
+select {
+  -webkit-tap-highlight-color: transparent;
+}
+
+button,
+a {
+  touch-action: manipulation;
+}
+
+/* iOS auto-zooms on focused controls below 16px and keeps the zoom across
+   client-side navigations. Only controls explicitly styled small are raised
+   to 16px — large inputs (e.g. document titles) and inherited sizes keep
+   their own size. Form controls under 16px must use the small text classes. */
+@media (pointer: coarse) {
+  input:is(.text-xs, .text-sm),
+  textarea:is(.text-xs, .text-sm),
+  select:is(.text-xs, .text-sm) {
+    font-size: 16px;
+  }
+}
+
+:where(a, button, input, textarea, select):focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 2px;
+}
+
+.app-canvas-grid {
+  background-image:
+    linear-gradient(rgba(130, 213, 170, 0.018) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(130, 213, 170, 0.018) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+
+.app-surface {
+  border: 1px solid var(--color-border-default);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.018), transparent 30%),
+    var(--app-surface);
+  box-shadow: var(--app-shadow);
+}
+
+.app-japanese-copy {
+  font-feature-settings: "palt" 1;
+}
+
+.app-loading-progress {
+  animation: app-loading-progress 1.25s ease-in-out infinite;
+  transform-origin: left center;
+}
+
+@keyframes app-loading-progress {
+  0% {
+    transform: translateX(-110%) scaleX(0.7);
+  }
+  50% {
+    transform: translateX(75%) scaleX(1.15);
+  }
+  100% {
+    transform: translateX(260%) scaleX(0.7);
+  }
+}
+
+@keyframes task-create-dock-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.task-create-dock {
+  animation: task-create-dock-in 180ms ease-out;
+}
+
+.app-splash {
+  transition: opacity 280ms ease;
+}
+
+.app-splash-exit {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.app-splash-progress-fill {
+  width: 18%;
+  animation: app-splash-progress 1.8s ease-out forwards;
+}
+
+@keyframes app-splash-progress {
+  from {
+    width: 18%;
+  }
+  to {
+    width: 100%;
+  }
+}
+
+html[data-splash-skip="1"] .app-splash {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-loading-progress {
+    animation: none;
+    transform: translateX(75%);
+  }
+
+  .app-splash,
+  .app-splash-exit {
+    transition: none;
+  }
+
+  .app-splash-progress-fill {
+    animation: none;
+    width: 100%;
+  }
+
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* #882 モバイルの閲覧モード: スクロール中はヘッダーと Bottom Nav を隠す（Document 詳細・公開 Post のみが付け外しする） */
+[data-mobile-chrome="header"] {
+  transition: margin-top 200ms ease;
+}
+[data-mobile-chrome="nav"] {
+  transition: transform 200ms ease;
+}
+.reading-toc-trigger {
+  bottom: calc(5.5rem + env(safe-area-inset-bottom));
+}
+@media (max-width: 767px) {
+  html[data-reading-chrome="hidden"] [data-mobile-chrome="header"] {
+    margin-top: -3.5rem;
+  }
+  html[data-reading-chrome="hidden"] [data-mobile-chrome="nav"] {
+    transform: translateY(100%);
+  }
+  html[data-reading-chrome="hidden"] .reading-toc-trigger {
+    bottom: calc(1rem + env(safe-area-inset-bottom));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-mobile-chrome="header"],
+  [data-mobile-chrome="nav"] {
+    transition: none;
+  }
+}
+@media print {
+  [data-mobile-chrome],
+  .reading-toc-trigger {
+    display: none !important;
+  }
+}
+
+/* The track and selection remain visible without the WebGL motion layer. */
+.glass-track {
+  background-color: color-mix(in srgb, var(--color-card) 90%, transparent);
+  background-image: linear-gradient(150deg, rgb(255 255 255 / 6%), transparent 60%);
+  border-radius: 999px;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 13%), inset 0 1px 0 rgb(255 255 255 / 12%),
+    0 6px 20px rgb(0 0 0 / 22%);
+  backdrop-filter: blur(20px) saturate(135%);
+}
+.glass-highlight {
+  background-color: var(--color-sidebar-active);
+  background-image: linear-gradient(165deg, rgb(130 213 170 / 20%), transparent 80%);
+  box-shadow: inset 0 0 0 1px rgb(130 213 170 / 22%), inset 0 1px 0 rgb(255 255 255 / 18%);
+}
+.glass-track[data-glass-moving] .glass-highlight { opacity: 0; }
+.glass-track[data-glass-traveling] [aria-current="page"] { color: var(--color-text-secondary); }
+@media (forced-colors: active) {
+  .glass-highlight { outline: 2px solid Highlight; }
+}
+
+/* Tinted GlassLayer samples a solid fill. A background image disables its renderer. */
+.glass-action {
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  border-radius: 999px;
+  color: var(--color-brand-foreground);
+  font-weight: 600;
+  background-color: var(--color-brand);
+  box-shadow: inset 0 1px 1px rgb(255 255 255 / 55%), inset 0 -1px 1px rgb(0 0 0 / 15%);
+}
+.glass-action:not(:disabled):hover { background-color: var(--color-brand-hover); }
+.glass-action:focus-visible { outline: 2px solid var(--color-brand); outline-offset: 3px; }
+.glass-action:disabled { cursor: not-allowed; opacity: 0.5; }
+
+.search-glass {
+  top: max(0.75rem, env(safe-area-inset-top));
+  bottom: auto;
+  margin-block: 0;
+}
+.search-glass,
+.glass-surface {
+  border: 1px solid rgb(255 255 255 / 14%);
+  border-radius: 1.5rem;
+  background:
+    radial-gradient(ellipse 85% 100% at 0% 0%, rgb(130 213 170 / 10%), transparent),
+    color-mix(in srgb, var(--color-card) 94%, transparent);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 12%), var(--app-shadow-raised);
+  backdrop-filter: blur(24px) saturate(140%);
+}
+.search-glass-body {
+  max-height: min(38rem, 75dvh, calc(var(--search-viewport, 100dvh) - max(0.75rem, env(safe-area-inset-top)) - 1rem));
+}
+@media (forced-colors: none) {
+  /* The focus indicator runs along the entire search row. */
+  .search-glass input:focus-visible { outline: none; }
+}
+.glass-scrim,
+.search-glass::backdrop {
+  background: rgb(5 9 7 / 55%);
+  backdrop-filter: blur(6px);
+}
+@media (min-width: 768px) {
+  .search-glass { top: min(14dvh, 9rem); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .search-glass[open], .glass-enter { animation: glass-enter 160ms ease-out; }
+  @keyframes glass-enter {
+    from { opacity: 0; transform: translateY(-6px) scale(0.99); }
+    to { opacity: 1; transform: none; }
+  }
+}

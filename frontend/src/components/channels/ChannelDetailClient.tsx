@@ -1,0 +1,442 @@
+"use client"
+
+import Link from "next/link"
+import { useParams, useSearchParams } from "next/navigation"
+import { useEffect, useMemo, useState } from "react"
+import { Hash, Search, Send, Settings, Timer, Trash2, UserPlus, Users } from "lucide-react"
+import { ChannelCreatedClient } from "@/components/channels/ChannelCreatedClient"
+import { ChannelInviteShareRow } from "@/components/channels/ChannelInviteShareRow"
+import { ChannelScreenHeader } from "@/components/channels/ChannelScreenHeader"
+import { PageLoading } from "@/components/common/PageLoading"
+import {
+  addChannelMember,
+  fetchChannel,
+  fetchChannelMembers,
+  fetchChannelMemos,
+  removeChannelMember,
+} from "@/lib/api/channels"
+import { createMemo } from "@/lib/api/memos"
+import { fetchFocusState } from "@/lib/api/focus"
+import { searchPeople } from "@/lib/api/people"
+import type { MemoRecord } from "@/lib/api/memos"
+import type { Channel, ChannelMembership } from "@/types/channel"
+import type { FocusState } from "@/types/focus"
+import type { Person } from "@/types/people"
+
+export function ChannelDetailClient() {
+  const params = useParams<{ slug: string }>()
+  const searchParams = useSearchParams()
+  const slug = params.slug
+  const justCreated = searchParams.get("created") === "1"
+  const [channel, setChannel] = useState<Channel | null>(null)
+  const [memos, setMemos] = useState<MemoRecord[]>([])
+  const [members, setMembers] = useState<ChannelMembership[]>([])
+  const [focusState, setFocusState] = useState<FocusState | null>(null)
+  const [composerText, setComposerText] = useState("")
+  const [posting, setPosting] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const chronologicalMemos = useMemo(() => [...memos].reverse(), [memos])
+
+  useEffect(() => {
+    let active = true
+    Promise.all([fetchChannel(slug), fetchChannelMemos(slug)])
+      .then(([channelData, memoData]) => {
+        if (!active) return
+        setChannel(channelData)
+        setMemos(memoData.data)
+      })
+      .catch((fetchError: unknown) => {
+        console.error("[channels] failed to fetch channel detail", fetchError)
+        if (active) setError("チャンネルを取得できませんでした")
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+
+    fetchChannelMembers(slug)
+      .then((memberData) => {
+        if (active) setMembers(memberData)
+      })
+      .catch((memberError: unknown) => console.warn("[channels] failed to fetch members", memberError))
+
+    fetchFocusState(slug, { includeSummary: false })
+      .then((nextFocusState) => {
+        if (active) setFocusState(nextFocusState)
+      })
+      .catch((focusError: unknown) => console.warn("[focus] failed to load channel presence", focusError))
+
+    return () => {
+      active = false
+    }
+  }, [slug])
+
+  useEffect(() => {
+    if (!channel) return
+    const interval = window.setInterval(() => {
+      fetchFocusState(channel.slug, { includeSummary: false })
+        .then(setFocusState)
+        .catch((focusError: unknown) => console.warn("[focus] failed to refresh channel presence", focusError))
+    }, 15_000)
+    return () => window.clearInterval(interval)
+  }, [channel])
+
+  async function handlePost() {
+    if (!channel || !composerText.trim() || posting) return
+    setPosting(true)
+    setError(null)
+    try {
+      const memo = await createMemo({
+        memo_text: composerText.trim(),
+        mode: "quick",
+        channel_ids: [channel.id],
+      })
+      setMemos((items) => [memo, ...items])
+      setChannel((current) => current && { ...current, memo_count: current.memo_count + 1 })
+      setComposerText("")
+    } catch (postError) {
+      console.error("[channels] failed to create channel note", postError)
+      setError("一言を送れませんでした")
+    } finally {
+      setPosting(false)
+    }
+  }
+
+  if (loading) return <PageLoading label="チャンネルを読み込み中…" />
+
+  if (channel && justCreated) {
+    return <ChannelCreatedClient channel={channel} />
+  }
+
+  if (!channel) {
+    return (
+      <main className="mx-auto w-full max-w-6xl px-5 py-6 md:px-8">
+        <ChannelScreenHeader backHref="/channels" backLabel="Channelへ戻る" title="Channel" />
+        <p className="mt-8 rounded-lg border border-border-default bg-card p-8 text-center text-sm text-text-muted">
+          {error ?? "チャンネルが見つかりません"}
+        </p>
+      </main>
+    )
+  }
+
+  const activeMembers = focusState?.active_members ?? []
+
+  return (
+    <main className="mx-auto w-full max-w-6xl px-5 py-6 md:px-8">
+      <ChannelScreenHeader
+        actions={
+          <>
+            {channel.current_user_role === "owner" && (
+              <Link
+                aria-label="チャンネルを編集"
+                className="grid h-10 w-10 place-items-center rounded-md border border-border-default text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
+                href={`/channels/${channel.slug}/edit`}
+              >
+                <Settings aria-hidden className="h-4 w-4" />
+              </Link>
+            )}
+            <Link
+              className="inline-flex h-10 items-center gap-2 rounded-md bg-brand px-3 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover"
+              href={`/channels/${channel.slug}/focus`}
+            >
+              <Timer aria-hidden className="h-4 w-4" />
+              {focusState?.active_session ? "Focusへ戻る" : "集中を始める"}
+            </Link>
+          </>
+        }
+        backHref="/channels"
+        backLabel="Channelへ戻る"
+        description={channel.description || "同じ目標で集中する場所"}
+        title={`#${channel.name}`}
+      />
+
+      {activeMembers.length > 0 && (
+        <div className="mt-5 flex items-center gap-3 rounded-md border border-border-default bg-card px-4 py-3">
+          <span className="relative flex h-2.5 w-2.5">
+            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-brand opacity-40 motion-reduce:animate-none" />
+            <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-brand" />
+          </span>
+          <p className="text-sm font-semibold text-text-primary">{activeMembers.length}人が集中中</p>
+          <div className="flex -space-x-2">
+            {activeMembers.slice(0, 5).map((session) => (
+              <span
+                aria-label={session.user?.display_name ?? session.user?.username ?? "参加者"}
+                className="grid h-7 w-7 place-items-center rounded-full border-2 border-card bg-primary text-[10px] font-semibold text-text-secondary"
+                key={session.id}
+                role="img"
+                title={session.task?.title ?? "集中しています"}
+              >
+                {session.user?.initials ?? "U"}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="mt-5 grid gap-5 lg:grid-cols-[minmax(0,1fr)_280px]">
+        <section className="min-w-0 overflow-hidden rounded-lg border border-border-default bg-card">
+          <div className="min-h-[320px] space-y-2 p-3 sm:p-5">
+            {chronologicalMemos.length === 0 ? (
+              <div className="grid min-h-[280px] place-items-center text-center">
+                <div>
+                  <Hash aria-hidden className="mx-auto h-6 w-6 text-text-muted" />
+                  <h2 className="mt-3 text-sm font-semibold text-text-primary">最初の一言を残しましょう</h2>
+                  <p className="mt-1 text-xs text-text-muted">集中の前後に、いま取り組むことを短く残せます。</p>
+                </div>
+              </div>
+            ) : (
+              chronologicalMemos.map((memo) => (
+                <ChannelNote channelSlug={channel.slug} key={memo.id} memo={memo} />
+              ))
+            )}
+          </div>
+
+          <div className="border-t border-border-default bg-primary p-3 sm:p-4">
+            <label className="sr-only" htmlFor="channel-note">
+              一言
+            </label>
+            <div className="flex items-end gap-3 rounded-lg border border-border-default bg-card p-2 focus-within:border-brand/60 focus-within:ring-2 focus-within:ring-brand/20">
+              <textarea
+                className="min-h-12 min-w-0 flex-1 resize-none bg-transparent px-2 py-2 text-sm leading-6 text-text-primary outline-none placeholder:text-text-muted"
+                id="channel-note"
+                maxLength={4_000}
+                onChange={(event) => setComposerText(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                    event.preventDefault()
+                    void handlePost()
+                  }
+                }}
+                placeholder={`#${channel.name} に一言を書く`}
+                value={composerText}
+              />
+              <button
+                aria-label="一言を送る"
+                className="grid h-11 w-11 shrink-0 place-items-center rounded-md bg-brand md:h-9 md:w-9 text-brand-foreground transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-40"
+                disabled={!composerText.trim() || posting}
+                onClick={() => void handlePost()}
+                type="button"
+              >
+                <Send aria-hidden className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="mt-2 px-1 text-[11px] text-text-muted">⌘/Ctrl + Enter で送る</p>
+            {error && (
+              <p className="mt-2 px-1 text-xs text-status-failed" role="alert">
+                {error}
+              </p>
+            )}
+          </div>
+        </section>
+
+        <ChannelMembersPanel
+          channel={channel}
+          members={members}
+          onChannelChange={setChannel}
+          onMembersChange={setMembers}
+        />
+      </div>
+    </main>
+  )
+}
+
+function ChannelNote({ channelSlug, memo }: { channelSlug: string; memo: MemoRecord }) {
+  const ownerName = memo.owner?.display_name ?? memo.owner?.username ?? "You"
+  const initials = memo.owner?.initials ?? "ME"
+
+  return (
+    <article className="flex items-start gap-3 rounded-lg px-3 py-3">
+      <span
+        aria-label={ownerName}
+        className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-border-default bg-primary text-xs font-semibold text-text-secondary"
+        role="img"
+      >
+        {initials}
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-baseline gap-2">
+          <span className="truncate text-sm font-semibold text-text-primary">{ownerName}</span>
+          <time className="shrink-0 text-[11px] text-text-muted">{formatTimestamp(memo.created_at)}</time>
+        </div>
+        <p className="mt-1 whitespace-pre-wrap text-sm leading-6 text-text-secondary">{memo.memo_text}</p>
+        <Link
+          className="mt-2 inline-flex text-xs font-semibold text-text-muted transition-colors hover:text-text-primary"
+          href={`/memos/${memo.id}?return_to=${encodeURIComponent(`/channels/${channelSlug}`)}`}
+        >
+          詳細
+        </Link>
+      </div>
+    </article>
+  )
+}
+
+function ChannelMembersPanel({
+  channel,
+  members,
+  onChannelChange,
+  onMembersChange,
+}: {
+  channel: Channel
+  members: ChannelMembership[]
+  onChannelChange: (channel: Channel) => void
+  onMembersChange: (members: ChannelMembership[]) => void
+}) {
+  const [query, setQuery] = useState("")
+  const [results, setResults] = useState<Person[]>([])
+  const [savingId, setSavingId] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    const normalized = query.trim()
+    if (normalized.length < 2) return
+    const timer = window.setTimeout(() => {
+      searchPeople(normalized)
+        .then((people) => setResults(people.filter((person) => !members.some((member) => member.user.id === person.id))))
+        .catch((searchError: unknown) => console.warn("[channels] failed to search members", searchError))
+    }, 250)
+    return () => window.clearTimeout(timer)
+  }, [members, query])
+
+  async function addMember(person: Person) {
+    setSavingId(person.id)
+    setError(null)
+    try {
+      const membership = await addChannelMember(channel.slug, {
+        username: person.username,
+        public_id: person.public_id,
+      })
+      const next = [...members, membership]
+      onMembersChange(next)
+      onChannelChange({ ...channel, member_count: next.length })
+      setQuery("")
+      setResults([])
+    } catch (addError) {
+      console.error("[channels] failed to add member", addError)
+      setError("メンバーを追加できませんでした")
+    } finally {
+      setSavingId(null)
+    }
+  }
+
+  async function removeMember(membership: ChannelMembership) {
+    setSavingId(membership.user.id)
+    setError(null)
+    try {
+      await removeChannelMember(channel.slug, membership.user.id)
+      const next = members.filter((item) => item.id !== membership.id)
+      onMembersChange(next)
+      onChannelChange({ ...channel, member_count: next.length })
+    } catch (removeError) {
+      console.error("[channels] failed to remove member", removeError)
+      setError("メンバーを削除できませんでした")
+    } finally {
+      setSavingId(null)
+    }
+  }
+
+  return (
+    <aside className="h-fit rounded-lg border border-border-default bg-card p-4">
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <Users aria-hidden className="h-4 w-4 text-text-muted" />
+          <h2 className="text-sm font-semibold text-text-primary">メンバー</h2>
+        </div>
+        <span className="text-xs tabular-nums text-text-muted">{members.length}</span>
+      </div>
+
+      <div className="mt-4 space-y-2">
+        {members.map((membership) => (
+          <div className="flex items-center gap-2 rounded-md px-2 py-2 hover:bg-hover/40" key={membership.id}>
+            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-border-default bg-primary text-[11px] font-semibold text-text-secondary">
+              {membership.user.initials}
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-xs font-semibold text-text-primary">
+                {membership.user.display_name ?? membership.user.username}
+              </p>
+              <p className="truncate text-[11px] text-text-muted">
+                {membership.role === "owner" ? "オーナー" : `@${membership.user.username}`}
+              </p>
+            </div>
+            {channel.current_user_role === "owner" && membership.role !== "owner" && (
+              <button
+                aria-label={`${membership.user.display_name ?? membership.user.username}を削除`}
+                className="grid h-11 w-11 place-items-center rounded-md text-text-muted transition-colors hover:bg-primary hover:text-status-failed md:h-7 md:w-7 disabled:opacity-40"
+                disabled={savingId === membership.user.id}
+                onClick={() => void removeMember(membership)}
+                type="button"
+              >
+                <Trash2 aria-hidden className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+        ))}
+      </div>
+
+      {channel.current_user_role === "owner" && (
+        <div className="mt-4 border-t border-border-default pt-1">
+          <ChannelInviteShareRow slug={channel.slug} />
+        </div>
+      )}
+
+      {channel.current_user_role === "owner" && (
+        <div className="mt-4 border-t border-border-default pt-4">
+          <label className="text-xs font-semibold text-text-secondary" htmlFor="channel-member-search">
+            メンバーを追加
+          </label>
+          <label
+            className="mt-2 flex h-11 cursor-text items-stretch gap-2 rounded-md border border-border-default bg-primary px-2 focus-within:border-brand/60 focus-within:ring-2 focus-within:ring-brand/20 md:h-9"
+            htmlFor="channel-member-search"
+          >
+            <Search aria-hidden className="h-3.5 w-3.5 shrink-0 self-center text-text-muted" />
+            <input
+              className="h-full min-w-0 flex-1 bg-transparent text-xs text-text-primary outline-none placeholder:text-text-muted"
+              id="channel-member-search"
+              onChange={(event) => {
+                setQuery(event.target.value)
+                if (event.target.value.trim().length < 2) setResults([])
+              }}
+              placeholder="@username"
+              value={query}
+            />
+          </label>
+          {results.length > 0 && (
+            <div className="mt-2 rounded-md border border-border-default bg-primary p-1">
+              {results.slice(0, 5).map((person) => (
+                <button
+                  className="flex w-full items-center gap-2 rounded px-2 py-2 text-left transition-colors hover:bg-hover disabled:opacity-40"
+                  disabled={savingId === person.id}
+                  key={person.id}
+                  onClick={() => void addMember(person)}
+                  type="button"
+                >
+                  <span className="grid h-7 w-7 place-items-center rounded-full bg-card text-[10px] font-semibold text-text-secondary">
+                    {person.initials}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-xs text-text-primary">
+                    {person.display_name ?? `@${person.username}`}
+                  </span>
+                  <UserPlus aria-hidden className="h-3.5 w-3.5 text-text-muted" />
+                </button>
+              ))}
+            </div>
+          )}
+          {error && (
+            <p className="mt-2 text-xs text-status-failed" role="alert">
+              {error}
+            </p>
+          )}
+        </div>
+      )}
+    </aside>
+  )
+}
+
+function formatTimestamp(iso: string): string {
+  return new Intl.DateTimeFormat("ja-JP", {
+    month: "numeric",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(new Date(iso))
+}

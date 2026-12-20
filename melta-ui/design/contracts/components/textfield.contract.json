@@ -1,0 +1,109 @@
+{
+  "$schema": "../../schemas/component-contract.schema.json",
+  "id": "textfield",
+  "version": "2.0.0",
+  "name": "TextField",
+  "category": "form-input",
+  "intent": "テキスト入力フィールド。Default / Error / Disabled / Success の4状態。",
+  "docPath": "components/textfield.md",
+  "anatomy": [
+    "label",
+    "input",
+    "helperText?",
+    "errorMessage?"
+  ],
+  "variants": {
+    "default": {
+      "description": "標準入力",
+      "tokenRefs": {
+        "border": "color.semantic.dark.border-strong",
+        "bg": "color.semantic.dark.input-bg",
+        "radius": "radius.md"
+      },
+      "tailwind": "w-full px-3 py-2 text-base border border-[var(--app-border-strong)] rounded-lg focus:ring-2 focus:ring-brand/50 caret-brand"
+    },
+    "error": {
+      "description": "エラー状態",
+      "tokenRefs": {
+        "border": "color.status.failed.base",
+        "radius": "radius.md"
+      },
+      "tailwind": "w-full px-3 py-2 text-base border border-status-failed rounded-lg focus:ring-2 focus:ring-status-failed/50 bg-status-failed/10"
+    },
+    "disabled": {
+      "description": "無効状態",
+      "tokenRefs": {
+        "border": "color.semantic.dark.border",
+        "radius": "radius.md"
+      },
+      "tailwind": "w-full px-3 py-2 text-base border border-border-default rounded-lg bg-hover text-text-muted cursor-not-allowed"
+    },
+    "success": {
+      "description": "成功状態",
+      "tokenRefs": {
+        "border": "color.semantic-shared.success",
+        "radius": "radius.md"
+      },
+      "tailwind": "w-full px-3 py-2 text-base border border-status-approved rounded-lg focus:ring-2 focus:ring-status-approved/50"
+    }
+  },
+  "sizes": {
+    "small": {
+      "height": 36,
+      "tailwind": "px-3 py-1.5 text-sm",
+      "icon": 16
+    },
+    "medium": {
+      "height": 42,
+      "tailwind": "px-3 py-2 text-base",
+      "icon": 20
+    },
+    "large": {
+      "height": 48,
+      "tailwind": "px-3 py-2.5 text-lg",
+      "icon": 20
+    }
+  },
+  "states": [
+    "default",
+    "hover",
+    "focus",
+    "error",
+    "disabled",
+    "success"
+  ],
+  "a11y": {
+    "role": "textbox",
+    "required": [
+      "label association",
+      "aria-invalid (error state)",
+      "aria-describedby (error message)"
+    ],
+    "keyboard": [
+      "Tab"
+    ],
+    "focusRing": "focus:ring-2 focus:ring-brand/50"
+  },
+  "rules": [
+    {
+      "id": "TYPO_NO_PLACEHOLDER_ONLY",
+      "severity": "error"
+    },
+    {
+      "id": "FORM_NO_LABEL_OMIT",
+      "severity": "error"
+    },
+    {
+      "id": "FORM_NO_COLOR_ONLY_ERROR",
+      "severity": "error"
+    },
+    {
+      "id": "FORM_NO_DISTANT_ERROR",
+      "severity": "error"
+    }
+  ],
+  "htmlSample": {
+    "default": "<div class=\"leading-normal\"><label class=\"block text-sm font-medium text-text-primary mb-1.5\">メール</label><input type=\"email\" class=\"w-full px-3 py-2 text-base border border-[var(--app-border-strong)] rounded-lg focus:ring-2 focus:ring-brand/50 caret-brand\" placeholder=\"user@example.com\"></div>",
+    "error": "<div class=\"leading-normal\"><label class=\"block text-sm font-medium text-text-primary mb-1.5\">メール</label><input type=\"email\" aria-invalid=\"true\" aria-describedby=\"email-error\" class=\"w-full px-3 py-2 text-base border border-status-failed rounded-lg focus:ring-2 focus:ring-status-failed/50 bg-status-failed/10\"><p id=\"email-error\" class=\"text-sm text-status-failed mt-1\">有効なメールアドレスを入力してください</p></div>"
+  }
+}

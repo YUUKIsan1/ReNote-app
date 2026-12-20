@@ -1,0 +1,77 @@
+{
+  "$schema": "../../schemas/component-contract.schema.json",
+  "id": "select",
+  "version": "2.0.0",
+  "name": "Select",
+  "category": "form-input",
+  "intent": "ドロップダウン選択。appearance-none + カスタムSVGシェブロン必須。",
+  "docPath": "components/select.md",
+  "anatomy": [
+    "label",
+    "wrapper",
+    "select",
+    "chevronIcon"
+  ],
+  "variants": {
+    "default": {
+      "description": "標準セレクト",
+      "tokenRefs": {
+        "border": "color.semantic.dark.border-strong",
+        "bg": "color.semantic.dark.input-bg",
+        "radius": "radius.md"
+      },
+      "tailwind": "appearance-none w-full px-3 py-2 text-base border border-[var(--app-border-strong)] rounded-lg focus:ring-2 focus:ring-brand/50 pr-10"
+    },
+    "error": {
+      "description": "エラー状態",
+      "tokenRefs": {
+        "border": "color.status.failed.base",
+        "radius": "radius.md"
+      },
+      "tailwind": "appearance-none w-full px-3 py-2 text-base border border-status-failed rounded-lg focus:ring-2 focus:ring-status-failed/50 bg-status-failed/10 pr-10"
+    },
+    "disabled": {
+      "description": "無効状態",
+      "tokenRefs": {
+        "border": "color.semantic.dark.border",
+        "radius": "radius.md"
+      },
+      "tailwind": "appearance-none w-full px-3 py-2 text-base border border-border-default rounded-lg bg-hover text-text-muted cursor-not-allowed pr-10"
+    }
+  },
+  "sizes": {},
+  "states": [
+    "default",
+    "hover",
+    "focus",
+    "error",
+    "disabled"
+  ],
+  "a11y": {
+    "role": "combobox (native <select>)",
+    "required": [
+      "label association"
+    ],
+    "keyboard": [
+      "Tab",
+      "ArrowUp",
+      "ArrowDown",
+      "Enter",
+      "Space"
+    ],
+    "focusRing": "focus:ring-2 focus:ring-brand/50"
+  },
+  "rules": [
+    {
+      "id": "FORM_SELECT_APPEARANCE_NONE",
+      "severity": "error"
+    },
+    {
+      "id": "FORM_NO_LABEL_OMIT",
+      "severity": "error"
+    }
+  ],
+  "htmlSample": {
+    "default": "<div class=\"leading-normal\"><label class=\"block text-sm font-medium text-text-primary mb-1.5\">カテゴリ</label><div class=\"relative\"><select class=\"appearance-none w-full px-3 py-2 text-base border border-[var(--app-border-strong)] rounded-lg focus:ring-2 focus:ring-brand/50 pr-10\"><option>選択してください</option></select><svg class=\"absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-text-muted pointer-events-none\" fill=\"none\" stroke=\"currentColor\" viewBox=\"0 0 24 24\"><path stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\" d=\"M19 9l-7 7-7-7\"/></svg></div></div>"
+  }
+}

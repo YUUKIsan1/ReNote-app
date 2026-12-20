@@ -1,0 +1,425 @@
+import assert from "node:assert/strict"
+import { after, test } from "node:test"
+import { createRequire } from "node:module"
+import { mkdtempSync, rmSync } from "node:fs"
+import { join } from "node:path"
+import { tmpdir } from "node:os"
+import { fileURLToPath } from "node:url"
+
+const frontend = fileURLToPath(new URL("../../../", import.meta.url))
+const req = createRequire(join(frontend, "package.json"))
+const { build, stop } = req("esbuild")
+const { Window } = req("happy-dom")
+const dir = mkdtempSync(join(tmpdir(), "renote-create-save-"))
+const mocks = {
+  "@heroui/react/drawer": `import React from 'react';const wrap=tag=>({children,...props})=>React.createElement(tag,props,children);export const Drawer=Object.assign(({children,onOpenChange})=>{globalThis.__createSave.closeDrawer=()=>onOpenChange(false);return React.createElement('div',null,children)},{Backdrop:({children,...props})=>{globalThis.__createSave.backdrop=props;return children},Content:wrap('div'),Dialog:wrap('section'),Header:wrap('header'),Heading:wrap('h2'),Body:wrap('div'),Footer:wrap('footer'),Handle:()=>null});`,
+  "next/link": `import React from 'react';export default function Link({children,...props}){return React.createElement('a',props,children)}`,
+  "next/navigation": `export const useRouter=()=>globalThis.__createSave.router;export const useSearchParams=()=>new URLSearchParams(globalThis.__createSave.search);`,
+  "@/lib/api/projects": `export const fetchProjects=()=>globalThis.__createSave.list();export const fetchProject=id=>globalThis.__createSave.detail(id);`,
+  "@/components/projects/ProjectShell": `import React from 'react';export const ProjectShell=({children,projectName})=>React.createElement('section',null,projectName,children);`,
+  "@/lib/api/tasks": `export const createTask=(input)=>globalThis.__createSave.create(input);`,
+}
+await build({
+  absWorkingDir: frontend, outfile: join(dir, "fixture.cjs"), platform: "node", format: "cjs", bundle: true, logLevel: "silent",
+  stdin: { contents: `export{act,createElement}from'react';export{createRoot}from'react-dom/client';export{NewTaskClient}from'./src/components/tasks/NewTaskClient';export{ProjectNewTaskClient}from'./src/components/projects/ProjectNewTaskClient';export{TaskCreatedNotice}from'./src/components/tasks/TaskCreatedNotice';export{QueuedOfflineError}from'./src/lib/pwa/outbox';`, resolveDir: frontend, loader: "tsx" },
+  plugins: [{ name: "create-save-boundaries", setup(b) {
+    b.onResolve({ filter: /^(?:react|react-dom)(?:\/.*)?$/ }, a => ({ path: req.resolve(a.path), external: true }))
+    b.onResolve({ filter: /.*/ }, a => Object.hasOwn(mocks, a.path) ? { path: a.path, namespace: "mock" } : undefined)
+    b.onLoad({ filter: /.*/, namespace: "mock" }, a => ({ contents: mocks[a.path], loader: "js", resolveDir: frontend }))
+  } }],
+})
+const win = new Window({ url: "https://app.example/projects/12/new" })
+for (const name of ["document", "navigator", "HTMLElement", "HTMLInputElement", "Element", "Node", "Event", "MouseEvent", "sessionStorage"])
+  Object.defineProperty(globalThis, name, { configurable: true, value: win[name] })
+Object.defineProperty(globalThis, "window", { configurable: true, value: win })
+globalThis.getComputedStyle = win.getComputedStyle.bind(win)
+globalThis.IS_REACT_ACT_ENVIRONMENT = true
+const { act, createElement, createRoot, NewTaskClient, ProjectNewTaskClient, TaskCreatedNotice, QueuedOfflineError } = req(join(dir, "fixture.cjs"))
+after(() => { stop(); win.happyDOM.close(); rmSync(dir, { recursive: true, force: true }) })
+
+async function fixture(t, component = NewTaskClient, props = { fixedProjectId: "12", initialStatusLabel: "着手前" }, setup = () => {}) {
+  win.sessionStorage.clear()
+  const state = {
+    writes: 0, fail: false, offline: false, pending: null, paths: [], replacements: [], inputs: [], scrolls: [], listReads: 0, detailReads: 0, projectList: [{id: "12"}], listPending: null, detailError: null,
+    router: { push(path) { state.paths.push(path) }, replace(path) { state.replacements.push(path) } },
+    list: async () => { state.listReads++; return state.listPending ? await state.listPending : state.projectList },
+    detail: async id => { state.detailReads++; if (state.detailError) throw state.detailError; return { id, name: "作業するProject", outcome: "", can_manage_invite: false, status_options: [] } },
+    create: async input => {
+      state.writes++; state.inputs.push(input)
+      if (state.pending) await state.pending
+      if (state.offline) throw new QueuedOfflineError()
+      if (state.fail) throw Error("作業を保存できませんでした")
+      return { id: "91", project_id: "12", status: "pending", status_option: null, ...state.created }
+    },
+  }
+  setup(state)
+  globalThis.__createSave = state
+  const originalScroll = win.HTMLElement.prototype.scrollIntoView
+  win.HTMLElement.prototype.scrollIntoView = function(options) { state.scrolls.push({ element: this, options }) }
+  const container = document.createElement("div")
+  document.body.append(container)
+  const root = createRoot(container)
+  t.after(async () => { await act(() => root.unmount()); container.remove(); win.HTMLElement.prototype.scrollIntoView = originalScroll })
+  await act(async () => { root.render(createElement(component, props)) })
+  await act(async () => { await new Promise(resolve => win.requestAnimationFrame(resolve)) })
+  async function title(value) {
+    await act(async () => {
+      const input = container.querySelector('input[name="title"]')
+      Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "value").set.call(input, value)
+      input.dispatchEvent(new win.Event("input", { bubbles: true }))
+    })
+  }
+  return { container, state, title, buttons: () => [...container.querySelectorAll('button[type="submit"]')],
+    submit: () => container.querySelector("form").dispatchEvent(new win.Event("submit", { bubbles: true, cancelable: true })) }
+}
+
+test("新規作成: 新規タスクとフッターの追加ボタンを表示し、未入力では送信しない", async t => {
+  const f = await fixture(t)
+  assert.equal(f.buttons().length, 1)
+  assert.ok(f.buttons().every(button => button.textContent === "タスクを追加する" && button.disabled))
+  assert.equal(f.buttons()[0].form, f.container.querySelector("form"))
+  assert.match(f.container.textContent, /新規タスク/)
+  assert.doesNotMatch(f.container.textContent, /保存後のステータス|担当者|優先度/)
+  await act(async () => f.submit())
+  assert.equal(f.state.writes, 0)
+})
+
+test("新規作成: フッターから1回だけ作成し、保存中は閉じずに待機する", async t => {
+  const f = await fixture(t)
+  await f.title("保存確認用Task")
+  let finish
+  f.state.pending = new Promise(resolve => { finish = resolve })
+  await act(async () => { f.buttons()[0].click(); f.submit() })
+  assert.equal(f.state.writes, 1)
+  assert.ok(f.buttons().every(button => button.disabled && button.textContent === "追加中…"))
+  assert.equal(f.container.querySelector("fieldset").disabled, true)
+  assert.deepEqual(f.state.paths, [])
+  await act(async () => f.state.closeDrawer())
+  assert.deepEqual(f.state.replacements, [])
+  await act(async () => finish())
+  assert.deepEqual(f.state.paths, ["/projects/12?created=91"])
+  assert.equal(f.state.inputs[0].title, "保存確認用Task")
+  assert.equal(f.state.inputs[0].status, undefined)
+  assert.equal(f.state.inputs[0].status_option_id, undefined)
+  await act(async () => f.submit())
+  assert.equal(f.state.writes, 1)
+})
+
+test("新規作成: 保存失敗では入力を保持し、再試行できる", async t => {
+  const f = await fixture(t)
+  await f.title("入力を残すTask")
+  f.state.fail = true
+  await act(async () => f.buttons().at(-1).click())
+  assert.match(f.container.querySelector('[role="alert"]').textContent, /保存できませんでした/)
+  assert.ok(document.activeElement === f.container.querySelector('[role="alert"]'))
+  assert.ok(f.state.scrolls.some(item => item.element === f.container.querySelector('[role="alert"]') && item.options.block === "center"))
+  assert.equal(f.container.querySelector('input[name="title"]').value, "入力を残すTask")
+  assert.deepEqual(f.state.paths, [])
+  f.state.fail = false
+  await act(async () => f.buttons()[0].click())
+  assert.equal(f.state.writes, 2)
+  assert.deepEqual(f.state.paths, ["/projects/12?created=91"])
+})
+
+test("保存後: サーバー取得済みのProject固有のステータス名を表示する", async t => {
+  const f = await fixture(t, TaskCreatedNotice, { taskId: "91", taskTitle: "保存確認用Task", task: { status: "pending", status_option: { id: "101", key: "ready", name: "着手前", color: "gray", category: "todo", position: 0, canonical_status: "pending" } } })
+  assert.match(f.container.textContent, /保存しました/)
+  assert.match(f.container.textContent, /現在のステータス/)
+  assert.match(f.container.textContent, /着手前/)
+  assert.doesNotMatch(f.container.textContent, /Ready/)
+})
+
+test("オフライン送信待ちはサーバーへの保存成功として扱わない", async t => {
+  const f = await fixture(t)
+  await f.title("送信待ちTask")
+  f.state.offline = true
+  await act(async () => f.buttons()[0].click())
+  assert.equal(f.state.writes, 1)
+  assert.deepEqual(f.state.paths, ["/projects/12"])
+  assert.doesNotMatch(f.container.textContent, /保存しました/)
+})
+
+test("保存後: ステータス未取得でも確認中のままにせず、詳細への導線を示す", async t => {
+  const f = await fixture(t, TaskCreatedNotice, { taskId: "91" })
+  assert.match(f.container.textContent, /ステータスは「詳細を開く」で確認できます/)
+  assert.doesNotMatch(f.container.textContent, /Ready|確認中/)
+  assert.equal(f.container.querySelector("a").getAttribute("href"), "/tasks/91")
+})
+
+test("onCreated利用時は保存完了後にフォームを再利用できる", async t => {
+  const created = []
+  const f = await fixture(t, NewTaskClient, { fixedProjectId: "12", onCreated: task => created.push(task) })
+  await f.title("コールバック確認Task")
+  await act(async () => { f.buttons()[0].click(); f.submit() })
+  assert.equal(created.length, 1)
+  assert.equal(f.state.writes, 1)
+  assert.deepEqual(f.state.paths, [])
+  assert.ok(f.buttons().every(button => !button.disabled && button.textContent === "タスクを追加する"))
+  assert.equal(f.container.querySelector("fieldset").disabled, false)
+  await f.title("次のTask")
+  await act(async () => f.buttons()[0].click())
+  assert.equal(created.length, 2)
+  assert.equal(f.state.inputs[1].title, "次のTask")
+})
+
+test("個別Projectが有効なら空の一覧が返っても作成画面から追い出さない", async t => {
+  const f = await fixture(t, ProjectNewTaskClient, { projectId: "12" }, s => { s.projectList = [] })
+  assert.equal(f.state.detailReads, 1)
+  assert.ok(f.container.querySelector('input[name="title"]'))
+  await f.title("途中の入力")
+  assert.deepEqual(f.state.replacements, [])
+  assert.equal(f.state.listReads, 0, "個別Project取得後に一覧で存在を判定しない")
+  assert.equal(f.container.querySelector('input[name="title"]').value, "途中の入力")
+})
+
+test("遅い一覧応答で入力中・保存中・保存後の遷移を上書きしない", async t => {
+  let finishList, finishSave
+  const list = new Promise(resolve => { finishList = resolve })
+  const f = await fixture(t, ProjectNewTaskClient, { projectId: "12" }, s => { s.listPending = list })
+  await f.title("保存中も残すTask")
+  f.state.pending = new Promise(resolve => { finishSave = resolve })
+  await act(async () => f.buttons()[0].click())
+  assert.equal(f.state.writes, 1)
+  await act(async () => finishList([]))
+  assert.deepEqual(f.state.replacements, [])
+  assert.deepEqual(f.state.paths, [])
+  assert.equal(f.container.querySelector('input[name="title"]').value, "保存中も残すTask")
+  await act(async () => finishSave())
+  assert.deepEqual(f.state.paths, ["/projects/12?created=91"])
+  assert.deepEqual(f.state.replacements, [])
+})
+
+for (const status of [404, 403, 503]) {
+  test(`個別Project取得${status}ではエラーと戻る導線を表示し、自動遷移も作成もしない`, async t => {
+    const f = await fixture(t, ProjectNewTaskClient, { projectId: "12" }, s => { s.detailError = { status } })
+    assert.match(f.container.textContent, /プロジェクトを開けませんでした/)
+    assert.equal(f.container.querySelector("form"), null)
+    assert.equal(f.state.writes, 0)
+    assert.equal(f.state.listReads, 0)
+    assert.deepEqual(f.state.paths, [])
+    assert.deepEqual(f.state.replacements, [])
+    assert.equal(f.container.querySelector('a[href="/projects"]').textContent, "プロジェクト一覧へ")
+    assert.match(f.container.textContent, status === 404 ? /見つかりません/ : /通信状態を確認/)
+  })
+}
+
+
+test("説明・期日・サブタスクを既存POST payloadへ送り、欠落レスポンスでも完了する", async t => {
+  const f = await fixture(t)
+  await f.title("配信前に確認")
+  async function input(selector, value) {
+    await act(async () => {
+      const el = f.container.querySelector(selector)
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value").set.call(el, value)
+      el.dispatchEvent(new win.Event("input", { bubbles: true }))
+    })
+  }
+  await input('textarea[name="source_memo"]', "本文を確認する")
+  await input('input[name="scheduled_at"]', "2026-11-25T20:00")
+  const add = [...f.container.querySelectorAll("button")].find(b => b.textContent.includes("項目追加"))
+  await act(async () => add.click())
+  await input('input[name="checklist-0"]', "  誤字を確認  ")
+  assert.match(f.container.textContent, /サブタスク.*1件/)
+  await act(async () => f.buttons()[0].click())
+  assert.equal(f.state.writes, 1)
+  assert.equal(f.state.inputs[0].source_memo_text, "本文を確認する")
+  assert.equal(f.state.inputs[0].description, "本文を確認する")
+  assert.equal(f.state.inputs[0].scheduled_at, "2026-11-25T20:00")
+  assert.deepEqual(f.state.inputs[0].checklist, ["誤字を確認"])
+  assert.deepEqual(f.state.paths, ["/projects/12?created=91"])
+})
+
+test("シートをキャンセルしても作成せずProjectタスクタブへ戻る", async t => {
+  const f = await fixture(t)
+  await f.title("保存前の入力")
+  const cancel = [...f.container.querySelectorAll("button")].find(b => b.textContent === "キャンセル")
+  await act(async () => cancel.click())
+  assert.deepEqual(f.state.replacements, ["/projects/12"])
+  assert.equal(f.state.writes, 0)
+})
+
+
+test("サブタスクは20件までで、削除して追加し直せる", async t => {
+  const f = await fixture(t)
+  const add = [...f.container.querySelectorAll("button")].find(b => b.textContent.includes("項目追加"))
+  for (let i = 0; i < 20; i++) await act(async () => add.click())
+  assert.equal(f.container.querySelectorAll('input[name^="checklist-"]').length, 20)
+  assert.equal(add.disabled, true)
+  await act(async () => f.container.querySelector('button[aria-label="サブタスク1を削除"]').click())
+  assert.equal(add.disabled, false)
+  assert.equal(f.container.querySelectorAll('input[name^="checklist-"]').length, 19)
+})
+
+test("タイトル入力のEnterでは暗黙に追加せず、IME確定は妨げない", async t => {
+  const f = await fixture(t)
+  await f.title("入力中")
+  const input = f.container.querySelector('input[name="title"]')
+  const enter = new win.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })
+  await act(async () => input.dispatchEvent(enter))
+  assert.equal(enter.defaultPrevented, true)
+  const ime = new win.KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true, cancelable: true })
+  await act(async () => input.dispatchEvent(ime))
+  assert.equal(ime.defaultPrevented, false)
+  assert.equal(f.state.writes, 0)
+})
+
+
+test("m1: 送信直後と保存中のDrawer閉鎖要求は再描画前から遮断する", async t => {
+  const f = await fixture(t)
+  await f.title("保存中に閉じない")
+  let finish
+  f.state.pending = new Promise(resolve => { finish = resolve })
+  await act(async () => { f.submit(); f.state.closeDrawer() })
+  assert.deepEqual(f.state.replacements, [])
+  assert.equal(f.state.backdrop.isDismissable, false)
+  assert.equal(f.state.backdrop.isKeyboardDismissDisabled, true)
+  for (let i = 0; i < 3; i++) await act(async () => f.state.closeDrawer())
+  assert.deepEqual(f.state.replacements, [])
+  assert.equal(f.state.writes, 1)
+  await act(async () => finish())
+  assert.deepEqual(f.state.paths, ["/projects/12?created=91"])
+})
+
+test("m2: 入力後は背景dismissを無効にし、明示キャンセルと空欄でのdismissを維持する", async t => {
+  const f = await fixture(t)
+  assert.equal(f.state.backdrop.isDismissable, true)
+  await f.title("入力を保護")
+  assert.equal(f.state.backdrop.isDismissable, false)
+  assert.equal(f.state.backdrop.isKeyboardDismissDisabled, false)
+  await f.title("")
+  assert.equal(f.state.backdrop.isDismissable, true)
+  const description = f.container.querySelector('textarea[name="source_memo"]')
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype, "value").set.call(description, "説明だけでも保護")
+    description.dispatchEvent(new win.Event("input", { bubbles: true }))
+  })
+  assert.equal(f.state.backdrop.isDismissable, false)
+  const cancel = [...f.container.querySelectorAll("button")].find(b => b.textContent === "キャンセル")
+  await act(async () => cancel.click())
+  assert.deepEqual(f.state.replacements, ["/projects/12"])
+  assert.equal(f.state.writes, 0)
+})
+
+test("m3: 前の行を削除しても編集中の行DOM・値・選択位置を維持しIDは送らない", async t => {
+  const f = await fixture(t)
+  await f.title("サブタスク編集")
+  const add = [...f.container.querySelectorAll("button")].find(b => b.textContent.includes("項目追加"))
+  for (let i = 0; i < 3; i++) await act(async () => add.click())
+  const rows = [...f.container.querySelectorAll('input[name^="checklist-"]')]
+  for (let i = 0; i < rows.length; i++) await act(async () => {
+    Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "value").set.call(rows[i], ["最初", "途中", "変換中の行"][i])
+    rows[i].dispatchEvent(new win.Event("input", { bubbles: true }))
+  })
+  rows[2].focus(); rows[2].setSelectionRange(2, 4)
+  await act(async () => f.container.querySelector('button[aria-label="サブタスク1を削除"]').click())
+  const remaining = [...f.container.querySelectorAll('input[name^="checklist-"]')]
+  assert.ok(remaining[0] === rows[1], "途中の行のDOMを維持する")
+  assert.ok(remaining[1] === rows[2], "編集中の行のDOMを維持する")
+  assert.equal(remaining[1].value, "変換中の行")
+  assert.equal(remaining[1].selectionStart, 2)
+  assert.equal(remaining[1].selectionEnd, 4)
+  await act(async () => f.buttons()[0].click())
+  assert.deepEqual(f.state.inputs[0].checklist, ["途中", "変換中の行"])
+})
+
+test("m3: 旧draftの項目と追加行もIDが衝突せず、draftは文字列配列のまま", async t => {
+  const f = await fixture(t, NewTaskClient, { fixedProjectId: "12" }, () => {
+    win.sessionStorage.setItem("renote.task.create-draft", JSON.stringify({ projectId: "12", title: "復元", checklist: ["前", "後"] }))
+  })
+  const original = f.container.querySelector('input[name="checklist-1"]')
+  const add = [...f.container.querySelectorAll("button")].find(b => b.textContent.includes("項目追加"))
+  await act(async () => add.click())
+  const added = f.container.querySelector('input[name="checklist-2"]')
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "value").set.call(added, "新規")
+    added.dispatchEvent(new win.Event("input", { bubbles: true }))
+  })
+  await act(async () => f.container.querySelector('button[aria-label="サブタスク1を削除"]').click())
+  assert.ok(f.container.querySelector('input[name="checklist-0"]') === original)
+  assert.ok(f.container.querySelector('input[name="checklist-1"]') === added)
+  assert.deepEqual(JSON.parse(win.sessionStorage.getItem("renote.task.create-draft")).checklist, ["後", "新規"])
+})
+
+async function chooseStatus(f, value) {
+  const select = f.container.querySelector('select[name="status"]')
+  assert.ok(select)
+  await act(async () => {
+    select.value = value
+    select.dispatchEvent(new win.Event("change", { bubbles: true }))
+  })
+}
+
+test("新規タスクはプロジェクトの初期状態を表示し、同じ進行中でも選んだ項目を1回で送信する", async t => {
+  const f = await fixture(t, ProjectNewTaskClient, { projectId: "12" }, state => {
+    state.created = { status: "in_progress", status_option: { id: "13" } }
+    state.detail = async () => ({ id: "12", name: "企画", status_options: [
+      { id: "11", name: "作業中", canonical_status: "in_progress" },
+      { id: "12", name: "着手前", canonical_status: "pending" },
+      { id: "13", name: "校正中", canonical_status: "in_progress" },
+    ] })
+  })
+  const select = f.container.querySelector('select[name="status"]')
+  assert.ok(select)
+  assert.equal(select.value, "12")
+  assert.match(select.textContent, /校正中/)
+  await chooseStatus(f, "13")
+  assert.equal(f.state.backdrop.isDismissable, false)
+  assert.equal(JSON.parse(win.sessionStorage.getItem("renote.task.create-draft")).statusValue, "13")
+  await f.title("新作記事")
+  await act(async () => f.submit())
+  assert.equal(f.state.writes, 1)
+  assert.equal(f.state.inputs[0].status_option_id, "13")
+  assert.deepEqual(f.state.paths, ["/projects/12?created=91"])
+  assert.equal(win.sessionStorage.getItem("renote.task.create-draft"), null)
+})
+
+test("標準ステータスを下書きから復元し、オフラインでも選択を送信内容に残す", async t => {
+  const f = await fixture(t, NewTaskClient, { fixedProjectId: "12" }, state => {
+    state.offline = true
+    win.sessionStorage.setItem("renote.task.create-draft", JSON.stringify({ projectId: "12", title: "復元", statusValue: "approved" }))
+  })
+  assert.equal(f.container.querySelector('select[name="status"]')?.value, "approved")
+  await act(async () => f.submit())
+  assert.equal(f.state.inputs[0].status, "approved")
+  assert.equal(f.state.inputs[0].status_option_id, undefined)
+  assert.deepEqual(f.state.paths, ["/projects/12"])
+})
+
+test("削除済みのステータスを復元したときは再選択まで送信しない", async t => {
+  const f = await fixture(t, NewTaskClient, { fixedProjectId: "12" }, () => {
+    win.sessionStorage.setItem("renote.task.create-draft", JSON.stringify({ projectId: "12", title: "復元", statusValue: "999" }))
+  })
+  assert.match(f.container.textContent, /選び直し/)
+  assert.ok(f.buttons()[0].disabled)
+  await act(async () => f.submit())
+  assert.equal(f.state.writes, 0)
+  await chooseStatus(f, "pending")
+  await act(async () => f.submit())
+  assert.equal(f.state.writes, 1)
+  assert.equal(f.state.inputs[0].status_option_id, undefined)
+})
+
+for (const value of ["approved", "13"]) test(`指定したステータスが反映されないときは再作成せず保存通知に引き継ぐ (${value})`, async t => {
+  const statusOptions = value === "13" ? [
+    { id: "12", name: "着手前", canonical_status: "pending" },
+    { id: "13", name: "保留", canonical_status: "pending" },
+  ] : []
+  const f = await fixture(t, NewTaskClient, { fixedProjectId: "12", statusOptions }, state => {
+    if (statusOptions.length) state.created = { status_option: statusOptions[0] }
+  })
+  await chooseStatus(f, value)
+  await f.title("確認する")
+  await act(async () => f.submit())
+  assert.equal(f.state.writes, 1)
+  assert.equal(win.sessionStorage.getItem("renote.task.create-draft"), null)
+  assert.deepEqual(f.state.paths, ["/projects/12?created=91&status_mismatch=91"])
+})
+
+test("保存通知でステータスの不一致と詳細への導線を示す", async t => {
+  const f = await fixture(t, TaskCreatedNotice, { taskId: "91", task: { status: "pending" } }, state => {
+    state.search = "?created=91&status_mismatch=91"
+  })
+  assert.match(f.container.querySelector('[role="alert"]')?.textContent ?? "", /選択したステータス/)
+  assert.equal(f.container.querySelector("a")?.getAttribute("href"), "/tasks/91")
+  assert.match(f.container.textContent, /現在のステータス/)
+})

@@ -1,0 +1,125 @@
+import assert from "node:assert/strict"
+import { after, test, type TestContext } from "node:test"
+import { createRequire } from "node:module"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { fileURLToPath } from "node:url"
+import type { BotInboxItem } from "./inbox.ts"
+const frontend = fileURLToPath(new URL("../../../", import.meta.url)), req = createRequire(join(frontend, "package.json"))
+const { build, stop } = req("esbuild"), { Window } = req("happy-dom"), dir = mkdtempSync(join(tmpdir(), "renote-inbox-ui-"))
+await build({ absWorkingDir: frontend, outfile: join(dir, "fixture.cjs"), bundle: true, platform: "node", format: "cjs", logLevel: "silent",
+  stdin: { contents: `export{act,createElement}from'react';export{createRoot}from'react-dom/client';export{BotInboxSection}from'./src/components/dashboard/BotInboxSection';export{ApiException}from'@/lib/api/client';`, resolveDir: frontend, loader: "tsx" },
+  plugins: [{ name: "inbox-boundaries", setup(b) {
+    b.onResolve({ filter: /^(?:react|react-dom)(?:\/.*)?$/ }, a => ({ path: req.resolve(a.path), external: true }))
+    b.onResolve({ filter: /^(next\/link|@\/lib\/api\/client)$/ }, a => ({ path: a.path, namespace: "fixture" }))
+    b.onLoad({ filter: /.*/, namespace: "fixture" }, a => ({ loader: "js", resolveDir: frontend, contents: a.path === "next/link"
+      ? `import React from'react';export default function Link({children,prefetch,...p}){return React.createElement('a',p,children)}`
+      : `export class ApiException extends Error{constructor(status,error){super(error.message);this.status=status;this.error=error}};export const readBrowserSessionUserId=async()=>globalThis.__inboxFixture.owner;export const apiFetchForOwner=(...args)=>globalThis.__inboxFixture.api(...args);` }))
+  } }],
+})
+const win = new Window({ url: "https://app.example/dashboard" })
+for (const name of ["window", "document", "navigator", "Node", "Element", "HTMLElement", "Event", "MouseEvent"])
+  Object.defineProperty(globalThis, name, { configurable: true, value: name === "window" ? win : win[name] })
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+const { act, createElement, createRoot, BotInboxSection, ApiException } = createRequire(import.meta.url)(join(dir, "fixture.cjs"))
+after(() => { stop(); win.happyDOM.close(); rmSync(dir, { recursive: true, force: true }) })
+const item = (n: number): BotInboxItem => ({ id: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
+  source_kind: "task", source_id: String(n), source_href: `/tasks/${n}`, source_title: `対象 ${n}`, result_href: `/documents/${n}`,
+  result_title: `結果 ${n}`, completed_at: new Date(Date.UTC(2026, 11, 3, 0, -n)).toISOString(), bot_name: "QA Bot",
+  task: { status: "pending", version: "1:2026-12-03T00:00:00.000000Z" } })
+async function fixture(t: TestContext, count = 25) {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const calls: { path: string; owner: string; init?: RequestInit }[] = [], rows = Array.from({ length: count }, (_, i) => item(i + 1))
+  const f = { owner: "owner-a", failNext: false, failPost: false,
+    async api(path: string, owner: string, init?: RequestInit) {
+      assert.equal(owner, "owner-a"); calls.push({ path, owner, init })
+      if (f.owner !== owner) throw new Error("session mismatch")
+      if (init?.method === "POST") {
+        if (f.failPost) throw new ApiException(503, { code: "unavailable", message: "fixture unavailable" })
+        return { review: { request_id: path.split("/").at(-2), decision: JSON.parse(String(init.body)).decision, replayed: false, task_update: "approved", reply: null } }
+      }
+      const next = new URL(path, "https://worker.example").searchParams.has("cursor")
+      if (next && f.failNext) { f.failNext = false; throw new Error("fixture offline") }
+      return { items: next ? rows.slice(20) : rows.slice(0, 20), count, limit: 20, next_cursor: next || count <= 20 ? null : "next-page" }
+    } }
+  Object.assign(globalThis, { __inboxFixture: f })
+  const container = win.document.createElement("div"); win.document.body.append(container)
+  const root = createRoot(container)
+  await act(async () => root.render(createElement(BotInboxSection)))
+  const click = async (label: string) => {
+    const button = container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)
+    assert.ok(button, `Missing ${label}`); await act(async () => button.click())
+  }
+  let mounted = true
+  const close = async () => { if (!mounted) return; mounted = false; await act(async () => root.unmount()); container.remove() }
+  t.after(close)
+  return { state: f, container, rows, calls, close, posts: () => calls.filter(c => c.init?.method === "POST"),
+    accept: (n: number) => click(`OK：結果 ${n}`), undo: (n: number) => click(`元に戻す：結果 ${n}`),
+    tick: async (ms: number) => act(async () => t.mock.timers.tick(ms)),
+    event: async (name: string) => act(async () => win.dispatchEvent(new win.Event(name))),
+    visibility: async (state: string) => { Object.defineProperty(win.document, "visibilityState", { configurable: true, value: state }); await act(async () => win.document.dispatchEvent(new win.Event("visibilitychange"))) },
+    more: async () => { const button = [...container.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.startsWith("ほか ")); assert.ok(button); await act(async () => button.click()) },
+  }
+}
+test("OK waits five seconds and undo prevents later lifecycle sends", async t => {
+  const f = await fixture(t); await f.accept(1)
+  assert.match(f.container.textContent!, /保存待ち/); assert.equal(f.posts().length, 0)
+  await f.tick(4999); assert.equal(f.posts().length, 0)
+  await f.undo(1); await f.tick(5001); await f.event("pagehide"); await f.close()
+  assert.equal(f.posts().length, 0)
+})
+for (const event of ["pagehide", "hidden", "unmount"]) test(`${event} sends one owner-bound keepalive OK and cannot send twice`, async t => {
+  const f = await fixture(t); await f.accept(1)
+  if (event === "hidden") await f.visibility("hidden")
+  else if (event === "unmount") await f.close()
+  else await f.event("pagehide")
+  await f.event("pagehide"); await f.tick(6000); await f.close()
+  assert.equal(f.posts().length, 1)
+  const call = f.posts()[0], body = JSON.parse(String(call.init?.body))
+  assert.equal(call.init?.keepalive, true); assert.equal(call.owner, "owner-a")
+  assert.equal(body.decision, "accepted"); assert.equal(body.expected_task_version, f.rows[0].task?.version)
+  assert.match(body.client_operation_id, /^[0-9a-f-]{36}$/)
+})
+test("consecutive OKs retain individual undo actions and visible does not flush", async t => {
+  const f = await fixture(t); await f.accept(1); await f.accept(2)
+  assert.ok(f.container.querySelector('[aria-label="元に戻す：結果 1"]')); assert.ok(f.container.querySelector('[aria-label="元に戻す：結果 2"]'))
+  await f.visibility("visible"); assert.equal(f.posts().length, 0)
+  await f.undo(1); await f.visibility("hidden")
+  assert.equal(f.posts().length, 1); assert.ok(f.posts()[0].path.includes(f.rows[1].id))
+})
+test("受け取り成功は4秒間だけステータスとして通知する", async t => {
+  const f = await fixture(t, 1)
+  await f.accept(1)
+  await f.tick(5000)
+  assert.match(f.container.querySelector('[role="status"]')?.textContent ?? "", /受け取りました/)
+  await f.tick(4000)
+  assert.equal(f.container.querySelector('[role="status"]'), null)
+})
+
+test("timer sends once; failure restores the card without replaying POST", async t => {
+  const f = await fixture(t); f.state.failPost = true; await f.accept(1); await f.tick(5000)
+  assert.equal(f.posts().length, 1); assert.ok(f.container.querySelector('[aria-label="OK：結果 1"]'))
+  assert.match(f.container.querySelector('[role="alert"]')?.textContent ?? "", /保存できませんでした/)
+  await f.event("pagehide"); assert.equal(f.posts().length, 1)
+})
+test("more expands five at a time and fetches beyond twenty", async t => {
+  const f = await fixture(t)
+  assert.equal(f.container.querySelectorAll('button[aria-label^="OK："]').length, 5)
+  for (let i = 0; i < 4; i++) await f.more()
+  assert.equal(f.container.querySelectorAll('button[aria-label^="OK："]').length, 25)
+  assert.equal(f.calls.filter(c => c.path.includes("cursor=")).length, 1)
+})
+test("hiding twenty cards keeps the section and access to remaining results", async t => {
+  const f = await fixture(t)
+  for (let i = 1; i <= 20; i++) await f.accept(i)
+  assert.ok(f.container.querySelector('section[aria-label="朝の受け取り"]'))
+  await f.more(); assert.ok(f.container.querySelector('[aria-label="OK：結果 21"]')); assert.equal(f.posts().length, 0)
+})
+test("a failed next page preserves cards and the retry action", async t => {
+  const f = await fixture(t)
+  for (let i = 0; i < 3; i++) await f.more()
+  f.state.failNext = true; await f.more()
+  assert.ok(f.container.querySelector('[aria-label="OK：結果 1"]')); assert.match(f.container.textContent!, /取得できませんでした/)
+  await f.more(); assert.ok(f.container.querySelector('[aria-label="OK：結果 25"]'))
+})

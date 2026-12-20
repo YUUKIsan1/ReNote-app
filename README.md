@@ -1,0 +1,31 @@
+# ReNote
+
+ReNote はプロジェクト、タスク、予定、ドキュメント、メモをまとめて扱えるアプリです。
+
+## ローカルでの確認
+
+Node.js 22.23.5 と pnpm 10.28.1 を使用します。ルートのワークスペースには frontend と workers-api が含まれます。
+
+```sh
+pnpm install --frozen-lockfile --ignore-scripts
+bin/check
+bin/check-workers
+pnpm -C frontend build
+pnpm -C frontend dev
+```
+
+フロントエンドは localhost のポート3000で起動します。ログインとAPI接続には別途サービス設定が必要です。実環境へのデプロイ処理や認証情報は含めていません。Google カレンダー連携では、Google に登録したコールバックと Worker のリダイレクト設定を各環境で一致させてください。
+
+## 認可とデータベース
+
+認可テストは**破棄可能な専用のローカル PostgreSQL 16** を使用します。テストはスキーマを作り直すため、データの入った DB を指定しないでください。作成したテスト用 DB の接続先を `AUTHZ_TEST_DATABASE_URL` に設定して `pnpm -C workers-api test:authz` を実行します。CI では SQL の更新・権限の検査と PostgreSQL 17 のスキーマ比較も行います。
+
+## デザイン
+
+```sh
+pnpm --dir melta-ui install --frozen-lockfile --ignore-scripts
+pnpm --dir melta-ui design:ci
+pnpm --dir melta-ui test:mcp
+```
+
+[デザイン契約](melta-ui/DESIGN.md) と [Liquid Glass の利用範囲](frontend/vendor/liquid-glass/README.md) を参照してください。各同梱ライブラリのライセンスと著作権表示を保持してください。

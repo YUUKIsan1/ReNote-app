@@ -1,0 +1,35 @@
+// Verification/activation template only. Never deploy placeholder bindings to production.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "renote-bot-oauth-verification",
+  "main": "src/entrypoint.ts",
+  "compatibility_date": "2026-09-10",
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": {
+    "enabled": true,
+    "redact_query_string": true,
+    "logs": { "enabled": true, "invocation_logs": false, "persist": true }
+  },
+  "vars": {
+    "BOT_OAUTH_ENABLED": "false",
+    "MCP_ENABLED": "false",
+    "MCP_READ_ENABLED": "false",
+    "MCP_WRITE_ENABLED": "false",
+    "MCP_AUDIT_POLICY_APPROVED": "false",
+    "MCP_PUBLIC_ORIGIN": "https://bot-api.example.invalid",
+    "BOT_OAUTH_ISSUER": "https://bot-api.example.invalid",
+    "BOT_CONSENT_FRONTEND_ORIGIN": "https://app.example.invalid",
+    "FRONTEND_URLS": "https://app.example.invalid"
+  },
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "00000000000000000000000000000000" }],
+  "durable_objects": { "bindings": [{ "name": "BOT_OAUTH_STATE", "class_name": "BotOAuthState" }] },
+  "migrations": [{ "tag": "bot-oauth-v1", "new_sqlite_classes": ["BotOAuthState"] }],
+  "ratelimits": [
+    { "name": "BOT_OAUTH_RATE", "namespace_id": "9561", "simple": { "limit": 120, "period": 60 } },
+    { "name": "MCP_RATE_IP", "namespace_id": "9562", "simple": { "limit": 120, "period": 60 } },
+    { "name": "MCP_RATE_READ", "namespace_id": "9563", "simple": { "limit": 60, "period": 60 } },
+    { "name": "MCP_RATE_WRITE", "namespace_id": "9541", "simple": { "limit": 20, "period": 60 } }
+  ]
+}

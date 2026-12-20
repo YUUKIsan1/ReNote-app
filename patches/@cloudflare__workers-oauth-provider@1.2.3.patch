@@ -1,0 +1,12 @@
+diff --git a/dist/oauth-provider.js b/dist/oauth-provider.js
+--- a/dist/oauth-provider.js
++++ b/dist/oauth-provider.js
+@@ -3429 +3429 @@
+-				console.warn(`Failed to revoke grant ${options.grantId} after tokenExchangeCallback answered invalid_grant:`, revokeError);
++				console.warn("[bot-oauth] grant_cleanup_failed");
+@@ -4693 +4693 @@
+-			console.warn(`Failed to renew client registration ${client.clientId}:`, error);
++			console.warn("[bot-oauth] client_renewal_failed");
+@@ -4706 +4706 @@
+-				console.warn(`CIMD fetch failed for ${clientId}:`, error instanceof Error ? error.message : error);
++				console.warn("[bot-oauth] cimd_fetch_failed");

@@ -1,0 +1,60 @@
+{
+  "$schema": "../../schemas/component-contract.schema.json",
+  "id": "card",
+  "version": "3.0.0-renote",
+  "name": "Card",
+  "category": "data-display",
+  "intent": "ReNoteのダークテーマ上のコンテンツコンテナ。Basic / Action / Link の3バリエーション。",
+  "docPath": "components/card.md",
+  "anatomy": ["header?", "body", "footer?"],
+  "variants": {
+    "basic": {
+      "description": "標準カード（ダーク）",
+      "tokenRefs": {
+        "bg": "color.semantic.dark.bg-card",
+        "border": "color.semantic.dark.border",
+        "radius": "radius.lg",
+        "elevation": "elevation.sm"
+      },
+      "tailwind": "bg-card rounded-lg border border-border-default p-5 shadow-sm"
+    },
+    "action": {
+      "description": "ホバーで影が変わるインタラクティブカード",
+      "tokenRefs": {
+        "bg": "color.semantic.dark.bg-card",
+        "border": "color.semantic.dark.border",
+        "radius": "radius.lg",
+        "elevation": "elevation.sm"
+      },
+      "tailwind": "bg-card rounded-lg border border-border-default p-5 shadow-sm hover:shadow-md hover:border-brand/30 transition-all"
+    },
+    "link": {
+      "description": "リンクカード（ホバーでボーダーがブランドカラーに）",
+      "tokenRefs": {
+        "bg": "color.semantic.dark.bg-card",
+        "border": "color.semantic.dark.border",
+        "radius": "radius.lg",
+        "elevation": "elevation.sm"
+      },
+      "tailwind": "bg-card rounded-lg border border-border-default p-5 shadow-sm hover:border-brand/50 transition-all cursor-pointer"
+    }
+  },
+  "sizes": {},
+  "states": ["default", "hover", "focus-within"],
+  "a11y": {
+    "role": "article",
+    "required": [],
+    "keyboard": [],
+    "focusRing": "focus-within:ring-2 focus-within:ring-brand/50"
+  },
+  "rules": [
+    { "id": "SPACE_NO_SHADOW_LG", "severity": "error" },
+    { "id": "SPACE_NO_SHADOW_2XL", "severity": "error" },
+    { "id": "AI_NO_CARD_COLOR_BAR_TOP", "severity": "error" },
+    { "id": "AI_NO_CARD_COLOR_BAR_LEFT", "severity": "error" },
+    { "id": "COLOR_NO_BG_WHITE", "severity": "error" }
+  ],
+  "htmlSample": {
+    "basic": "<div class=\"bg-card rounded-lg border border-border-default p-5 shadow-sm\"><h3 class=\"text-[15px] font-semibold text-text-primary\">タイトル</h3><p class=\"text-sm text-text-secondary mt-2\">内容</p></div>"
+  }
+}

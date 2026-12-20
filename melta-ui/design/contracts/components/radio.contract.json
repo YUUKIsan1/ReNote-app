@@ -1,0 +1,61 @@
+{
+  "$schema": "../../schemas/component-contract.schema.json",
+  "id": "radio",
+  "version": "2.0.0",
+  "name": "Radio",
+  "category": "form-input",
+  "intent": "単一選択フォームコントロール。fieldsetラッパー必須。",
+  "docPath": "components/radio.md",
+  "anatomy": ["radioCircle", "selectedIndicator?", "label", "groupLabel", "description?", "helperText?", "errorText?"],
+  "variants": {
+    "vertical": {
+      "description": "縦並びレイアウト。標準的な配置",
+      "tokenRefs": {},
+      "tailwind": "flex flex-col gap-3"
+    },
+    "horizontal": {
+      "description": "横並びレイアウト。2〜3個の短いラベル向け",
+      "tokenRefs": {},
+      "tailwind": "flex gap-4"
+    },
+    "card-style": {
+      "description": "カード型レイアウト。説明付きプラン選択など",
+      "tokenRefs": {
+        "border": "color.semantic.dark.border",
+        "radius": "radius.md",
+        "selected-border": "color.brand.base",
+        "selected-bg": "color.brand.muted"
+      },
+      "tailwind": "grid grid-cols-2 gap-4"
+    }
+  },
+  "sizes": {},
+  "states": [
+    "default",
+    "selected",
+    "unselected",
+    "disabled",
+    "error",
+    "focus"
+  ],
+  "a11y": {
+    "role": "radio (native <input type=\"radio\">)",
+    "required": [
+      "fieldset wrapper",
+      "label association"
+    ],
+    "keyboard": ["Tab", "ArrowDown", "ArrowRight", "ArrowUp", "ArrowLeft", "Space"],
+    "focusRing": "focus:ring-2 focus:ring-brand/50"
+  },
+  "rules": [
+    {
+      "id": "FORM_FIELDSET_LEGEND_REQUIRED",
+      "severity": "error"
+    },
+    {
+      "id": "FORM_NO_LABEL_OMIT",
+      "severity": "error"
+    }
+  ],
+  "htmlSample": "<fieldset><legend class=\"text-sm font-medium text-text-primary mb-3\">配送方法</legend><div class=\"flex flex-col gap-3\"><label class=\"flex items-center gap-2 cursor-pointer\"><input type=\"radio\" name=\"delivery\" class=\"w-4 h-4 accent-brand\"><span class=\"text-base text-text-primary\">標準配送</span></label></div></fieldset>"
+}

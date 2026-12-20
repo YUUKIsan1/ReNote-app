@@ -1,0 +1,29 @@
+{
+  "name": "@renote/workers-api",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.23.5 <23"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test test/*.test.mjs",
+    "test:authz": "node test/run-authz.mjs",
+    "build": "pnpm typecheck && wrangler deploy --config wrangler.bot-oauth.example.jsonc --dry-run --outdir dist",
+    "check": "pnpm test && pnpm build",
+    "dev": "node ../scripts/blocked-local-workerd.mjs"
+  },
+  "dependencies": {
+    "@cloudflare/workers-oauth-provider": "1.2.3",
+    "@modelcontextprotocol/server": "2.3.1",
+    "@simplewebauthn/server": "14.0.3",
+    "jose": "6.2.12",
+    "pg": "^8.23.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.23.1",
+    "typescript": "5.9.3",
+    "wrangler": "4.130.0"
+  }
+}

@@ -1,0 +1,87 @@
+{
+  "$schema": "../../schemas/component-contract.schema.json",
+  "id": "datepicker",
+  "version": "2.0.0",
+  "name": "DatePicker",
+  "category": "form-input",
+  "intent": "日付選択コンポーネント。カレンダーポップアップ + キーボードナビ。",
+  "docPath": "components/datepicker.md",
+  "anatomy": ["trigger", "hiddenInput", "calendarPopup", "monthHeader", "dayOfWeekHeader", "dayGrid", "todayButton?"],
+  "variants": {
+    "trigger": {
+      "description": "日付表示トリガーボタン",
+      "tokenRefs": {
+        "bg": "color.semantic.dark.input-bg",
+        "border": "color.semantic.dark.input-border",
+        "radius": "radius.md"
+      },
+      "tailwind": "w-full flex items-center gap-2 rounded-lg border border-[var(--app-border-strong)] bg-card px-3 py-2 text-base"
+    },
+    "calendar": {
+      "description": "カレンダーポップアップ本体",
+      "tokenRefs": {
+        "bg": "color.semantic.dark.bg-card",
+        "border": "color.semantic.dark.border",
+        "radius": "radius.lg",
+        "elevation": "elevation.md",
+        "z": "zIndex.dropdown"
+      },
+      "tailwind": "absolute mt-1 w-[320px] bg-card rounded-xl border border-border-default shadow-md z-20 p-4"
+    },
+    "day-cell": {
+      "description": "個々の日付セル",
+      "tokenRefs": {
+        "radius": "radius.md"
+      },
+      "tailwind": "w-10 h-10 inline-flex items-center justify-center text-sm rounded-lg"
+    }
+  },
+  "sizes": {},
+  "states": [
+    "default",
+    "open",
+    "selected",
+    "today",
+    "disabled",
+    "error",
+    "hover",
+    "focus"
+  ],
+  "a11y": {
+    "role": "dialog (popup)",
+    "required": [
+      "aria-label=\"カレンダーを開く\"",
+      "aria-selected (day)",
+      "keyboard navigation"
+    ],
+    "keyboard": ["Enter", "Space", "Escape", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown"],
+    "focusRing": "focus:ring-2 focus:ring-brand/50"
+  },
+  "rules": [
+    {
+      "id": "DATEPICKER_NO_NATIVE_INPUT",
+      "severity": "warn"
+    },
+    {
+      "id": "DATEPICKER_NO_SHADOW_LG",
+      "severity": "error"
+    },
+    {
+      "id": "DATEPICKER_Z_INDEX_20",
+      "severity": "error"
+    },
+    {
+      "id": "DATEPICKER_NO_COLOR_ONLY_TODAY",
+      "severity": "error"
+    },
+    {
+      "id": "DATEPICKER_KEYBOARD_NAV_REQUIRED",
+      "severity": "error"
+    },
+    {
+      "id": "DATEPICKER_WEEKDAY_HEADER_REQUIRED",
+      "severity": "error"
+    }
+  ],
+  "htmlSample": "<button class=\"w-full flex items-center gap-2 rounded-lg border border-[var(--app-border-strong)] bg-card px-3 py-2 text-base focus:ring-2 focus:ring-brand/50\" aria-label=\"カレンダーを開く\"><span>日付を選択</span></button>"
+}

@@ -1,0 +1,145 @@
+"use client"
+
+// Side effect: install the popstate gate before the Next.js router hydrates.
+import "@/lib/navigation/history-guard"
+
+import { Suspense, useEffect, useState } from "react"
+import dynamic from "next/dynamic"
+import { usePathname } from "next/navigation"
+import { MobileHeader, MobileNavigation } from "@/components/layout/MobileAppChrome"
+import { Sidebar, TopBar } from "@/components/layout/Sidebar"
+import { QuickMemoProvider } from "@/components/memos/QuickMemoProvider"
+import { BotRequestDockProvider } from "@/components/bot/BotRequestDockProvider"
+import { TaskPopupProvider } from "@/components/tasks/TaskPopupProvider"
+import { OnboardingGate } from "@/components/onboarding/OnboardingGate"
+import { NotificationsProvider } from "@/lib/notifications-context"
+import { GuestGateProvider } from "@/lib/auth/guest-gate"
+import { TaskCreateDock } from "@/components/tasks/TaskCreateDock"
+import { isPublicReaderPath } from "@/lib/auth/redirects"
+import { createSupabaseBrowserClient } from "@/lib/supabase/client"
+import { useIsDesktop } from "@/lib/use-is-desktop"
+import { JournalReminderProvider } from "@/components/journal/JournalReminderProvider"
+import { isShelllessPath } from "@/lib/app-shell-paths"
+import { OutboxStatusBar } from "@/components/common/OutboxStatusBar"
+
+const CreateFab = dynamic(
+  () => import("@/components/dashboard/CreateFab").then((mod) => mod.CreateFab),
+  { ssr: false, loading: () => null },
+)
+
+const QUICK_MEMO_HIDDEN_PATHS = ["/calendar", "/journal"]
+
+export function AppShell({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname()
+  const isDesktop = useIsDesktop()
+  const [hasSession, setHasSession] = useState<boolean | null>(null)
+  const [sessionUserId, setSessionUserId] = useState<string | null>(null)
+
+  const isShelllessPage = isShelllessPath(pathname)
+  const isReaderPage = isPublicReaderPath(pathname)
+  const showCreateFab =
+    !QUICK_MEMO_HIDDEN_PATHS.some((path) => pathname === path || pathname.startsWith(`${path}/`)) &&
+    !/^\/channels\/[^/]+\/focus\/?$/.test(pathname)
+
+  useEffect(() => {
+    if (isShelllessPage) return
+
+    let active = true
+    const supabase = createSupabaseBrowserClient()
+
+    function updateSession(session: Awaited<ReturnType<typeof supabase.auth.getSession>>["data"]["session"]) {
+      if (!active) return
+      setHasSession(Boolean(session))
+      setSessionUserId(session?.user.id ?? null)
+    }
+
+    supabase.auth
+      .getSession()
+      .then(({ data }) => {
+        updateSession(data.session)
+      })
+      .catch(() => {
+        updateSession(null)
+      })
+
+    const { data: authListener } = supabase.auth.onAuthStateChange((_event, session) => {
+      updateSession(session)
+    })
+
+    return () => {
+      active = false
+      authListener.subscription.unsubscribe()
+    }
+  }, [isShelllessPage])
+
+  if (isShelllessPage) {
+    return <>{children}</>
+  }
+
+  // Only public reader routes start locked while the session is unresolved.
+  // Protected app routes are already guarded by proxy, so keep their existing chrome stable.
+  const isGuest = hasSession === false || (isReaderPage && hasSession === null)
+
+  return (
+    <GuestGateProvider isGuest={isGuest}>
+      <QuickMemoProvider>
+        <OnboardingGate enabled={!isGuest}>
+          <NotificationsProvider>
+            <JournalReminderProvider active={!isGuest && Boolean(sessionUserId)} userId={sessionUserId}>
+              <BotRequestDockProvider owner={isGuest ? null : sessionUserId}>
+              <TaskPopupProvider>
+              <div className="app-japanese-copy flex h-dvh max-h-dvh min-h-0 w-screen max-w-screen flex-col overflow-hidden bg-primary text-text-primary">
+              <TopBar />
+              <MobileHeader />
+              {/* ヘッダーの下に流し込む（ヘッダーや safe-area を隠さない）。 */}
+              <OutboxStatusBar placement="inline" />
+              <div className="flex min-h-0 flex-1 overflow-hidden">
+                {!isGuest ? (
+                  <div
+                    className={`relative hidden h-full min-h-0 shrink-0 md:block ${
+                      isDesktop ? "" : "w-[252px]"
+                    }`}
+                  >
+                    {isDesktop ? (
+                      <div className="h-full">
+                        <Suspense fallback={<div aria-hidden className="h-full w-[252px]" />}>
+                          <Sidebar />
+                        </Suspense>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+                <main
+                  data-app-scroll
+                  className={`app-canvas-grid relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain bg-primary md:pb-0 ${
+                    isGuest ? "pb-0" : "pb-[calc(4.5rem+env(safe-area-inset-bottom))]"
+                  }`}
+                >
+                  <div
+                    aria-hidden
+                    className="pointer-events-none fixed inset-x-0 top-14 h-64 bg-[radial-gradient(circle_at_70%_0%,rgba(130,213,170,0.07),transparent_48%)] md:top-[3.75rem]"
+                  />
+                  {children}
+                </main>
+              </div>
+              {!isGuest ? (
+                <>
+                  <Suspense fallback={null}>
+                    <MobileNavigation />
+                  </Suspense>
+                  <Suspense fallback={null}>
+                    {pathname !== "/calendar" && <CreateFab allowCreateActions={showCreateFab} />}
+                  </Suspense>
+                  <TaskCreateDock />
+                </>
+              ) : null}
+              </div>
+              </TaskPopupProvider>
+              </BotRequestDockProvider>
+            </JournalReminderProvider>
+          </NotificationsProvider>
+        </OnboardingGate>
+      </QuickMemoProvider>
+    </GuestGateProvider>
+  )
+}

@@ -1,0 +1,783 @@
+{
+  "version": "2.0.0-renote",
+  "description": "ReNote UIの適用ルール。現行PRDと実装トークンを優先する。meltaの上流showcaseには別テーマがある。",
+  "rules": [
+    {
+      "id": "COLOR_NO_TEXT_WHITE_PURE",
+      "category": "color",
+      "severity": "warn",
+      "description": "ダーク背景に純白はコントラストが強すぎて目が疲れる",
+      "detector": "tailwind-class",
+      "pattern": "text-white",
+      "alternative": "text-primary (var(--color-text-primary)) — 純白が必要な場合のみ例外",
+      "contractLint": "skip",
+      "requiresContext": true
+    },
+    {
+      "id": "COLOR_NO_TEXT_BLACK",
+      "category": "color",
+      "severity": "error",
+      "description": "ダークテーマでは見えない",
+      "detector": "tailwind-class",
+      "pattern": "text-black",
+      "alternative": "text-primary (var(--color-text-primary)) or text-secondary (var(--color-text-secondary))",
+      "contractLint": "enforce"
+    },
+    {
+      "id": "COLOR_NO_BG_WHITE",
+      "category": "color",
+      "severity": "error",
+      "description": "ReNoteのダークsurfaceと整合しない",
+      "detector": "tailwind-class",
+      "pattern": "bg-white",
+      "alternative": "bg-card (var(--color-card)) or bg-secondary (var(--color-secondary))",
+      "contractLint": "enforce"
+    },
+    {
+      "id": "COLOR_NO_BG_GRAY_50",
+      "category": "color",
+      "severity": "error",
+      "description": "ライトモードの背景色。ダークテーマに不適合",
+      "detector": "tailwind-class",
+      "pattern": "bg-gray-50",
+      "alternative": "bg-primary (var(--color-primary)) or bg-secondary (var(--color-secondary))",
+      "contractLint": "enforce"
+    },
+    {
+      "id": "COLOR_NO_SLATE_200_BORDER",
+      "category": "color",
+      "severity": "error",
+      "description": "ライトモードのボーダー色。ダーク背景では明るすぎる",
+      "detector": "tailwind-class",
+      "pattern": "border-slate-200",
+      "alternative": "border-default (var(--color-border-default)) — CSS変数 var(--border)",
+      "contractLint": "enforce"
+    },
+    {
+      "id": "COLOR_NO_BLUE_BG",
+      "category": "color",
+      "severity": "error",
+      "description": "ブランドカラーで統一する",
+      "detector": "tailwind-class-prefix",
+      "pattern": "bg-blue-",
+      "alternative": "bg-brand (var(--color-brand)) or bg-brand-muted",
+      "contractLint": "enforce"
+    },
+    {
+      "id": "COLOR_NO_INDIGO_RAW",
+      "category": "color",
+      "severity": "error",
+      "description": "ブランドカラーで統一する",
+      "detector": "tailwind-class-prefix",
+      "pattern": "bg-indigo-",
+      "alternative": "bg-brand (var(--color-brand)) — CSS変数 var(--color-brand)",
+      "contractLint": "enforce"
+    },
+    {
+      "id": "COLOR_NO_GREEN",
+      "category": "color",
+      "severity": "error",
+      "description": "セマンティックカラーはステータス用トークンを使う",
+      "detector": "tailwind-class-prefix",
+      "pattern": "bg-green-",
+      "alternative": "status-approved (var(--color-status-approved)) or bg-emerald-*",
+      "contractLint": "enforce"
+    },
+    {
+      "id": "COLOR_NO_YELLOW",
+      "category": "color",
+      "severity": "error",
+      "description": "amberで統一する",
+      "detector": "tailwind-class-prefix",
+      "pattern": "bg-yellow-",
+      "alternative": "bg-amber-*",
+      "contractLint": "enforce"
+    },
+    {
+      "id": "COLOR_NO_ROSE",
+      "category": "color",
+      "severity": "error",
+      "description": "redで統一する",
+      "detector": "tailwind-class-prefix",
+      "pattern": "bg-rose-",
+      "alternative": "bg-red-*",
+      "contractLint": "enforce"
+    },
+    {
+      "id": "COLOR_ONLY_FORBIDDEN",
+      "category": "color",
+      "severity": "error",
+      "description": "色だけで情報伝達すると色覚多様性への非対応になる",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "アイコン/テキストを必ず併用",
+      "contractLint": "skip"
+    },
+    {
+      "id": "RENOTE_BRAND_USAGE",
+      "category": "color",
+      "severity": "warn",
+      "description": "ブランドカラー var(--color-brand) はアクティブ状態・プライマリCTA・キーハイライトのみに使用",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "装飾目的での使用禁止。状態を示す場合のみ使用する",
+      "contractLint": "skip"
+    },
+    {
+      "id": "RENOTE_REVISION_COLOR",
+      "category": "color",
+      "severity": "warn",
+      "description": "保持中のAI画面で修正回数を表示する場合も、色だけで状態を伝えない",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "主要画面へ修正回数を持ち込まず、必要な運用画面では回数・状態ラベルとsemantic tokenを使う",
+      "contractLint": "skip"
+    },
+    {
+      "id": "PHILOSOPHY_NO_EXCESSIVE_ANIMATION",
+      "category": "philosophy",
+      "severity": "error",
+      "description": "操作の邪魔になり、認知コストを増加させる",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "150〜300ms の状態変化フィードバックに限定",
+      "contractLint": "skip"
+    },
+    {
+      "id": "MOTION_NO_LONG_DURATION",
+      "category": "motion",
+      "severity": "error",
+      "description": "操作が鈍く感じる（Progress フィルバーは例外）",
+      "detector": "tailwind-class-prefix",
+      "pattern": "duration-[5-9]00|duration-1000",
+      "matchPatterns": [
+        "duration-500",
+        "duration-700",
+        "duration-1000"
+      ],
+      "alternative": "duration-300 以下",
+      "contractLint": "skip",
+      "requiresContext": true
+    },
+    {
+      "id": "MOTION_REDUCED_MOTION_REQUIRED",
+      "category": "motion",
+      "severity": "error",
+      "description": "prefers-reduced-motion 無視はアクセシビリティ違反",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "メディアクエリで対応",
+      "contractLint": "skip"
+    },
+    {
+      "id": "TYPO_NO_TRACKING_TIGHT",
+      "category": "typography",
+      "severity": "error",
+      "description": "日本語の可読性が低下する",
+      "detector": "tailwind-class",
+      "pattern": "tracking-tight",
+      "alternative": "tracking-normal 以上",
+      "contractLint": "enforce"
+    },
+    {
+      "id": "TYPO_NO_FONT_LIGHT",
+      "category": "typography",
+      "severity": "error",
+      "description": "ダーク背景で細すぎて可読性が低い",
+      "detector": "tailwind-class",
+      "pattern": "font-light",
+      "alternative": "font-normal（400）以上",
+      "contractLint": "enforce"
+    },
+    {
+      "id": "TYPO_NO_PLACEHOLDER_ONLY",
+      "category": "typography",
+      "severity": "error",
+      "description": "入力開始で消え、目的がわからなくなる",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "<label> を必ず使用（メモ入力欄のみ例外）",
+      "contractLint": "skip"
+    },
+    {
+      "id": "SPACE_NO_SHADOW_LG",
+      "category": "spacing",
+      "severity": "error",
+      "description": "ダークテーマではシャドウが特に目立ちノイズになる",
+      "detector": "tailwind-class",
+      "pattern": "shadow-lg",
+      "alternative": "shadow-sm 〜 shadow-md（オーバーレイ: shadow-xl）",
+      "contractLint": "enforce"
+    },
+    {
+      "id": "SPACE_NO_SHADOW_2XL",
+      "category": "spacing",
+      "severity": "error",
+      "description": "影が強すぎてノイズになる",
+      "detector": "tailwind-class",
+      "pattern": "shadow-2xl",
+      "alternative": "shadow-sm 〜 shadow-md（オーバーレイ: shadow-xl）",
+      "contractLint": "enforce"
+    },
+    {
+      "id": "SPACE_NO_PY_05_BTN",
+      "category": "spacing",
+      "severity": "error",
+      "description": "タップターゲットが小さすぎる",
+      "detector": "tailwind-class",
+      "pattern": "py-0.5",
+      "alternative": "h-8 以上（S: h-8 / M: h-10 / L: h-12）",
+      "contractLint": "skip",
+      "requiresContext": true
+    },
+    {
+      "id": "AI_NO_CARD_COLOR_BAR_TOP",
+      "category": "ai-pattern",
+      "severity": "error",
+      "description": "AI生成UIの典型パターン。装飾過剰で汎用性が低い",
+      "detector": "tailwind-class",
+      "pattern": "border-t-4",
+      "alternative": "border border-[var(--border)] のみでカードを構成",
+      "contractLint": "enforce"
+    },
+    {
+      "id": "AI_NO_CARD_COLOR_BAR_LEFT",
+      "category": "ai-pattern",
+      "severity": "error",
+      "description": "Alert含め全コンポーネントで禁止",
+      "detector": "tailwind-class",
+      "pattern": "border-l-4",
+      "alternative": "border border-[var(--border)] rounded-lg で全周ボーダー",
+      "contractLint": "enforce"
+    },
+    {
+      "id": "BTN_ICON_ONLY_ARIA_REQUIRED",
+      "category": "button",
+      "severity": "error",
+      "description": "操作内容がスクリーンリーダーに伝わらない",
+      "detector": "html-attr",
+      "pattern": null,
+      "alternative": "aria-label を付与",
+      "contractLint": "skip"
+    },
+    {
+      "id": "BTN_MIN_TAP_TARGET",
+      "category": "button",
+      "severity": "error",
+      "description": "操作困難（インラインテキストリンクを除く）",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "パディングでタップ領域 44px 以上を確保",
+      "contractLint": "skip"
+    },
+    {
+      "id": "FORM_SELECT_APPEARANCE_NONE",
+      "category": "form",
+      "severity": "error",
+      "description": "ネイティブ矢印はブラウザ間で位置・余白が不安定",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "appearance-none + pr-10 + カスタムSVGシェブロン",
+      "contractLint": "skip"
+    },
+    {
+      "id": "FORM_NO_LABEL_OMIT",
+      "category": "form",
+      "severity": "error",
+      "description": "スクリーンリーダーが目的を読み上げられない",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "<label> を for 属性で関連付け",
+      "contractLint": "skip"
+    },
+    {
+      "id": "FORM_NO_COLOR_ONLY_ERROR",
+      "category": "form",
+      "severity": "error",
+      "description": "色覚多様性への非対応",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "ボーダー色 + エラーアイコン + テキスト",
+      "contractLint": "skip"
+    },
+    {
+      "id": "MODAL_FOCUS_TRAP_REQUIRED",
+      "category": "modal",
+      "severity": "error",
+      "description": "キーボードユーザーがモーダル外に出てしまう",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "Tab/Shift+Tabがモーダル内を循環",
+      "contractLint": "skip"
+    },
+    {
+      "id": "MODAL_ESC_CLOSE_REQUIRED",
+      "category": "modal",
+      "severity": "error",
+      "description": "ユーザーが脱出できない",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "Escキーで閉じる",
+      "contractLint": "skip"
+    },
+    {
+      "id": "MODAL_ROLE_DIALOG_REQUIRED",
+      "category": "modal",
+      "severity": "error",
+      "description": "スクリーンリーダーがモーダルを認識できない",
+      "detector": "html-attr",
+      "pattern": null,
+      "alternative": "role=\"dialog\" aria-modal=\"true\" を必ず付与",
+      "contractLint": "skip"
+    },
+    {
+      "id": "MODAL_OVERLAY_REQUIRED",
+      "category": "modal",
+      "severity": "error",
+      "description": "ダーク背景との分離が不明確",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "bg-black/60 のオーバーレイ（ダークテーマでは透過度を上げる）",
+      "contractLint": "skip"
+    },
+    {
+      "id": "MODAL_NO_NESTED",
+      "category": "modal",
+      "severity": "error",
+      "description": "UXが複雑になりすぎる",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "設計を見直す（2階層以上禁止）",
+      "contractLint": "skip"
+    },
+    {
+      "id": "TABLE_TH_SCOPE_REQUIRED",
+      "category": "table",
+      "severity": "error",
+      "description": "ヘッダーとデータの関係が不明確",
+      "detector": "html-attr",
+      "pattern": null,
+      "alternative": "scope=\"col\" を付与",
+      "contractLint": "skip"
+    },
+    {
+      "id": "SIDEBAR_DARK_REQUIRED",
+      "category": "sidebar",
+      "severity": "error",
+      "description": "ReNote世界観ではサイドバーはダーク基調が必須",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "bg-sidebar-bg / bg-sidebar-panel — globals.cssのnavigation surfaceを使う",
+      "contractLint": "skip"
+    },
+    {
+      "id": "SIDEBAR_NO_HR",
+      "category": "sidebar",
+      "severity": "error",
+      "description": "<hr> dividerはサイドバーで使わない",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "spacing + SectionLabel で区切る",
+      "contractLint": "skip"
+    },
+    {
+      "id": "SIDEBAR_NO_EMAIL",
+      "category": "sidebar",
+      "severity": "error",
+      "description": "プライバシーとスペースの観点からメールアドレスを表示しない",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "display_name のみ表示",
+      "contractLint": "skip"
+    },
+    {
+      "id": "SIDEBAR_NAV_MAX_HEIGHT",
+      "category": "sidebar",
+      "severity": "error",
+      "description": "ナビ項目が32pxを超えるとコンパクトさが損なわれる",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "py-1.5 max（32px高さ）",
+      "contractLint": "skip"
+    },
+    {
+      "id": "RENOTE_NO_TASK_WORD",
+      "category": "renote-ux",
+      "severity": "warn",
+      "description": "ユーザー向けコピーで旧AI委託の導線を主役にしない",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "「作業を追加」「完了する」など、Taskの行動結果が分かる表現を使う",
+      "contractLint": "skip"
+    },
+    {
+      "id": "RENOTE_NO_COMPLETE_WORD",
+      "category": "renote-ux",
+      "severity": "warn",
+      "description": "作業の完了と、保存・承認・公開の結果を区別する",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "Taskは「完了する」、下書きは「下書き保存」、公開は「承認して公開」を使う",
+      "contractLint": "skip"
+    },
+    {
+      "id": "RENOTE_PROJECT_COLOR",
+      "category": "renote-ux",
+      "severity": "error",
+      "description": "プロジェクトのプログレスバーに独自色を使わない",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "進捗は既存のsemantic tokenで表し、色だけで完了状態を伝えない",
+      "contractLint": "skip"
+    },
+    {
+      "id": "A11Y_NO_OUTLINE_NONE_WITHOUT_RING",
+      "category": "accessibility",
+      "severity": "error",
+      "description": "フォーカスインジケーターが消える",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "focus:ring-2 focus:ring-brand/50",
+      "contractLint": "skip"
+    },
+    {
+      "id": "A11Y_NO_TABINDEX_POSITIVE",
+      "category": "accessibility",
+      "severity": "error",
+      "description": "フォーカス順序が混乱する",
+      "detector": "html-attr",
+      "pattern": null,
+      "alternative": "DOM順に従い、tabindex=\"0\" or \"-1\" のみ使用",
+      "contractLint": "skip"
+    },
+    {
+      "id": "SKELETON_DARK_BG",
+      "category": "skeleton",
+      "severity": "error",
+      "description": "ダークテーマではライトモードのスケルトン色が使えない",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "bg-hover (var(--color-hover)) でスケルトンを表示",
+      "contractLint": "skip"
+    },
+    {
+      "id": "SPACE_NO_MISSING_ARIA_CURRENT",
+      "category": "accessibility",
+      "severity": "error",
+      "description": "現在のパンくずリンクにaria-current=\"page\"を付ける。",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "現在地を支援技術へ伝える。",
+      "contractLint": "skip",
+      "requiresContext": true
+    },
+    {
+      "id": "DATEPICKER_NO_NATIVE_INPUT",
+      "category": "datepicker",
+      "severity": "error",
+      "description": "カスタム日付選択の契約。native inputを選ぶ場合は別実装として挙動を確認する。",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "native入力を一律禁止しない。端末・形式・キーボード要件に合わせて選ぶ。",
+      "contractLint": "skip",
+      "requiresContext": true
+    },
+    {
+      "id": "DATEPICKER_NO_SHADOW_LG",
+      "category": "datepicker",
+      "severity": "error",
+      "description": "日付パネルは既存のdropdown用elevationを使う。",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "elevation.mdを参照する。",
+      "contractLint": "skip",
+      "requiresContext": true
+    },
+    {
+      "id": "DATEPICKER_Z_INDEX_20",
+      "category": "datepicker",
+      "severity": "error",
+      "description": "日付パネルは既存のlayerと重なり順を揃える（legacy ID）。",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "zIndex.dropdownを参照し、modal内では重なりとfocusを実画面確認する。",
+      "contractLint": "skip",
+      "requiresContext": true
+    },
+    {
+      "id": "DATEPICKER_NO_COLOR_ONLY_TODAY",
+      "category": "datepicker",
+      "severity": "error",
+      "description": "今日と選択日を色だけで区別しない。",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "ラベル、枠、aria-current=\"date\"などを併用する。",
+      "contractLint": "skip",
+      "requiresContext": true
+    },
+    {
+      "id": "DATEPICKER_KEYBOARD_NAV_REQUIRED",
+      "category": "datepicker",
+      "severity": "error",
+      "description": "カスタムカレンダーはキーボードで日付移動・選択・終了できる。",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "矢印移動、Enter/Space選択、Escape終了とfocus復帰を確認する。",
+      "contractLint": "skip",
+      "requiresContext": true
+    },
+    {
+      "id": "DATEPICKER_WEEKDAY_HEADER_REQUIRED",
+      "category": "datepicker",
+      "severity": "error",
+      "description": "カレンダーgridに曜日と月の文脈を示す。",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "曜日ヘッダーと読み上げ可能な各日付名を付ける。",
+      "contractLint": "skip",
+      "requiresContext": true
+    },
+    {
+      "id": "DIVIDER_NO_DIV_BORDER_B",
+      "category": "divider",
+      "severity": "error",
+      "description": "内容の意味上の区切りには適切な要素を使う。",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "意味がある区切りはhr、装飾だけのborderは読み上げ対象にしない。",
+      "contractLint": "skip",
+      "requiresContext": true
+    },
+    {
+      "id": "DIVIDER_NO_GRAY_100",
+      "category": "divider",
+      "severity": "error",
+      "description": "区切り線は現行semantic borderを使う（legacy ID）。",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "color.semantic.dark.borderを参照する。",
+      "contractLint": "skip",
+      "requiresContext": true
+    },
+    {
+      "id": "DIVIDER_NO_SLATE_400_PLUS",
+      "category": "divider",
+      "severity": "error",
+      "description": "区切り線の強さはsurface上で確認する（legacy ID）。",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "通常はborder-default、操作境界に必要ならborder-strong。",
+      "contractLint": "skip",
+      "requiresContext": true
+    },
+    {
+      "id": "LIST_NO_FIXED_HEIGHT_MISMATCH",
+      "category": "list",
+      "severity": "error",
+      "description": "可変長の本文を固定高で切り捨てない。",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "折り返し、拡大表示、長文で高さを確認する。",
+      "contractLint": "skip",
+      "requiresContext": true
+    },
+    {
+      "id": "LIST_NO_COLOR_ONLY_SELECTION",
+      "category": "list",
+      "severity": "error",
+      "description": "リストの選択を色だけで伝えない。",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "選択マークと、その操作パターンに適した選択状態を併用する。",
+      "contractLint": "skip",
+      "requiresContext": true
+    },
+    {
+      "id": "LIST_NO_GESTURE_ONLY",
+      "category": "list",
+      "severity": "error",
+      "description": "スワイプなどのジェスチャーのみを操作入口にしない。",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "ボタンやメニューにも同じ操作を置く。",
+      "contractLint": "skip",
+      "requiresContext": true
+    },
+    {
+      "id": "MODAL_CLOSE_REQUIRED",
+      "category": "modal",
+      "severity": "error",
+      "description": "modalには明確な終了・中断操作とfocus復帰を設ける。",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "通常dialogはEscapeで閉じる。alertdialogの外側クリック可否は誤操作リスクに合わせる。",
+      "contractLint": "skip",
+      "requiresContext": true
+    },
+    {
+      "id": "FORM_FIELDSET_LEGEND_REQUIRED",
+      "category": "form",
+      "severity": "error",
+      "description": "関連するradio群にはグループ名を付ける。",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "native radioはfieldset/legendを優先する。",
+      "contractLint": "skip",
+      "requiresContext": true
+    },
+    {
+      "id": "SKELETON_ARIA_BUSY_REQUIRED",
+      "category": "skeleton",
+      "severity": "error",
+      "description": "読込中の領域を支援技術へ伝える。",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "対象領域にaria-busy=\"true\"、必要な読込ラベルを付ける。",
+      "contractLint": "skip",
+      "requiresContext": true
+    },
+    {
+      "id": "SKELETON_ARIA_BUSY_RELEASE",
+      "category": "skeleton",
+      "severity": "error",
+      "description": "読込完了・失敗時にbusy状態を解除する。",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "aria-busyをfalseまたは削除し結果・再試行を表示する。",
+      "contractLint": "skip",
+      "requiresContext": true
+    },
+    {
+      "id": "SKELETON_BG_SLATE_200_ONLY",
+      "category": "skeleton",
+      "severity": "error",
+      "description": "skeletonの面は現行bg-hoverを使う（legacy ID）。",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "color.semantic.dark.bg-hoverとreduced-motionを確認する。",
+      "contractLint": "skip",
+      "requiresContext": true
+    },
+    {
+      "id": "STEPPER_NO_COLOR_ONLY_STATE",
+      "category": "stepper",
+      "severity": "error",
+      "description": "手順の完了・現在・未着手を色だけで区別しない。",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "番号、完了マーク、ラベルを併用する。",
+      "contractLint": "skip",
+      "requiresContext": true
+    },
+    {
+      "id": "STEPPER_ARIA_CURRENT_REQUIRED",
+      "category": "stepper",
+      "severity": "error",
+      "description": "現在の手順を支援技術へ伝える。",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "現在項目にaria-current=\"step\"を付ける。",
+      "contractLint": "skip",
+      "requiresContext": true
+    },
+    {
+      "id": "STEPPER_MIN_INDICATOR_SIZE",
+      "category": "stepper",
+      "severity": "error",
+      "description": "指標と操作対象のサイズを区別して確保する。",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "操作可能な手順には十分なtap領域を設ける。装飾指標に操作サイズを一律強制しない。",
+      "contractLint": "skip",
+      "requiresContext": true
+    },
+    {
+      "id": "STEPPER_NO_DARK_CONNECTOR",
+      "category": "stepper",
+      "severity": "error",
+      "description": "連結線は現行surfaceに対する区切りトークンを使う（legacy ID）。",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "color.semantic.dark.borderを参照する。",
+      "contractLint": "skip",
+      "requiresContext": true
+    },
+    {
+      "id": "TABLE_NO_LAYOUT_TABLE",
+      "category": "table",
+      "severity": "error",
+      "description": "tableはデータの行・列関係がある場合に使う。",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "画面レイアウトはGrid/Flexで組む。",
+      "contractLint": "skip",
+      "requiresContext": true
+    },
+    {
+      "id": "TAG_REMOVABLE_X_REQUIRED",
+      "category": "tag",
+      "severity": "error",
+      "description": "削除可能tagには明確な削除操作を置く。",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "閉じるボタンと削除対象が分かるラベルを設ける。",
+      "contractLint": "skip",
+      "requiresContext": true
+    },
+    {
+      "id": "TAG_X_MIN_TAP_TARGET",
+      "category": "tag",
+      "severity": "error",
+      "description": "tag削除はアイコンの大きさとは別に操作領域を確保する。",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "少なくとも24×24 CSS pxの領域または十分な間隔を確認。mobileは既存タッチ方針に従う。",
+      "contractLint": "skip",
+      "requiresContext": true
+    },
+    {
+      "id": "TAG_X_ARIA_LABEL_REQUIRED",
+      "category": "tag",
+      "severity": "error",
+      "description": "削除ボタンに対象を含むアクセシブル名を付ける。",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "aria-label=\"対象名を削除\"などを使う。",
+      "contractLint": "skip",
+      "requiresContext": true
+    },
+    {
+      "id": "TAG_FILTER_ARIA_SELECTED_REQUIRED",
+      "category": "tag",
+      "severity": "error",
+      "description": "選択状態は実装する操作パターンに合わせて伝える。",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "listbox/optionはaria-selected、toggle buttonはaria-pressedを使う。",
+      "contractLint": "skip",
+      "requiresContext": true
+    },
+    {
+      "id": "TAG_BADGE_CONFUSION",
+      "category": "tag",
+      "severity": "error",
+      "description": "操作できるtagと表示専用badgeを区別する。",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "操作役割、focus、見た目とラベルを揃える。",
+      "contractLint": "skip",
+      "requiresContext": true
+    },
+    {
+      "id": "FORM_NO_DISTANT_ERROR",
+      "category": "form",
+      "severity": "error",
+      "description": "入力エラーを該当フィールドの近くで伝える。",
+      "detector": "manual",
+      "pattern": null,
+      "alternative": "aria-describedby、aria-invalidと修正可能なメッセージを用意する。",
+      "contractLint": "skip",
+      "requiresContext": true
+    }
+  ]
+}

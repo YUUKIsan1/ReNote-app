@@ -1,0 +1,238 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "main": "src/entrypoint.ts",
+  "compatibility_date": "2026-09-10",
+  "compatibility_flags": [
+    "global_fetch_strictly_public"
+  ],
+  "name": "app-runtime-fixture",
+  "workers_dev": false,
+  "preview_urls": false,
+  "vars": {
+    "FRONTEND_URLS": "http://localhost:3000"
+  },
+  "env": {
+    "staging": {
+      "name": "app-fixture-staging",
+      "main": "src/entrypoint.ts",
+      "compatibility_date": "2026-09-10",
+      "compatibility_flags": [
+        "global_fetch_strictly_public"
+      ],
+      "workers_dev": false,
+      "preview_urls": false,
+      "observability": {
+        "enabled": true,
+        "redact_query_string": true,
+        "logs": {
+          "enabled": true,
+          "invocation_logs": false,
+          "persist": true,
+          "head_sampling_rate": 1
+        },
+        "head_sampling_rate": 1
+      },
+      "vars": {
+        "BOT_OAUTH_ENABLED": "false",
+        "MCP_ENABLED": "false",
+        "MCP_READ_ENABLED": "false",
+        "MCP_WRITE_ENABLED": "false",
+        "MCP_AUDIT_POLICY_APPROVED": "false",
+        "MCP_PUBLIC_ORIGIN": "https://bot-api.example.invalid",
+        "BOT_OAUTH_ISSUER": "https://bot-api.example.invalid",
+        "BOT_CONSENT_FRONTEND_ORIGIN": "https://app.example.invalid",
+        "FRONTEND_URLS": "https://staging.example.invalid",
+        "SUPABASE_URL": "https://auth-staging.example.invalid",
+        "MCP_BOT_REQUESTS_ENABLED": "true",
+        "BOT_REQUESTS_UI_ENABLED": "true",
+        "BOT_REQUEST_ASSIGNEES_ENABLED": "true",
+        "MCP_DOCUMENT_READ_ENABLED": "true",
+        "BOT_REQUEST_MUSE_ENABLED": "true",
+        "MCP_BOT_REQUEST_CREATE_ENABLED": "true"
+      },
+      "kv_namespaces": [
+        {
+          "binding": "OAUTH_KV",
+          "id": "11111111111111111111111111111111"
+        }
+      ],
+      "durable_objects": {
+        "bindings": [
+          {
+            "name": "BOT_OAUTH_STATE",
+            "class_name": "BotOAuthState"
+          }
+        ]
+      },
+      "migrations": [
+        {
+          "tag": "bot-oauth-v1",
+          "new_sqlite_classes": [
+            "BotOAuthState"
+          ]
+        }
+      ],
+      "ratelimits": [
+        {
+          "name": "BOT_OAUTH_RATE",
+          "namespace_id": "100",
+          "simple": {
+            "limit": 120,
+            "period": 60
+          }
+        },
+        {
+          "name": "MCP_RATE_IP",
+          "namespace_id": "101",
+          "simple": {
+            "limit": 120,
+            "period": 60
+          }
+        },
+        {
+          "name": "MCP_RATE_READ",
+          "namespace_id": "102",
+          "simple": {
+            "limit": 60,
+            "period": 60
+          }
+        },
+        {
+          "name": "MCP_RATE_WRITE",
+          "namespace_id": "103",
+          "simple": {
+            "limit": 20,
+            "period": 60
+          }
+        }
+      ],
+      "triggers": {
+        "crons": [
+          "*/5 * * * *",
+          "5 18 * * *"
+        ]
+      },
+      "hyperdrive": [
+        {
+          "binding": "HYPERDRIVE",
+          "id": "33333333333333333333333333333333"
+        },
+        {
+          "binding": "HYPERDRIVE_WRITER",
+          "id": "44444444444444444444444444444444"
+        }
+      ]
+    },
+    "production": {
+      "name": "app-fixture-production",
+      "main": "src/entrypoint.ts",
+      "compatibility_date": "2026-09-10",
+      "compatibility_flags": [
+        "global_fetch_strictly_public"
+      ],
+      "workers_dev": false,
+      "preview_urls": false,
+      "observability": {
+        "enabled": true,
+        "redact_query_string": true,
+        "logs": {
+          "enabled": true,
+          "invocation_logs": false,
+          "persist": true,
+          "head_sampling_rate": 1
+        },
+        "head_sampling_rate": 1
+      },
+      "vars": {
+        "BOT_OAUTH_ENABLED": "false",
+        "MCP_ENABLED": "false",
+        "MCP_READ_ENABLED": "false",
+        "MCP_WRITE_ENABLED": "false",
+        "MCP_AUDIT_POLICY_APPROVED": "false",
+        "MCP_PUBLIC_ORIGIN": "https://bot-api.example.invalid",
+        "BOT_OAUTH_ISSUER": "https://bot-api.example.invalid",
+        "BOT_CONSENT_FRONTEND_ORIGIN": "https://app.example.invalid",
+        "FRONTEND_URLS": "https://production.example.invalid",
+        "SUPABASE_URL": "https://auth-production.example.invalid",
+        "MCP_BOT_REQUESTS_ENABLED": "true",
+        "BOT_REQUESTS_UI_ENABLED": "true",
+        "BOT_REQUEST_ASSIGNEES_ENABLED": "true",
+        "MCP_DOCUMENT_READ_ENABLED": "true",
+        "BOT_REQUEST_MUSE_ENABLED": "true",
+        "MCP_BOT_REQUEST_CREATE_ENABLED": "true"
+      },
+      "kv_namespaces": [
+        {
+          "binding": "OAUTH_KV",
+          "id": "22222222222222222222222222222222"
+        }
+      ],
+      "durable_objects": {
+        "bindings": [
+          {
+            "name": "BOT_OAUTH_STATE",
+            "class_name": "BotOAuthState"
+          }
+        ]
+      },
+      "migrations": [
+        {
+          "tag": "bot-oauth-v1",
+          "new_sqlite_classes": [
+            "BotOAuthState"
+          ]
+        }
+      ],
+      "ratelimits": [
+        {
+          "name": "BOT_OAUTH_RATE",
+          "namespace_id": "110",
+          "simple": {
+            "limit": 120,
+            "period": 60
+          }
+        },
+        {
+          "name": "MCP_RATE_IP",
+          "namespace_id": "111",
+          "simple": {
+            "limit": 120,
+            "period": 60
+          }
+        },
+        {
+          "name": "MCP_RATE_READ",
+          "namespace_id": "112",
+          "simple": {
+            "limit": 60,
+            "period": 60
+          }
+        },
+        {
+          "name": "MCP_RATE_WRITE",
+          "namespace_id": "113",
+          "simple": {
+            "limit": 20,
+            "period": 60
+          }
+        }
+      ],
+      "triggers": {
+        "crons": [
+          "*/5 * * * *",
+          "5 18 * * *"
+        ]
+      },
+      "hyperdrive": [
+        {
+          "binding": "HYPERDRIVE",
+          "id": "55555555555555555555555555555555"
+        },
+        {
+          "binding": "HYPERDRIVE_WRITER",
+          "id": "66666666666666666666666666666666"
+        }
+      ]
+    }
+  }
+}

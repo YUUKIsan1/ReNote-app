@@ -1,0 +1,77 @@
+{
+  "$schema": "../../schemas/component-contract.schema.json",
+  "id": "alert",
+  "version": "2.0.0",
+  "name": "Alert",
+  "category": "feedback",
+  "intent": "インラインアラート通知。Info / Success / Warning / Error の4タイプ。",
+  "docPath": "components/alert.md",
+  "anatomy": ["container", "icon", "title?", "message", "closeButton?"],
+  "variants": {
+    "info": {
+      "description": "一般的な情報・お知らせ通知",
+      "tokenRefs": {
+        "bg": "color.brand.muted",
+        "border": "color.brand.border",
+        "text": "color.brand.light",
+        "radius": "radius.md"
+      },
+      "tailwind": "bg-brand-muted border border-brand/30 text-brand-light rounded-lg p-4"
+    },
+    "success": {
+      "description": "完了・成功の確認通知",
+      "tokenRefs": {
+        "bg": "color.status.approved.bg",
+        "text": "color.status.approved.text",
+        "radius": "radius.md"
+      },
+      "tailwind": "bg-status-approved/10 border border-status-approved/30 text-status-approved rounded-lg p-4"
+    },
+    "warning": {
+      "description": "注意喚起の通知",
+      "tokenRefs": {
+        "bg": "color.status.pending.bg",
+        "text": "color.status.pending.text",
+        "radius": "radius.md"
+      },
+      "tailwind": "bg-status-pending/10 border border-status-pending/30 text-status-pending rounded-lg p-4"
+    },
+    "error": {
+      "description": "エラー・問題の通知",
+      "tokenRefs": {
+        "bg": "color.status.failed.bg",
+        "text": "color.status.failed.text",
+        "radius": "radius.md"
+      },
+      "tailwind": "bg-status-failed/10 border border-status-failed/30 text-status-failed rounded-lg p-4"
+    }
+  },
+  "sizes": {},
+  "states": [
+    "default",
+    "dismissing"
+  ],
+  "a11y": {
+    "role": "alert (error/warning) / status (info/success)",
+    "required": [
+      "aria-live"
+    ],
+    "keyboard": [],
+    "focusRing": "N/A"
+  },
+  "rules": [
+    {
+      "id": "COLOR_ONLY_FORBIDDEN",
+      "severity": "error"
+    },
+    {
+      "id": "AI_NO_CARD_COLOR_BAR_LEFT",
+      "severity": "error"
+    },
+    {
+      "id": "AI_NO_CARD_COLOR_BAR_TOP",
+      "severity": "error"
+    }
+  ],
+  "htmlSample": "<div role=\"alert\" aria-live=\"assertive\" class=\"bg-status-failed/10 border border-status-failed/30 text-status-failed rounded-lg p-4 flex items-start gap-3\"><div><h3 class=\"font-medium\">エラー</h3><p class=\"text-sm mt-1\">もう一度お試しください</p></div></div>"
+}

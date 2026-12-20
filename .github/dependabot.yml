@@ -1,0 +1,22 @@
+version: 2
+updates:
+  # frontend and workers-api share the root pnpm workspace and lockfile.
+  - package-ecosystem: npm
+    directory: "/"
+    target-branch: "integration/prod-phase2"
+    schedule:
+      interval: weekly
+    groups:
+      workspace-minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: npm
+    directory: "/melta-ui"
+    target-branch: "integration/prod-phase2"
+    schedule:
+      interval: weekly
+    groups:
+      melta-minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]

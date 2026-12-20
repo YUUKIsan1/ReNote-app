@@ -1,0 +1,167 @@
+name: Harness check
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: harness-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  harness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          version: '10.28.1'
+          run_install: false
+      - name: Install harness dependencies
+        run: pnpm install --filter renote-app --filter @renote/workers-api --filter frontend --frozen-lockfile --ignore-scripts
+      - name: Check CI configuration and design contracts
+        run: bin/check
+      - name: Lint frontend with no warnings
+        run: pnpm -C frontend lint --max-warnings=0
+      - name: Check Workers-only frontend API routing
+        run: pnpm -C frontend test:api-routing
+      - name: Check authentication forms and Bot OAuth account confirmation
+        run: pnpm -C frontend test:auth
+      - name: Check Project-scoped Document creation
+        run: pnpm -C frontend exec node --experimental-strip-types --test src/lib/documents/document-create.test.ts src/lib/documents/implicit-submit.test.ts
+      - name: Check mobile tabs, sidebar links, journal draft protection and schedule navigation
+        run: pnpm -C frontend exec node --experimental-strip-types --test src/lib/home/daily-document-entry-ui.test.ts src/lib/navigation/mobile-tabs.test.ts src/lib/navigation/sidebar-ui.test.ts
+      - name: Check global search interactions
+        run: pnpm -C frontend exec node --experimental-strip-types --test src/lib/home/global-search.test.ts
+      - name: Type-check service worker source
+        run: pnpm -C frontend exec tsc --noEmit -p tsconfig.sw.json
+      - name: Build frontend from the workspace lock
+        run: pnpm -C frontend build
+      - name: Check PWA offline and update behavior
+        run: pnpm -C frontend test:pwa
+      - name: Check Bot passkey browser boundaries
+        run: pnpm -C frontend test:bot
+      - name: Check Bot request owner and assignee browser boundaries
+        run: pnpm -C frontend exec node --experimental-strip-types --test src/components/bot/bot-request-owner.test.ts src/components/bot/bot-request-dock.test.ts src/lib/launch-flags.test.ts
+      - name: Check global create FAB visibility
+        run: pnpm -C frontend test:create-fab
+      - name: Check Google Calendar integration and OAuth callback
+        run: pnpm -C frontend test:google-calendar
+      - name: Check calendar sharing, event creation and mobile agenda
+        run: pnpm -C frontend test:calendar
+      - name: Check Sentry privacy and invite token masking
+        run: pnpm -C frontend test:observability
+      - name: Check Project list views and overview progress
+        run: pnpm -C frontend exec node --experimental-strip-types --test src/lib/projects/project-list-meta.test.ts src/lib/projects/overview-summary.test.ts src/lib/projects/home-view.test.ts src/lib/projects/project-list-ui.test.ts src/lib/projects/project-deletion-sync.test.ts src/lib/projects/delete-navigation.test.ts
+      - name: Check Project Document reader boundaries
+        run: pnpm -C frontend exec node --experimental-strip-types --test src/lib/projects/project-view.test.ts src/lib/projects/document-reader.test.ts src/lib/documents/sheet-save.test.ts src/lib/documents/sheet-import.test.ts src/lib/documents/sheet-columns.test.ts src/lib/documents/sheet-ui.test.ts src/lib/documents/markdown-export-ui.test.ts src/lib/projects/mobile-list-density-contract.test.ts src/lib/projects/mobile-detail.test.ts src/lib/projects/mobile-project-ui.test.ts
+      - name: Check Task saving and popup list synchronization
+        run: pnpm -C frontend exec node --experimental-strip-types --test src/lib/tasks/create-save.test.ts src/lib/tasks/task-list-sync.test.ts src/lib/tasks/simple-create.test.ts src/lib/tasks/create-draft.test.ts src/lib/tasks/create-form-contract.test.ts src/lib/tasks/status-select.test.ts src/lib/tasks/scheduled-at.test.ts
+      - name: Check Workers API contracts and types
+        run: bin/check-workers
+
+  security:
+    # dependency / static / secret / DB-exposure checks.
+    # Keep PG16 and its Ubuntu client aligned for pg_dump-based SQL upgrade
+    # checks. The PG17 reference runs separately; service containers need Linux.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+        ports:
+          - 5432:5432
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          version: '10.28.1'
+          run_install: false
+      - name: Install workers-api dependencies
+        run: pnpm install --filter @renote/workers-api --frozen-lockfile --ignore-scripts
+      - name: Install PostgreSQL client
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client
+      - name: Create disposable SQL databases
+        env:
+          PGPASSWORD: postgres
+        run: |
+          for db in renote_schema renote_upgrade renote_security_upgrade_test; do
+            createdb -h localhost -U postgres "$db"
+          done
+      - name: Load authoritative SQL schema (before hardening)
+        env:
+          SECURITY_CHECK_DATABASE_URL: postgres://postgres:postgres@localhost:5432/renote_schema
+        run: bin/load-sql-schema
+      - name: Check SQL-only BASE to candidate upgrade (no migration down/up)
+        env:
+          SQL_SCHEMA_DIAGNOSTICS_DIR: ${{ runner.temp }}/sql-schema-diagnostics
+          SECURITY_UPGRADE_DATABASE_URL: postgres://postgres:postgres@localhost:5432/renote_upgrade
+          SECURITY_SCHEMA_DATABASE_URL: postgres://postgres:postgres@localhost:5432/renote_schema
+        run: bin/check-security-db-upgrade
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: failure()
+        with:
+          name: disposable-schema-comparison-diagnostics
+          path: ${{ runner.temp }}/sql-schema-diagnostics/
+          if-no-files-found: ignore
+          retention-days: 3
+      - name: Save SQL reference catalog fingerprints (no application data)
+        env:
+          SQL_FINGERPRINT_DATABASE_URL: postgres://postgres:postgres@localhost:5432/renote_schema
+          SQL_FINGERPRINT_EXPECTED_PG_MAJOR: '16'
+        run: bin/save-schema-fingerprint /tmp/sql-schema-fingerprint.csv
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sql-schema-fingerprint
+          path: /tmp/sql-schema-fingerprint.csv
+          retention-days: 14
+      - name: Verify standalone hardening reapplication on SQL DB
+        env:
+          SECURITY_CHECK_DATABASE_URL: postgres://postgres:postgres@localhost:5432/renote_schema
+        run: bin/check-security-db
+      - name: Prove candidate RLS and GRANT regressions fail closed
+        env:
+          SECURITY_CHECK_DATABASE_URL: postgres://postgres:postgres@localhost:5432/renote_security_upgrade_test
+          SECURITY_UPGRADE_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/renote_security_upgrade_test
+        run: |
+          bin/load-sql-schema
+          SECURITY_CHECK_MODE=harden bin/check-security-db
+          node --test --test-concurrency=1 workers-api/test/security-db-upgrade.test.mjs workers-api/test/security-upgrade-runner.test.mjs workers-api/test/schema-fingerprint.test.mjs
+      - name: Scan PR diff for secrets (Gitleaks, pinned)
+        env:
+          GITLEAKS_VERSION: '8.30.1'
+          GITLEAKS_SHA256: '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb'
+        run: |
+          curl --retry 5 --retry-delay 5 --retry-all-errors -sSfL \
+            -o /tmp/gitleaks.tar.gz \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  /tmp/gitleaks.tar.gz" | sha256sum -c
+          tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
+          /tmp/gitleaks git --redact=100 \
+            --log-opts "origin/${GITHUB_BASE_REF}..HEAD" .
+      # Audit last so a red audit does not hide the other checks' results.
+      - name: Audit Node dependencies (prod, high and above)
+        run: pnpm audit --prod --audit-level high

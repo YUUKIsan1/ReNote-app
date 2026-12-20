@@ -1,0 +1,1150 @@
+{
+  "version": "2.0.0-renote",
+  "components": [
+    {
+      "id": "accordion",
+      "name": "Accordion",
+      "category": "navigation",
+      "description": "折りたたみ式コンテンツ。aria-expanded必須。",
+      "docPath": "components/accordion.md",
+      "variants": [
+        {
+          "name": "single",
+          "tailwind": "border border-border-default rounded-lg divide-y divide-border-default"
+        },
+        {
+          "name": "multiple",
+          "tailwind": "border border-border-default rounded-lg divide-y divide-border-default"
+        }
+      ],
+      "sizes": [],
+      "accessibility": {
+        "role": "button (trigger)",
+        "required": [
+          "aria-expanded",
+          "aria-controls"
+        ],
+        "focusRing": "focus-visible:ring-2 focus-visible:ring-brand/50"
+      },
+      "prohibited": [],
+      "htmlSample": "<div class=\"border border-border-default rounded-lg divide-y divide-border-default\"><button class=\"w-full flex items-center justify-between py-4 px-6 text-left text-base font-medium text-text-primary hover:bg-hover\" aria-expanded=\"false\" aria-controls=\"panel-1\"><span>セクション</span></button><div id=\"panel-1\" class=\"hidden py-4 px-6 text-text-primary\">内容</div></div>"
+    },
+    {
+      "id": "alert",
+      "name": "Alert",
+      "category": "feedback",
+      "description": "インラインアラート通知。Info / Success / Warning / Error の4タイプ。",
+      "docPath": "components/alert.md",
+      "variants": [
+        {
+          "name": "info",
+          "tailwind": "bg-brand-muted border border-brand/30 text-brand-light rounded-lg p-4"
+        },
+        {
+          "name": "success",
+          "tailwind": "bg-status-approved/10 border border-status-approved/30 text-status-approved rounded-lg p-4"
+        },
+        {
+          "name": "warning",
+          "tailwind": "bg-status-pending/10 border border-status-pending/30 text-status-pending rounded-lg p-4"
+        },
+        {
+          "name": "error",
+          "tailwind": "bg-status-failed/10 border border-status-failed/30 text-status-failed rounded-lg p-4"
+        }
+      ],
+      "sizes": [],
+      "accessibility": {
+        "role": "alert (error/warning) / status (info/success)",
+        "required": [
+          "aria-live"
+        ],
+        "focusRing": "N/A"
+      },
+      "prohibited": [
+        "色だけで情報伝達すると色覚多様性への非対応になる",
+        "Alert含め全コンポーネントで禁止",
+        "AI生成UIの典型パターン。装飾過剰で汎用性が低い"
+      ],
+      "htmlSample": "<div role=\"alert\" aria-live=\"assertive\" class=\"bg-status-failed/10 border border-status-failed/30 text-status-failed rounded-lg p-4 flex items-start gap-3\"><div><h3 class=\"font-medium\">エラー</h3><p class=\"text-sm mt-1\">もう一度お試しください</p></div></div>"
+    },
+    {
+      "id": "avatar",
+      "name": "Avatar",
+      "category": "data-display",
+      "description": "ユーザーアバター。Image / Initials / Status / Group。",
+      "docPath": "components/avatar.md",
+      "variants": [
+        {
+          "name": "image",
+          "tailwind": "w-10 h-10 rounded-full object-cover"
+        },
+        {
+          "name": "initials",
+          "tailwind": "w-10 h-10 rounded-full bg-brand-muted text-brand font-medium inline-flex items-center justify-center text-sm"
+        },
+        {
+          "name": "group",
+          "tailwind": "flex -space-x-2"
+        }
+      ],
+      "sizes": [
+        {
+          "name": "small",
+          "tailwind": "w-8 h-8",
+          "height": "32px"
+        },
+        {
+          "name": "medium",
+          "tailwind": "w-10 h-10",
+          "height": "40px"
+        },
+        {
+          "name": "large",
+          "tailwind": "w-12 h-12",
+          "height": "48px"
+        }
+      ],
+      "accessibility": {
+        "role": "img",
+        "required": [
+          "aria-label=\"名前\""
+        ],
+        "focusRing": "N/A"
+      },
+      "prohibited": [],
+      "htmlSample": "<div class=\"w-10 h-10 rounded-full bg-brand-muted text-brand font-medium inline-flex items-center justify-center text-sm\" role=\"img\" aria-label=\"田中太郎\">田中</div>"
+    },
+    {
+      "id": "badge",
+      "name": "Badge",
+      "category": "data-display",
+      "description": "ステータスバッジ。ReNoteのタスクステータス表示用。ダーク背景上で透過色を使用。",
+      "docPath": "components/badge.md",
+      "variants": [
+        {
+          "name": "pending",
+          "tailwind": "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-status-pending/10 text-status-pending border border-status-pending/20"
+        },
+        {
+          "name": "running",
+          "tailwind": "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-status-running/10 text-status-running border border-status-running/20"
+        },
+        {
+          "name": "approved",
+          "tailwind": "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-status-approved/10 text-status-approved border border-status-approved/20"
+        },
+        {
+          "name": "revising",
+          "tailwind": "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-status-revising/10 text-status-revising border border-status-revising/20"
+        },
+        {
+          "name": "failed",
+          "tailwind": "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-status-failed/10 text-status-failed border border-status-failed/20"
+        },
+        {
+          "name": "neutral",
+          "tailwind": "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-hover text-text-secondary border border-border-default"
+        }
+      ],
+      "sizes": [],
+      "accessibility": {
+        "role": "status",
+        "required": [],
+        "focusRing": "N/A"
+      },
+      "prohibited": [
+        "色だけで情報伝達すると色覚多様性への非対応になる",
+        "保持中のAI画面で修正回数を表示する場合も、色だけで状態を伝えない"
+      ],
+      "htmlSample": {
+        "pending": "<span class=\"inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-status-pending/10 text-status-pending border border-status-pending/20\">pending</span>",
+        "approved": "<span class=\"inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-status-approved/10 text-status-approved border border-status-approved/20\">承認済み</span>"
+      }
+    },
+    {
+      "id": "breadcrumb",
+      "name": "Breadcrumb",
+      "category": "navigation",
+      "description": "階層パスナビゲーション。ol要素で構造化。",
+      "docPath": "components/breadcrumb.md",
+      "variants": [
+        {
+          "name": "text-separator",
+          "tailwind": "flex items-center gap-2 text-sm"
+        },
+        {
+          "name": "chevron-separator",
+          "tailwind": "flex items-center gap-2 text-sm"
+        }
+      ],
+      "sizes": [],
+      "accessibility": {
+        "role": "navigation",
+        "required": [
+          "aria-label=\"パンくずリスト\"",
+          "aria-current=\"page\""
+        ],
+        "focusRing": "focus:ring-2 focus:ring-brand/50"
+      },
+      "prohibited": [
+        "現在のパンくずリンクにaria-current=\"page\"を付ける。"
+      ],
+      "htmlSample": "<nav aria-label=\"パンくずリスト\"><ol class=\"flex items-center gap-2 text-sm\"><li><a href=\"#\" class=\"text-text-muted hover:text-text-secondary\">ホーム</a></li><li class=\"text-text-muted\">/</li><li><span class=\"text-text-primary font-medium\" aria-current=\"page\">詳細</span></li></ol></nav>"
+    },
+    {
+      "id": "button",
+      "name": "Button",
+      "category": "form-input",
+      "description": "CTA / secondary / icon button。ReNoteのダークテーマ用。",
+      "docPath": "components/button.md",
+      "variants": [
+        {
+          "name": "contained",
+          "tailwind": "inline-flex items-center justify-center gap-2 h-10 px-4 text-sm font-medium bg-brand text-brand-foreground rounded-lg hover:bg-brand-hover focus:outline-none focus:ring-2 focus:ring-brand/50 transition-colors cursor-pointer"
+        },
+        {
+          "name": "outlined",
+          "tailwind": "inline-flex items-center justify-center gap-2 h-10 px-4 text-sm font-medium bg-card text-text-primary border border-border-default rounded-lg hover:bg-hover focus:outline-none focus:ring-2 focus:ring-brand/50 transition-colors cursor-pointer"
+        },
+        {
+          "name": "neutral",
+          "tailwind": "inline-flex items-center justify-center gap-2 h-10 px-4 text-sm font-medium bg-hover text-text-secondary rounded-lg hover:bg-border-default transition-colors cursor-pointer"
+        },
+        {
+          "name": "danger",
+          "tailwind": "inline-flex items-center justify-center gap-2 h-10 px-4 text-sm font-medium bg-status-failed text-brand-foreground rounded-lg hover:bg-status-failed/90 focus:outline-none focus:ring-2 focus:ring-status-failed/50 transition-colors cursor-pointer"
+        },
+        {
+          "name": "subtle",
+          "tailwind": "inline-flex items-center justify-center gap-2 h-10 px-4 text-sm font-medium text-text-secondary rounded-lg hover:bg-hover focus:outline-none focus:ring-2 focus:ring-brand/50 transition-colors cursor-pointer"
+        }
+      ],
+      "sizes": [
+        {
+          "name": "small",
+          "tailwind": "h-8 px-3 text-xs",
+          "height": "32px"
+        },
+        {
+          "name": "medium",
+          "tailwind": "h-10 px-4 text-sm",
+          "height": "40px"
+        },
+        {
+          "name": "large",
+          "tailwind": "h-12 px-6 text-sm",
+          "height": "48px"
+        }
+      ],
+      "iconButton": [
+        {
+          "name": "small",
+          "tailwind": "w-8 h-8",
+          "icon": "w-4 h-4"
+        },
+        {
+          "name": "medium",
+          "tailwind": "w-10 h-10",
+          "icon": "w-4 h-4"
+        },
+        {
+          "name": "large",
+          "tailwind": "w-12 h-12",
+          "icon": "w-5 h-5"
+        }
+      ],
+      "iconTextPadding": [
+        {
+          "name": "small",
+          "tailwind": "pl-2.5 pr-3"
+        },
+        {
+          "name": "medium",
+          "tailwind": "pl-3 pr-4"
+        },
+        {
+          "name": "large",
+          "tailwind": "pl-5 pr-6"
+        }
+      ],
+      "accessibility": {
+        "role": "button",
+        "required": [
+          "type attribute",
+          "focus-visible ring",
+          "aria-label for icon-only"
+        ],
+        "focusRing": "focus:ring-2 focus:ring-brand/50"
+      },
+      "prohibited": [
+        "タップターゲットが小さすぎる",
+        "操作内容がスクリーンリーダーに伝わらない",
+        "操作困難（インラインテキストリンクを除く）"
+      ],
+      "htmlSample": {
+        "contained": "<button type=\"button\" class=\"inline-flex items-center justify-center gap-2 h-10 px-4 text-sm font-medium bg-brand text-brand-foreground rounded-lg hover:bg-brand-hover cursor-pointer\">作業を追加</button>",
+        "outlined": "<button type=\"button\" class=\"inline-flex items-center justify-center gap-2 h-10 px-4 text-sm font-medium bg-card text-text-primary border border-border-default rounded-lg hover:bg-hover cursor-pointer\">キャンセル</button>",
+        "iconOnly": "<button type=\"button\" class=\"w-10 h-10 inline-flex items-center justify-center rounded-lg hover:bg-hover cursor-pointer\" aria-label=\"閉じる\"><svg class=\"w-4 h-4 stroke-current text-text-secondary\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M18 6L6 18M6 6l12 12\" stroke-width=\"2\" stroke-linecap=\"round\"/></svg></button>"
+      }
+    },
+    {
+      "id": "card",
+      "name": "Card",
+      "category": "data-display",
+      "description": "ReNoteのダークテーマ上のコンテンツコンテナ。Basic / Action / Link の3バリエーション。",
+      "docPath": "components/card.md",
+      "variants": [
+        {
+          "name": "basic",
+          "tailwind": "bg-card rounded-lg border border-border-default p-5 shadow-sm"
+        },
+        {
+          "name": "action",
+          "tailwind": "bg-card rounded-lg border border-border-default p-5 shadow-sm hover:shadow-md hover:border-brand/30 transition-all"
+        },
+        {
+          "name": "link",
+          "tailwind": "bg-card rounded-lg border border-border-default p-5 shadow-sm hover:border-brand/50 transition-all cursor-pointer"
+        }
+      ],
+      "sizes": [],
+      "accessibility": {
+        "role": "article",
+        "required": [],
+        "focusRing": "focus-within:ring-2 focus-within:ring-brand/50"
+      },
+      "prohibited": [
+        "ダークテーマではシャドウが特に目立ちノイズになる",
+        "影が強すぎてノイズになる",
+        "AI生成UIの典型パターン。装飾過剰で汎用性が低い",
+        "Alert含め全コンポーネントで禁止",
+        "ReNoteのダークsurfaceと整合しない"
+      ],
+      "htmlSample": {
+        "basic": "<div class=\"bg-card rounded-lg border border-border-default p-5 shadow-sm\"><h3 class=\"text-[15px] font-semibold text-text-primary\">タイトル</h3><p class=\"text-sm text-text-secondary mt-2\">内容</p></div>"
+      }
+    },
+    {
+      "id": "checkbox",
+      "name": "Checkbox",
+      "category": "form-input",
+      "description": "複数選択フォームコントロール。CSS 18px サイズ。",
+      "docPath": "components/checkbox.md",
+      "variants": [
+        {
+          "name": "default",
+          "tailwind": "w-4 h-4 accent-brand cursor-pointer"
+        },
+        {
+          "name": "disabled",
+          "tailwind": "w-4 h-4 opacity-50 cursor-not-allowed"
+        },
+        {
+          "name": "indeterminate",
+          "tailwind": "w-4 h-4 accent-brand cursor-pointer"
+        }
+      ],
+      "sizes": [],
+      "accessibility": {
+        "role": "checkbox (native <input type=\"checkbox\">)",
+        "required": [
+          "label association"
+        ],
+        "focusRing": "focus:ring-2 focus:ring-brand/50"
+      },
+      "prohibited": [
+        "スクリーンリーダーが目的を読み上げられない"
+      ],
+      "htmlSample": "<label class=\"flex items-center gap-2 cursor-pointer\"><input type=\"checkbox\" class=\"w-4 h-4 accent-brand\"><span class=\"text-base text-text-primary\">同意します</span></label>"
+    },
+    {
+      "id": "copy-button",
+      "name": "CopyButton",
+      "category": "feedback",
+      "description": "クリップボードコピー + pop アニメーション付きアイコンボタン。",
+      "docPath": "components/copy-button.md",
+      "variants": [
+        {
+          "name": "outlined",
+          "tailwind": "bg-card border border-border-default inline-flex items-center justify-center cursor-pointer"
+        },
+        {
+          "name": "subtle",
+          "tailwind": "bg-transparent inline-flex items-center justify-center cursor-pointer hover:bg-hover"
+        }
+      ],
+      "sizes": [
+        {
+          "name": "large",
+          "tailwind": "w-12 h-12 p-3 rounded-2xl",
+          "height": "48px"
+        },
+        {
+          "name": "medium",
+          "tailwind": "w-10 h-10 p-2.5 rounded-xl",
+          "height": "40px"
+        },
+        {
+          "name": "small",
+          "tailwind": "w-8 h-8 p-2 rounded-lg",
+          "height": "32px"
+        }
+      ],
+      "accessibility": {
+        "role": "button",
+        "required": [
+          "aria-label=\"コピー\"",
+          "aria-label update on copied"
+        ],
+        "focusRing": "focus-visible:ring-2 focus-visible:ring-brand/50"
+      },
+      "prohibited": [
+        "操作内容がスクリーンリーダーに伝わらない"
+      ],
+      "htmlSample": "<button class=\"copy-button\" aria-label=\"コピー\"><svg class=\"cb-icon cb-icon-copy w-5 h-5\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"><rect x=\"3\" y=\"3\" width=\"13\" height=\"13\" rx=\"2.5\"/><path d=\"M8 21h11a2 2 0 0 0 2-2v-11\"/></svg><svg class=\"cb-icon cb-icon-check w-5 h-5\" viewBox=\"0 0 24 24\"><circle cx=\"12\" cy=\"12\" r=\"11\" fill=\"currentColor\" opacity=\"0.15\"/><polyline points=\"7 12.5 10.5 16 17 9\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg></button>"
+    },
+    {
+      "id": "datepicker",
+      "name": "DatePicker",
+      "category": "form-input",
+      "description": "日付選択コンポーネント。カレンダーポップアップ + キーボードナビ。",
+      "docPath": "components/datepicker.md",
+      "variants": [
+        {
+          "name": "trigger",
+          "tailwind": "w-full flex items-center gap-2 rounded-lg border border-[var(--app-border-strong)] bg-card px-3 py-2 text-base"
+        },
+        {
+          "name": "calendar",
+          "tailwind": "absolute mt-1 w-[320px] bg-card rounded-xl border border-border-default shadow-md z-20 p-4"
+        },
+        {
+          "name": "day-cell",
+          "tailwind": "w-10 h-10 inline-flex items-center justify-center text-sm rounded-lg"
+        }
+      ],
+      "sizes": [],
+      "accessibility": {
+        "role": "dialog (popup)",
+        "required": [
+          "aria-label=\"カレンダーを開く\"",
+          "aria-selected (day)",
+          "keyboard navigation"
+        ],
+        "focusRing": "focus:ring-2 focus:ring-brand/50"
+      },
+      "prohibited": [
+        "カスタム日付選択の契約。native inputを選ぶ場合は別実装として挙動を確認する。",
+        "日付パネルは既存のdropdown用elevationを使う。",
+        "日付パネルは既存のlayerと重なり順を揃える（legacy ID）。",
+        "今日と選択日を色だけで区別しない。",
+        "カスタムカレンダーはキーボードで日付移動・選択・終了できる。",
+        "カレンダーgridに曜日と月の文脈を示す。"
+      ],
+      "htmlSample": "<button class=\"w-full flex items-center gap-2 rounded-lg border border-[var(--app-border-strong)] bg-card px-3 py-2 text-base focus:ring-2 focus:ring-brand/50\" aria-label=\"カレンダーを開く\"><span>日付を選択</span></button>"
+    },
+    {
+      "id": "divider",
+      "name": "Divider",
+      "category": "layout",
+      "description": "セクション間の視覚的区切り。水平 / テキスト付き / 垂直の3パターン。",
+      "docPath": "components/divider.md",
+      "variants": [
+        {
+          "name": "horizontal",
+          "tailwind": "border-t border-border-default"
+        },
+        {
+          "name": "with-text",
+          "tailwind": "flex items-center gap-4"
+        },
+        {
+          "name": "vertical",
+          "tailwind": "border-l border-border-default self-stretch"
+        }
+      ],
+      "sizes": [],
+      "accessibility": {
+        "role": "separator",
+        "required": [
+          "role=\"separator\" (non-hr)",
+          "aria-orientation=\"vertical\" (vertical)"
+        ],
+        "focusRing": "N/A"
+      },
+      "prohibited": [
+        "内容の意味上の区切りには適切な要素を使う。",
+        "区切り線は現行semantic borderを使う（legacy ID）。",
+        "区切り線の強さはsurface上で確認する（legacy ID）。"
+      ],
+      "htmlSample": "<hr class=\"border-t border-border-default my-6\">"
+    },
+    {
+      "id": "dropdown",
+      "name": "Dropdown",
+      "category": "navigation",
+      "description": "ドロップダウンメニュー。キーボードナビゲーション対応。",
+      "docPath": "components/dropdown.md",
+      "variants": [
+        {
+          "name": "basic",
+          "tailwind": "absolute top-full mt-1 w-48 bg-card rounded-lg border border-border-default shadow-md z-20 py-1"
+        },
+        {
+          "name": "with-icons",
+          "tailwind": "absolute top-full mt-1 w-48 bg-card rounded-lg border border-border-default shadow-md z-20 py-1"
+        },
+        {
+          "name": "with-separator",
+          "tailwind": "absolute top-full mt-1 w-48 bg-card rounded-lg border border-border-default shadow-md z-20 py-1"
+        }
+      ],
+      "sizes": [],
+      "accessibility": {
+        "role": "menu",
+        "required": [
+          "role=\"menuitem\" on items",
+          "aria-haspopup on trigger"
+        ],
+        "focusRing": "focus-visible:ring-2 focus-visible:ring-brand/50"
+      },
+      "prohibited": [],
+      "htmlSample": "<div class=\"relative inline-block\"><button aria-haspopup=\"menu\" class=\"h-10 px-4 bg-card border border-border-default rounded-lg hover:bg-hover\">メニュー</button><div role=\"menu\" class=\"absolute top-full mt-1 w-48 bg-card rounded-lg border border-border-default shadow-md z-20 py-1\"><a role=\"menuitem\" class=\"flex items-center gap-3 px-4 py-2 text-sm text-text-primary hover:bg-hover\">編集</a></div></div>"
+    },
+    {
+      "id": "list",
+      "name": "List",
+      "category": "data-display",
+      "description": "リストアイテム。Link / Information / Action / Toggle / Selection の6タイプ。",
+      "docPath": "components/list.md",
+      "variants": [
+        {
+          "name": "link",
+          "tailwind": "flex items-center gap-3 px-4 py-3 text-text-primary hover:bg-hover border-b border-border-default transition-colors"
+        },
+        {
+          "name": "information",
+          "tailwind": "flex items-center gap-3 px-4 py-3 text-text-primary border-b border-border-default"
+        },
+        {
+          "name": "action",
+          "tailwind": "flex items-center justify-between px-4 py-3 text-text-primary hover:bg-hover border-b border-border-default"
+        }
+      ],
+      "sizes": [],
+      "accessibility": {
+        "role": "listitem",
+        "required": [
+          "role=\"button\" (clickable items)"
+        ],
+        "focusRing": "focus-visible:ring-2 focus-visible:ring-brand/50"
+      },
+      "prohibited": [
+        "可変長の本文を固定高で切り捨てない。",
+        "リストの選択を色だけで伝えない。",
+        "スワイプなどのジェスチャーのみを操作入口にしない。"
+      ],
+      "htmlSample": "<ul class=\"divide-y divide-border-default\"><li class=\"flex items-center justify-between px-4 py-3 hover:bg-hover\"><div><h4 class=\"text-base font-medium text-text-primary\">アイテム</h4><p class=\"text-sm text-text-muted\">説明</p></div></li></ul>"
+    },
+    {
+      "id": "modal",
+      "name": "Modal",
+      "category": "feedback",
+      "description": "フォーカストラップとバックドロップを備えたモーダルダイアログ。",
+      "docPath": "components/modal.md",
+      "variants": [
+        {
+          "name": "confirmation",
+          "tailwind": "fixed inset-0 flex items-center justify-center z-50"
+        },
+        {
+          "name": "form",
+          "tailwind": "fixed inset-0 flex items-center justify-center z-50"
+        },
+        {
+          "name": "alert",
+          "tailwind": "fixed inset-0 flex items-center justify-center z-50"
+        }
+      ],
+      "sizes": [
+        {
+          "name": "small",
+          "tailwind": "w-96",
+          "height": "0px"
+        },
+        {
+          "name": "medium",
+          "tailwind": "w-[32rem]",
+          "height": "0px"
+        },
+        {
+          "name": "large",
+          "tailwind": "w-[48rem]",
+          "height": "0px"
+        }
+      ],
+      "accessibility": {
+        "role": "dialog",
+        "required": [
+          "aria-labelledby",
+          "aria-modal=\"true\"",
+          "focus trap"
+        ],
+        "focusRing": "focus trap required"
+      },
+      "prohibited": [
+        "キーボードユーザーがモーダル外に出てしまう",
+        "ユーザーが脱出できない",
+        "modalには明確な終了・中断操作とfocus復帰を設ける。",
+        "スクリーンリーダーがモーダルを認識できない",
+        "ダーク背景との分離が不明確",
+        "UXが複雑になりすぎる"
+      ],
+      "htmlSample": {
+        "confirmation": "<div role=\"dialog\" aria-modal=\"true\" aria-labelledby=\"modal-title\" class=\"fixed inset-0 flex items-center justify-center z-50\"><div class=\"bg-black/50 absolute inset-0\"></div><div class=\"bg-card rounded-xl p-6 w-96 shadow-xl relative z-10\"><h2 id=\"modal-title\" class=\"text-2xl font-bold text-text-primary\">確認</h2><p class=\"text-text-primary mt-2\">この操作を実行しますか？</p><div class=\"flex justify-end gap-3 mt-6\"><button class=\"inline-flex items-center justify-center h-10 px-4 text-[1rem] font-medium bg-card text-text-secondary border border-border-default rounded-lg hover:bg-hover cursor-pointer\">キャンセル</button><button class=\"inline-flex items-center justify-center h-10 px-4 text-[1rem] font-medium bg-brand text-brand-foreground rounded-lg hover:bg-brand-hover cursor-pointer\">実行</button></div></div></div>"
+      }
+    },
+    {
+      "id": "pagination",
+      "name": "Pagination",
+      "category": "navigation",
+      "description": "ページ送りナビゲーション。w-10 h-10タップターゲット。",
+      "docPath": "components/pagination.md",
+      "variants": [
+        {
+          "name": "active",
+          "tailwind": "w-10 h-10 inline-flex items-center justify-center text-base font-medium text-brand-foreground bg-brand rounded-lg"
+        },
+        {
+          "name": "inactive",
+          "tailwind": "w-10 h-10 inline-flex items-center justify-center text-base font-medium text-text-secondary bg-card border border-border-default rounded-lg hover:bg-hover transition-colors"
+        },
+        {
+          "name": "disabled",
+          "tailwind": "w-10 h-10 inline-flex items-center justify-center text-text-secondary cursor-not-allowed"
+        }
+      ],
+      "sizes": [],
+      "accessibility": {
+        "role": "navigation",
+        "required": [
+          "aria-label=\"ページネーション\"",
+          "aria-current=\"page\"",
+          "aria-label per button"
+        ],
+        "focusRing": "focus:ring-2 focus:ring-brand/50"
+      },
+      "prohibited": [
+        "操作困難（インラインテキストリンクを除く）"
+      ],
+      "htmlSample": "<nav aria-label=\"ページネーション\"><ul class=\"flex items-center gap-1\"><li><button class=\"w-10 h-10 inline-flex items-center justify-center text-base font-medium text-brand-foreground bg-brand rounded-lg\" aria-current=\"page\" aria-label=\"ページ 1\">1</button></li></ul></nav>"
+    },
+    {
+      "id": "progress",
+      "name": "Progress",
+      "category": "feedback",
+      "description": "リニアプログレスバー。aria-valuenow/min/max必須。",
+      "docPath": "components/progress.md",
+      "variants": [
+        {
+          "name": "primary",
+          "tailwind": "bg-hover rounded-full h-2"
+        },
+        {
+          "name": "success",
+          "tailwind": "bg-hover rounded-full h-2"
+        },
+        {
+          "name": "indeterminate",
+          "tailwind": "bg-hover rounded-full h-2 overflow-hidden"
+        }
+      ],
+      "sizes": [],
+      "accessibility": {
+        "role": "progressbar",
+        "required": [
+          "aria-valuenow",
+          "aria-valuemin=\"0\"",
+          "aria-valuemax=\"100\"",
+          "aria-label"
+        ],
+        "focusRing": "N/A"
+      },
+      "prohibited": [
+        "prefers-reduced-motion 無視はアクセシビリティ違反"
+      ],
+      "htmlSample": "<div class=\"bg-hover rounded-full h-2\" role=\"progressbar\" aria-valuenow=\"65\" aria-valuemin=\"0\" aria-valuemax=\"100\" aria-label=\"進捗\"><div class=\"bg-brand rounded-full h-2\" style=\"width:65%\"></div></div>"
+    },
+    {
+      "id": "radio",
+      "name": "Radio",
+      "category": "form-input",
+      "description": "単一選択フォームコントロール。fieldsetラッパー必須。",
+      "docPath": "components/radio.md",
+      "variants": [
+        {
+          "name": "vertical",
+          "tailwind": "flex flex-col gap-3"
+        },
+        {
+          "name": "horizontal",
+          "tailwind": "flex gap-4"
+        },
+        {
+          "name": "card-style",
+          "tailwind": "grid grid-cols-2 gap-4"
+        }
+      ],
+      "sizes": [],
+      "accessibility": {
+        "role": "radio (native <input type=\"radio\">)",
+        "required": [
+          "fieldset wrapper",
+          "label association"
+        ],
+        "focusRing": "focus:ring-2 focus:ring-brand/50"
+      },
+      "prohibited": [
+        "関連するradio群にはグループ名を付ける。",
+        "スクリーンリーダーが目的を読み上げられない"
+      ],
+      "htmlSample": "<fieldset><legend class=\"text-sm font-medium text-text-primary mb-3\">配送方法</legend><div class=\"flex flex-col gap-3\"><label class=\"flex items-center gap-2 cursor-pointer\"><input type=\"radio\" name=\"delivery\" class=\"w-4 h-4 accent-brand\"><span class=\"text-base text-text-primary\">標準配送</span></label></div></fieldset>"
+    },
+    {
+      "id": "select",
+      "name": "Select",
+      "category": "form-input",
+      "description": "ドロップダウン選択。appearance-none + カスタムSVGシェブロン必須。",
+      "docPath": "components/select.md",
+      "variants": [
+        {
+          "name": "default",
+          "tailwind": "appearance-none w-full px-3 py-2 text-base border border-[var(--app-border-strong)] rounded-lg focus:ring-2 focus:ring-brand/50 pr-10"
+        },
+        {
+          "name": "error",
+          "tailwind": "appearance-none w-full px-3 py-2 text-base border border-status-failed rounded-lg focus:ring-2 focus:ring-status-failed/50 bg-status-failed/10 pr-10"
+        },
+        {
+          "name": "disabled",
+          "tailwind": "appearance-none w-full px-3 py-2 text-base border border-border-default rounded-lg bg-hover text-text-muted cursor-not-allowed pr-10"
+        }
+      ],
+      "sizes": [],
+      "accessibility": {
+        "role": "combobox (native <select>)",
+        "required": [
+          "label association"
+        ],
+        "focusRing": "focus:ring-2 focus:ring-brand/50"
+      },
+      "prohibited": [
+        "ネイティブ矢印はブラウザ間で位置・余白が不安定",
+        "スクリーンリーダーが目的を読み上げられない"
+      ],
+      "htmlSample": {
+        "default": "<div class=\"leading-normal\"><label class=\"block text-sm font-medium text-text-primary mb-1.5\">カテゴリ</label><div class=\"relative\"><select class=\"appearance-none w-full px-3 py-2 text-base border border-[var(--app-border-strong)] rounded-lg focus:ring-2 focus:ring-brand/50 pr-10\"><option>選択してください</option></select><svg class=\"absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-text-muted pointer-events-none\" fill=\"none\" stroke=\"currentColor\" viewBox=\"0 0 24 24\"><path stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"2\" d=\"M19 9l-7 7-7-7\"/></svg></div></div>"
+      }
+    },
+    {
+      "id": "sidebar",
+      "name": "Sidebar",
+      "category": "navigation",
+      "description": "ReNoteのダーク2カラムサイドバー。Icon Rail (40px) + Nav Panel (220px) = 260px。",
+      "docPath": "components/sidebar.md",
+      "variants": [
+        {
+          "name": "dualColumn",
+          "tailwind": "w-[260px] bg-sidebar-bg border-r border-sidebar-border flex-shrink-0 flex h-screen"
+        },
+        {
+          "name": "drawer",
+          "tailwind": "fixed left-0 top-0 h-screen w-[260px] bg-sidebar-bg shadow-xl z-50 flex"
+        }
+      ],
+      "sizes": [],
+      "accessibility": {
+        "role": "navigation",
+        "required": [
+          "aria-label=\"メインナビゲーション\"",
+          "aria-current=\"page\" on active item"
+        ],
+        "focusRing": "focus-visible:ring-2 focus-visible:ring-brand/50"
+      },
+      "prohibited": [
+        "ReNote世界観ではサイドバーはダーク基調が必須",
+        "<hr> dividerはサイドバーで使わない",
+        "プライバシーとスペースの観点からメールアドレスを表示しない",
+        "ナビ項目が32pxを超えるとコンパクトさが損なわれる"
+      ],
+      "htmlSample": {
+        "dualColumn": "<div class=\"w-[260px] bg-sidebar-bg border-r border-sidebar-border flex h-screen\"><div class=\"w-10 flex flex-col items-center py-4 border-r border-sidebar-border\"><!-- Icon Rail --></div><div class=\"flex-1 flex flex-col py-4\"><nav aria-label=\"メインナビゲーション\" class=\"flex-1 px-3\"><a href=\"#\" class=\"flex items-center gap-3 px-4 py-1.5 text-sm font-medium text-brand bg-sidebar-active rounded-md\" aria-current=\"page\">Project</a><a href=\"#\" class=\"flex items-center gap-3 px-4 py-1.5 text-sm font-medium text-text-secondary hover:bg-sidebar-hover rounded-md transition-colors\">Task</a></nav></div></div>"
+      }
+    },
+    {
+      "id": "skeleton",
+      "name": "Skeleton",
+      "category": "feedback",
+      "description": "ローディングプレースホルダー。aria-busy=\"true\"必須。",
+      "docPath": "components/skeleton.md",
+      "variants": [
+        {
+          "name": "text",
+          "tailwind": "bg-hover rounded-md h-4 w-full skeleton-pulse"
+        },
+        {
+          "name": "card",
+          "tailwind": "bg-card rounded-xl border border-border-default p-6 shadow-sm"
+        },
+        {
+          "name": "circle",
+          "tailwind": "bg-hover rounded-full w-10 h-10 skeleton-pulse"
+        }
+      ],
+      "sizes": [],
+      "accessibility": {
+        "role": "status",
+        "required": [
+          "aria-busy=\"true\"",
+          "aria-label=\"読み込み中\""
+        ],
+        "focusRing": "N/A"
+      },
+      "prohibited": [
+        "読込中の領域を支援技術へ伝える。",
+        "読込完了・失敗時にbusy状態を解除する。",
+        "skeletonの面は現行bg-hoverを使う（legacy ID）。",
+        "prefers-reduced-motion 無視はアクセシビリティ違反"
+      ],
+      "htmlSample": "<div aria-busy=\"true\" role=\"status\" aria-label=\"読み込み中\" class=\"bg-hover rounded-md h-4 w-full skeleton-pulse\"></div>"
+    },
+    {
+      "id": "stepper",
+      "name": "Stepper",
+      "category": "navigation",
+      "description": "マルチステッププロセスの進捗表示。Completed / Active / Upcoming の3状態。",
+      "docPath": "components/stepper.md",
+      "variants": [
+        {
+          "name": "horizontal",
+          "tailwind": "flex items-center"
+        },
+        {
+          "name": "vertical",
+          "tailwind": "space-y-0"
+        }
+      ],
+      "sizes": [
+        {
+          "name": "standard",
+          "tailwind": "w-8 h-8 text-sm",
+          "height": "32px"
+        },
+        {
+          "name": "compact",
+          "tailwind": "w-6 h-6 text-xs",
+          "height": "24px"
+        }
+      ],
+      "accessibility": {
+        "role": "list",
+        "required": [
+          "role=\"listitem\" per step",
+          "aria-current=\"step\" (active)"
+        ],
+        "focusRing": "N/A"
+      },
+      "prohibited": [
+        "手順の完了・現在・未着手を色だけで区別しない。",
+        "現在の手順を支援技術へ伝える。",
+        "指標と操作対象のサイズを区別して確保する。",
+        "連結線は現行surfaceに対する区切りトークンを使う（legacy ID）。"
+      ],
+      "htmlSample": "<div role=\"list\" class=\"flex items-center\"><div role=\"listitem\" class=\"flex items-center\"><div class=\"w-8 h-8 rounded-full bg-brand text-brand-foreground inline-flex items-center justify-center text-sm\"><span class=\"sr-only\">完了:</span><svg class=\"w-4 h-4\" fill=\"none\" stroke=\"currentColor\" viewBox=\"0 0 24 24\" stroke-width=\"2\" aria-hidden=\"true\"><path stroke-linecap=\"round\" stroke-linejoin=\"round\" d=\"M5 13l4 4L19 7\"/></svg></div></div><div class=\"flex-1 h-0.5 mx-3 bg-brand\"></div><div role=\"listitem\"><div class=\"w-8 h-8 rounded-full border-2 border-brand bg-card text-brand font-semibold inline-flex items-center justify-center text-sm\" aria-current=\"step\">2</div></div></div>"
+    },
+    {
+      "id": "table",
+      "name": "Table",
+      "category": "data-display",
+      "description": "データテーブル。th scope=\"col\"必須。",
+      "docPath": "components/table.md",
+      "variants": [
+        {
+          "name": "basic",
+          "tailwind": "w-full"
+        },
+        {
+          "name": "sortable",
+          "tailwind": "w-full"
+        }
+      ],
+      "sizes": [],
+      "accessibility": {
+        "role": "table",
+        "required": [
+          "<th scope=\"col\">",
+          "caption (recommended)"
+        ],
+        "focusRing": "focus-visible:ring-2 focus-visible:ring-brand/50"
+      },
+      "prohibited": [
+        "ヘッダーとデータの関係が不明確",
+        "tableはデータの行・列関係がある場合に使う。"
+      ],
+      "htmlSample": {
+        "basic": "<div class=\"bg-card rounded-xl border border-border-default overflow-hidden\"><table class=\"w-full\"><thead class=\"border-b border-border-default bg-hover\"><tr><th scope=\"col\" class=\"text-left py-3 px-4 text-xs font-medium text-text-muted uppercase tracking-wider\">名前</th></tr></thead><tbody><tr class=\"hover:bg-hover transition-colors\"><td class=\"py-3 px-4 text-sm text-text-primary\">値</td></tr></tbody></table></div>"
+      }
+    },
+    {
+      "id": "tabs",
+      "name": "Tabs",
+      "category": "navigation",
+      "description": "コンテンツ切り替えタブ。underline（下線）/ bar（丸角バー）の2バリアント。キーボードナビ対応。",
+      "docPath": "components/tabs.md",
+      "variants": [
+        {
+          "name": "underline-active",
+          "tailwind": "px-4 py-2.5 text-sm font-semibold text-brand border-b-2 border-brand cursor-default"
+        },
+        {
+          "name": "underline-inactive",
+          "tailwind": "px-4 py-2.5 text-sm font-medium text-text-muted border-b-2 border-transparent hover:text-text-secondary cursor-pointer"
+        },
+        {
+          "name": "bar-active",
+          "tailwind": "flex-1 relative flex items-center justify-center py-4 text-sm font-semibold text-text-primary hover:bg-hover cursor-pointer"
+        },
+        {
+          "name": "bar-inactive",
+          "tailwind": "flex-1 relative flex items-center justify-center py-4 text-sm font-medium text-text-muted hover:text-text-secondary hover:bg-hover cursor-pointer"
+        }
+      ],
+      "sizes": [],
+      "accessibility": {
+        "role": "tab / tablist / tabpanel",
+        "required": [
+          "aria-selected",
+          "aria-controls",
+          "tabindex management"
+        ],
+        "focusRing": "focus-visible:ring-2 focus-visible:ring-brand/50"
+      },
+      "prohibited": [],
+      "htmlSample": {
+        "underline": "<div role=\"tablist\" class=\"flex border-b border-border-default\"><button role=\"tab\" aria-selected=\"true\" class=\"px-4 py-2.5 text-sm font-semibold text-brand border-b-2 border-brand\">タブ1</button><button role=\"tab\" aria-selected=\"false\" tabindex=\"-1\" class=\"px-4 py-2.5 text-sm font-medium text-text-muted border-b-2 border-transparent hover:text-text-secondary\">タブ2</button></div>",
+        "bar": "<div role=\"tablist\" class=\"flex border-b border-border-default\"><button role=\"tab\" aria-selected=\"true\" class=\"flex-1 relative flex items-center justify-center py-4 text-sm font-semibold text-text-primary hover:bg-hover cursor-pointer\">タブ1<span style=\"position:absolute;bottom:0;left:50%;transform:translateX(-50%);width:56px;height:4px;background:var(--color-brand);border-radius:2px\"></span></button><button role=\"tab\" aria-selected=\"false\" tabindex=\"-1\" class=\"flex-1 relative flex items-center justify-center py-4 text-sm font-medium text-text-muted hover:text-text-secondary hover:bg-hover cursor-pointer\">タブ2</button></div>"
+      }
+    },
+    {
+      "id": "tag",
+      "name": "Tag",
+      "category": "data-display",
+      "description": "削除可能なタグ / フィルターチップ。",
+      "docPath": "components/tag.md",
+      "variants": [
+        {
+          "name": "basic",
+          "tailwind": "inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-medium bg-hover text-text-secondary"
+        },
+        {
+          "name": "removable",
+          "tailwind": "inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-medium bg-hover text-text-secondary"
+        },
+        {
+          "name": "filter-chip",
+          "tailwind": "inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-sm border border-border-default cursor-pointer bg-card text-text-secondary"
+        }
+      ],
+      "sizes": [],
+      "accessibility": {
+        "role": "button (removable)",
+        "required": [
+          "aria-label (remove button)",
+          "aria-selected (filter chip)"
+        ],
+        "focusRing": "focus:ring-2 focus:ring-brand/50"
+      },
+      "prohibited": [
+        "削除ボタンに対象を含むアクセシブル名を付ける。",
+        "削除可能tagには明確な削除操作を置く。",
+        "tag削除はアイコンの大きさとは別に操作領域を確保する。",
+        "選択状態は実装する操作パターンに合わせて伝える。",
+        "操作できるtagと表示専用badgeを区別する。"
+      ],
+      "htmlSample": "<div class=\"inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-medium bg-hover text-text-secondary\"><span>タグ</span><button aria-label=\"削除\" class=\"text-text-muted hover:text-text-secondary\">×</button></div>"
+    },
+    {
+      "id": "textfield",
+      "name": "TextField",
+      "category": "form-input",
+      "description": "テキスト入力フィールド。Default / Error / Disabled / Success の4状態。",
+      "docPath": "components/textfield.md",
+      "variants": [
+        {
+          "name": "default",
+          "tailwind": "w-full px-3 py-2 text-base border border-[var(--app-border-strong)] rounded-lg focus:ring-2 focus:ring-brand/50 caret-brand"
+        },
+        {
+          "name": "error",
+          "tailwind": "w-full px-3 py-2 text-base border border-status-failed rounded-lg focus:ring-2 focus:ring-status-failed/50 bg-status-failed/10"
+        },
+        {
+          "name": "disabled",
+          "tailwind": "w-full px-3 py-2 text-base border border-border-default rounded-lg bg-hover text-text-muted cursor-not-allowed"
+        },
+        {
+          "name": "success",
+          "tailwind": "w-full px-3 py-2 text-base border border-status-approved rounded-lg focus:ring-2 focus:ring-status-approved/50"
+        }
+      ],
+      "sizes": [
+        {
+          "name": "small",
+          "tailwind": "px-3 py-1.5 text-sm",
+          "height": "36px"
+        },
+        {
+          "name": "medium",
+          "tailwind": "px-3 py-2 text-base",
+          "height": "42px"
+        },
+        {
+          "name": "large",
+          "tailwind": "px-3 py-2.5 text-lg",
+          "height": "48px"
+        }
+      ],
+      "accessibility": {
+        "role": "textbox",
+        "required": [
+          "label association",
+          "aria-invalid (error state)",
+          "aria-describedby (error message)"
+        ],
+        "focusRing": "focus:ring-2 focus:ring-brand/50"
+      },
+      "prohibited": [
+        "入力開始で消え、目的がわからなくなる",
+        "スクリーンリーダーが目的を読み上げられない",
+        "色覚多様性への非対応",
+        "入力エラーを該当フィールドの近くで伝える。"
+      ],
+      "htmlSample": {
+        "default": "<div class=\"leading-normal\"><label class=\"block text-sm font-medium text-text-primary mb-1.5\">メール</label><input type=\"email\" class=\"w-full px-3 py-2 text-base border border-[var(--app-border-strong)] rounded-lg focus:ring-2 focus:ring-brand/50 caret-brand\" placeholder=\"user@example.com\"></div>",
+        "error": "<div class=\"leading-normal\"><label class=\"block text-sm font-medium text-text-primary mb-1.5\">メール</label><input type=\"email\" aria-invalid=\"true\" aria-describedby=\"email-error\" class=\"w-full px-3 py-2 text-base border border-status-failed rounded-lg focus:ring-2 focus:ring-status-failed/50 bg-status-failed/10\"><p id=\"email-error\" class=\"text-sm text-status-failed mt-1\">有効なメールアドレスを入力してください</p></div>"
+      }
+    },
+    {
+      "id": "toast",
+      "name": "Toast",
+      "category": "feedback",
+      "description": "一時的な通知メッセージ。4タイプ（success/error/warning/info）。",
+      "docPath": "components/toast.md",
+      "variants": [
+        {
+          "name": "success",
+          "tailwind": "flex items-center gap-3 bg-status-approved/10 border border-status-approved/30 text-status-approved rounded-lg p-4"
+        },
+        {
+          "name": "error",
+          "tailwind": "flex items-center gap-3 bg-status-failed/10 border border-status-failed/30 text-status-failed rounded-lg p-4"
+        },
+        {
+          "name": "warning",
+          "tailwind": "flex items-center gap-3 bg-status-pending/10 border border-status-pending/30 text-status-pending rounded-lg p-4"
+        },
+        {
+          "name": "info",
+          "tailwind": "flex items-center gap-3 bg-brand-muted border border-brand/30 text-brand-light rounded-lg p-4"
+        }
+      ],
+      "sizes": [],
+      "accessibility": {
+        "role": "status",
+        "required": [
+          "aria-live=\"polite\"",
+          "aria-atomic=\"true\""
+        ],
+        "focusRing": "N/A"
+      },
+      "prohibited": [],
+      "htmlSample": "<div role=\"status\" aria-live=\"polite\" aria-atomic=\"true\" class=\"flex items-center gap-3 bg-status-approved/10 border border-status-approved/30 text-status-approved rounded-lg p-4\"><span class=\"text-sm font-medium\">保存しました</span></div>"
+    },
+    {
+      "id": "toggle",
+      "name": "Toggle",
+      "category": "form-input",
+      "description": "ON/OFFスイッチコンポーネント。role=\"switch\"必須。",
+      "docPath": "components/toggle.md",
+      "variants": [
+        {
+          "name": "off",
+          "tailwind": "relative inline-flex h-6 w-11 items-center rounded-full bg-[var(--app-border-strong)]"
+        },
+        {
+          "name": "on",
+          "tailwind": "relative inline-flex h-6 w-11 items-center rounded-full bg-brand"
+        }
+      ],
+      "sizes": [
+        {
+          "name": "medium",
+          "tailwind": "h-6 w-11",
+          "height": "24px"
+        },
+        {
+          "name": "large",
+          "tailwind": "h-7 w-14",
+          "height": "28px"
+        }
+      ],
+      "accessibility": {
+        "role": "switch",
+        "required": [
+          "aria-checked",
+          "label association"
+        ],
+        "focusRing": "focus:ring-2 focus:ring-brand/50"
+      },
+      "prohibited": [],
+      "htmlSample": "<div class=\"flex items-center gap-3\"><button type=\"button\" role=\"switch\" aria-checked=\"false\" aria-labelledby=\"notification-label\" class=\"relative inline-flex h-6 w-11 items-center rounded-full bg-[var(--app-border-strong)]\"><span aria-hidden=\"true\" class=\"inline-block h-5 w-5 translate-x-0.5 rounded-full bg-text-primary transition-transform\"></span></button><span id=\"notification-label\" class=\"text-base text-text-primary\">通知</span></div>"
+    },
+    {
+      "id": "tooltip",
+      "name": "Tooltip",
+      "category": "feedback",
+      "description": "ホバー/フォーカスで表示される補足情報。max-width: 20rem。",
+      "docPath": "components/tooltip.md",
+      "variants": [
+        {
+          "name": "top",
+          "tailwind": "absolute bottom-full left-1/2 -translate-x-1/2 mb-2 bg-card text-text-primary text-sm rounded-lg shadow-sm px-3 py-2 max-w-xs"
+        },
+        {
+          "name": "bottom",
+          "tailwind": "absolute top-full left-1/2 -translate-x-1/2 mt-2 bg-card text-text-primary text-sm rounded-lg shadow-sm px-3 py-2 max-w-xs"
+        },
+        {
+          "name": "left",
+          "tailwind": "absolute right-full top-1/2 -translate-y-1/2 mr-2 bg-card text-text-primary text-sm rounded-lg shadow-sm px-3 py-2 max-w-xs"
+        },
+        {
+          "name": "right",
+          "tailwind": "absolute left-full top-1/2 -translate-y-1/2 ml-2 bg-card text-text-primary text-sm rounded-lg shadow-sm px-3 py-2 max-w-xs"
+        }
+      ],
+      "sizes": [],
+      "accessibility": {
+        "role": "tooltip",
+        "required": [
+          "aria-describedby on trigger",
+          "id on tooltip"
+        ],
+        "focusRing": "N/A"
+      },
+      "prohibited": [],
+      "htmlSample": "<div class=\"relative inline-block\"><button aria-describedby=\"tip-1\">?</button><div id=\"tip-1\" role=\"tooltip\" class=\"absolute bottom-full left-1/2 -translate-x-1/2 mb-2 bg-card text-text-primary text-sm rounded-lg shadow-sm px-3 py-2 max-w-xs\">補足情報</div></div>"
+    }
+  ]
+}

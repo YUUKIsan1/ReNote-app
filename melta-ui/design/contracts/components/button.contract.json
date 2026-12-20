@@ -1,0 +1,143 @@
+{
+  "$schema": "../../schemas/component-contract.schema.json",
+  "id": "button",
+  "version": "3.0.0-renote",
+  "name": "Button",
+  "category": "form-input",
+  "intent": "CTA / secondary / icon button。ReNoteのダークテーマ用。",
+  "docPath": "components/button.md",
+  "anatomy": [
+    "leadingIcon?",
+    "label",
+    "trailingIcon?"
+  ],
+  "variants": {
+    "contained": {
+      "description": "プライマリ CTA（ブランドカラー）",
+      "tokenRefs": {
+        "bg": "color.brand.base",
+        "text": "color.brand.foreground",
+        "radius": "radius.lg",
+        "hover-bg": "color.brand.hover"
+      },
+      "tailwind": "inline-flex items-center justify-center gap-2 h-10 px-4 text-sm font-medium bg-brand text-brand-foreground rounded-lg hover:bg-brand-hover focus:outline-none focus:ring-2 focus:ring-brand/50 transition-colors cursor-pointer"
+    },
+    "outlined": {
+      "description": "セカンダリ（ダーク背景上のボーダー付き）",
+      "tokenRefs": {
+        "bg": "color.semantic.dark.bg-card",
+        "border": "color.semantic.dark.border",
+        "text": "color.semantic.dark.text-primary",
+        "radius": "radius.lg"
+      },
+      "tailwind": "inline-flex items-center justify-center gap-2 h-10 px-4 text-sm font-medium bg-card text-text-primary border border-border-default rounded-lg hover:bg-hover focus:outline-none focus:ring-2 focus:ring-brand/50 transition-colors cursor-pointer"
+    },
+    "neutral": {
+      "description": "ニュートラル（同スタイル並列配置 OK）",
+      "tokenRefs": {
+        "bg": "color.semantic.dark.bg-hover",
+        "text": "color.semantic.dark.text-secondary",
+        "radius": "radius.lg"
+      },
+      "tailwind": "inline-flex items-center justify-center gap-2 h-10 px-4 text-sm font-medium bg-hover text-text-secondary rounded-lg hover:bg-border-default transition-colors cursor-pointer"
+    },
+    "danger": {
+      "description": "危険操作（削除等）",
+      "tokenRefs": {
+        "bg": "color.status.failed.base",
+        "text": "color.brand.foreground",
+        "radius": "radius.lg"
+      },
+      "tailwind": "inline-flex items-center justify-center gap-2 h-10 px-4 text-sm font-medium bg-status-failed text-brand-foreground rounded-lg hover:bg-status-failed/90 focus:outline-none focus:ring-2 focus:ring-status-failed/50 transition-colors cursor-pointer"
+    },
+    "subtle": {
+      "description": "最小限の視覚的存在感（ダーク背景上）",
+      "tokenRefs": {
+        "text": "color.semantic.dark.text-secondary",
+        "radius": "radius.lg"
+      },
+      "tailwind": "inline-flex items-center justify-center gap-2 h-10 px-4 text-sm font-medium text-text-secondary rounded-lg hover:bg-hover focus:outline-none focus:ring-2 focus:ring-brand/50 transition-colors cursor-pointer"
+    }
+  },
+  "sizes": {
+    "small": {
+      "height": 32,
+      "tailwind": "h-8 px-3 text-xs",
+      "icon": 16
+    },
+    "medium": {
+      "height": 40,
+      "tailwind": "h-10 px-4 text-sm",
+      "icon": 16
+    },
+    "large": {
+      "height": 48,
+      "tailwind": "h-12 px-6 text-sm",
+      "icon": 20
+    }
+  },
+  "iconButton": {
+    "small": {
+      "tailwind": "w-8 h-8",
+      "icon": "w-4 h-4"
+    },
+    "medium": {
+      "tailwind": "w-10 h-10",
+      "icon": "w-4 h-4"
+    },
+    "large": {
+      "tailwind": "w-12 h-12",
+      "icon": "w-5 h-5"
+    }
+  },
+  "iconTextPadding": {
+    "small": {
+      "tailwind": "pl-2.5 pr-3"
+    },
+    "medium": {
+      "tailwind": "pl-3 pr-4"
+    },
+    "large": {
+      "tailwind": "pl-5 pr-6"
+    }
+  },
+  "states": [
+    "default",
+    "hover",
+    "focus",
+    "disabled",
+    "loading"
+  ],
+  "a11y": {
+    "role": "button",
+    "required": [
+      "type attribute",
+      "focus-visible ring",
+      "aria-label for icon-only"
+    ],
+    "keyboard": [
+      "Enter",
+      "Space"
+    ],
+    "focusRing": "focus:ring-2 focus:ring-brand/50"
+  },
+  "rules": [
+    {
+      "id": "SPACE_NO_PY_05_BTN",
+      "severity": "error"
+    },
+    {
+      "id": "BTN_ICON_ONLY_ARIA_REQUIRED",
+      "severity": "error"
+    },
+    {
+      "id": "BTN_MIN_TAP_TARGET",
+      "severity": "error"
+    }
+  ],
+  "htmlSample": {
+    "contained": "<button type=\"button\" class=\"inline-flex items-center justify-center gap-2 h-10 px-4 text-sm font-medium bg-brand text-brand-foreground rounded-lg hover:bg-brand-hover cursor-pointer\">作業を追加</button>",
+    "outlined": "<button type=\"button\" class=\"inline-flex items-center justify-center gap-2 h-10 px-4 text-sm font-medium bg-card text-text-primary border border-border-default rounded-lg hover:bg-hover cursor-pointer\">キャンセル</button>",
+    "iconOnly": "<button type=\"button\" class=\"w-10 h-10 inline-flex items-center justify-center rounded-lg hover:bg-hover cursor-pointer\" aria-label=\"閉じる\"><svg class=\"w-4 h-4 stroke-current text-text-secondary\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M18 6L6 18M6 6l12 12\" stroke-width=\"2\" stroke-linecap=\"round\"/></svg></button>"
+  }
+}

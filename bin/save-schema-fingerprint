@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# Save the catalog fingerprint CSV of a disposable reference DB (#1112).
+#   SQL_FINGERPRINT_DATABASE_URL=postgres://postgres@localhost/renote_schema \
+#   SQL_FINGERPRINT_EXPECTED_PG_MAJOR=17 bin/save-schema-fingerprint /tmp/sql-schema-fingerprint-pg17.csv
+# Fails without writing when the server major differs from the expected one.
+repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+exec node "$repo_root/workers-api/scripts/save-schema-fingerprint.mjs" "$@"

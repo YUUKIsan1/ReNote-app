@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# #813: replay the production DB security posture on a temporary PostgreSQL
+# and assert it. The target database must already contain the app schema
+# (workers-api/sql/schema/baseline.sql + functions) and the connection must be owner-level
+# (the production SQL runs as the table owner, postgres in production).
+#
+#   SECURITY_CHECK_DATABASE_URL=postgres://postgres:postgres@localhost:5432/renote_security \
+#     bin/check-security-db
+#
+# CI also runs this against the workflow's postgres:16 (security) and
+# postgres:17 (schema-fingerprint-pg17) services. psql and the
+# workers-api node dependencies are required.
+
+repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+# SECURITY_CHECK_SQL_DIR: production SQL directory override. The upgrade-path
+# phase materialises the BASE commit's sql files here so the baseline is
+# hardened the way production actually is — HEAD's grant files may reference
+# objects that only the candidate SQL creates.
+sql_dir="${SECURITY_CHECK_SQL_DIR:-$repo_root/workers-api/sql}"
+
+db_url="${SECURITY_CHECK_DATABASE_URL:?SECURITY_CHECK_DATABASE_URL is required}"
+
+# SECURITY_CHECK_MODE: all (default) | harden | assert
+#   all    - create roles, apply the production SQL chain, then assert
+#   harden - create roles and apply the chain only (used by the upgrade-path
+#            phase: baseline is hardened before candidate SQL runs)
+#   assert - run the exposure checks / role audits / splinter only, without
+#            re-applying the chain (a degraded DB must fail here)
+mode="${SECURITY_CHECK_MODE:-all}"
+case "$mode" in
+  all|harden|assert) ;;
+  *) echo "[security-db] unknown SECURITY_CHECK_MODE: $mode" >&2; exit 2 ;;
+esac
+
+if command -v psql >/dev/null 2>&1; then
+  psql_admin() { psql "$db_url" -v ON_ERROR_STOP=1 "$@"; }
+  psql_file() { psql "$db_url" -v ON_ERROR_STOP=1 -f "$1"; }
+  psql_tuples() { psql "$db_url" -v ON_ERROR_STOP=1 -At -f "$1"; }
+elif docker compose -f "$repo_root/compose.yaml" ps db >/dev/null 2>&1; then
+  # Local dev: postgres lives in the compose `db` service.
+  db_url_docker="${db_url/localhost/db}"
+  psql_admin() { docker compose -f "$repo_root/compose.yaml" exec -T db psql "$db_url_docker" -v ON_ERROR_STOP=1 "$@"; }
+  psql_file() {
+    docker compose -f "$repo_root/compose.yaml" cp "$1" "db:/tmp/$(basename "$1")"
+    docker compose -f "$repo_root/compose.yaml" exec -T db psql "$db_url_docker" -v ON_ERROR_STOP=1 -f "/tmp/$(basename "$1")"
+  }
+  psql_tuples() {
+    docker compose -f "$repo_root/compose.yaml" cp "$1" "db:/tmp/$(basename "$1")"
+    docker compose -f "$repo_root/compose.yaml" exec -T db psql "$db_url_docker" -v ON_ERROR_STOP=1 -At -f "/tmp/$(basename "$1")"
+  }
+else
+  echo "[security-db] psql not found and no compose db service available" >&2
+  exit 1
+fi
+
+if [ "$mode" != "assert" ]; then
+  echo "[security-db] creating Supabase-equivalent API roles"
+psql_admin <<'SQL'
+DO $$
+DECLARE
+  role_name text;
+BEGIN
+  FOREACH role_name IN ARRAY ARRAY['anon', 'authenticated', 'service_role'] LOOP
+    IF to_regrole(role_name) IS NULL THEN
+      EXECUTE format('CREATE ROLE %I NOLOGIN', role_name);
+    END IF;
+  END LOOP;
+END $$;
+SQL
+
+echo "[security-db] applying the production SQL chain"
+# One order is shared by fresh, base materialization and candidate checks.
+while IFS= read -r file; do
+  [[ -z "$file" || "$file" == \#* ]] && continue
+  if [ ! -f "$sql_dir/$file" ]; then
+    echo "[security-db] required chain file missing: $file" >&2
+    exit 1
+  fi
+  echo "[security-db] $file"
+  psql_file "$sql_dir/$file"
+done < "$sql_dir/ci/production-chain.txt"
+
+echo "[security-db] setting CI passwords on the Workers roles"
+psql_admin <<'SQL'
+ALTER ROLE renote_prod_workers_writer PASSWORD 'security-check';
+ALTER ROLE renote_prod_workers_reader PASSWORD 'security-check';
+SQL
+fi
+
+if [ "$mode" = "harden" ]; then
+  echo "[security-db] baseline hardened (assertions skipped: SECURITY_CHECK_MODE=harden)"
+  exit 0
+fi
+
+echo "[security-db] asserting the exposure invariants"
+psql_file "$sql_dir/ci/security-exposure-check.sql"
+
+if [ "$mode" = "all" ]; then
+  # Exercise operator reapplication on this dedicated security-test DB, not
+  # the concurrently seeded authz fixture shared by the Node test files.
+  for file in enable-rls-production.sql revoke-api-roles-production.sql create-bot-writes-production.sql; do
+    echo "[security-db] verifying standalone reapplication: $file"
+    psql_file "$sql_dir/$file"
+    psql_file "$sql_dir/ci/security-exposure-check.sql"
+  done
+fi
+
+echo "[security-db] running writer/reader role audits"
+check_url="${db_url#postgres://}"
+check_url="${check_url#postgresql://}"
+# strip the leading user[:password]@ from the admin URL
+check_url="${check_url#*@}"
+
+RENOTE_WORKERS_WRITER_ROLE=renote_prod_workers_writer \
+RENOTE_WORKERS_WRITER_DATABASE_URL="postgres://renote_prod_workers_writer:security-check@${check_url}" \
+  node "$repo_root/workers-api/scripts/writer-db-audit.mjs"
+
+RENOTE_WORKERS_READER_ROLE=renote_prod_workers_reader \
+RENOTE_WORKERS_READER_DATABASE_URL="postgres://renote_prod_workers_reader:security-check@${check_url}" \
+  node "$repo_root/workers-api/scripts/reader-db-audit.mjs"
+
+echo "[security-db] running splinter advisors"
+splinter_output="$(psql_tuples "$sql_dir/ci/splinter.sql")"
+error_rows="$(printf '%s\n' "$splinter_output" | awk -F'|' '$3 == "ERROR"')"
+if [ -n "$error_rows" ]; then
+  echo "[security-db] splinter ERROR-level findings:" >&2
+  printf '%s\n' "$error_rows" >&2
+  exit 1
+fi
+warn_count="$(printf '%s\n' "$splinter_output" | awk -F'|' '$3 == "WARN"' | wc -l)"
+echo "[security-db] splinter clean (WARN-level findings: $warn_count, non-blocking)"
+printf '%s\n' "$splinter_output" | awk -F'|' '$3 == "WARN" {print "  WARN " $1 ": " $5}'
+
+echo "[security-db] all checks passed"

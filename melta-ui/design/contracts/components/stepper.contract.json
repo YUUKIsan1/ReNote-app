@@ -1,0 +1,65 @@
+{
+  "$schema": "../../schemas/component-contract.schema.json",
+  "id": "stepper",
+  "version": "2.0.0",
+  "name": "Stepper",
+  "category": "navigation",
+  "intent": "マルチステッププロセスの進捗表示。Completed / Active / Upcoming の3状態。",
+  "docPath": "components/stepper.md",
+  "anatomy": ["container", "step", "indicator", "label", "description?", "connector"],
+  "variants": {
+    "horizontal": {
+      "description": "横並びステッパー。ウィザードやチェックアウト向け",
+      "tokenRefs": {},
+      "tailwind": "flex items-center"
+    },
+    "vertical": {
+      "description": "縦並びステッパー。サイドバー内や長い説明付き",
+      "tokenRefs": {},
+      "tailwind": "space-y-0"
+    }
+  },
+  "sizes": {
+    "standard": {
+      "height": 32,
+      "tailwind": "w-8 h-8 text-sm"
+    },
+    "compact": {
+      "height": 24,
+      "tailwind": "w-6 h-6 text-xs"
+    }
+  },
+  "states": [
+    "completed",
+    "active",
+    "upcoming"
+  ],
+  "a11y": {
+    "role": "list",
+    "required": [
+      "role=\"listitem\" per step",
+      "aria-current=\"step\" (active)"
+    ],
+    "keyboard": [],
+    "focusRing": "N/A"
+  },
+  "rules": [
+    {
+      "id": "STEPPER_NO_COLOR_ONLY_STATE",
+      "severity": "error"
+    },
+    {
+      "id": "STEPPER_ARIA_CURRENT_REQUIRED",
+      "severity": "error"
+    },
+    {
+      "id": "STEPPER_MIN_INDICATOR_SIZE",
+      "severity": "error"
+    },
+    {
+      "id": "STEPPER_NO_DARK_CONNECTOR",
+      "severity": "warn"
+    }
+  ],
+  "htmlSample": "<div role=\"list\" class=\"flex items-center\"><div role=\"listitem\" class=\"flex items-center\"><div class=\"w-8 h-8 rounded-full bg-brand text-brand-foreground inline-flex items-center justify-center text-sm\"><span class=\"sr-only\">完了:</span><svg class=\"w-4 h-4\" fill=\"none\" stroke=\"currentColor\" viewBox=\"0 0 24 24\" stroke-width=\"2\" aria-hidden=\"true\"><path stroke-linecap=\"round\" stroke-linejoin=\"round\" d=\"M5 13l4 4L19 7\"/></svg></div></div><div class=\"flex-1 h-0.5 mx-3 bg-brand\"></div><div role=\"listitem\"><div class=\"w-8 h-8 rounded-full border-2 border-brand bg-card text-brand font-semibold inline-flex items-center justify-center text-sm\" aria-current=\"step\">2</div></div></div>"
+}

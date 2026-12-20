@@ -1,0 +1,58 @@
+{
+  "$schema": "../../schemas/component-contract.schema.json",
+  "id": "badge",
+  "version": "3.0.0-renote",
+  "name": "Badge",
+  "category": "data-display",
+  "intent": "ステータスバッジ。ReNoteのタスクステータス表示用。ダーク背景上で透過色を使用。",
+  "docPath": "components/badge.md",
+  "anatomy": ["container", "dotIndicator?", "label"],
+  "variants": {
+    "pending": {
+      "description": "pending ステータス（orange）",
+      "tokenRefs": { "base": "color.status.pending.base" },
+      "tailwind": "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-status-pending/10 text-status-pending border border-status-pending/20"
+    },
+    "running": {
+      "description": "running / in_progress ステータス（blue）",
+      "tokenRefs": { "base": "color.status.running.base" },
+      "tailwind": "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-status-running/10 text-status-running border border-status-running/20"
+    },
+    "approved": {
+      "description": "approved ステータス（green）",
+      "tokenRefs": { "base": "color.status.approved.base" },
+      "tailwind": "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-status-approved/10 text-status-approved border border-status-approved/20"
+    },
+    "revising": {
+      "description": "revising ステータス（yellow/amber）",
+      "tokenRefs": { "base": "color.status.revising.base" },
+      "tailwind": "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-status-revising/10 text-status-revising border border-status-revising/20"
+    },
+    "failed": {
+      "description": "failed ステータス（red）",
+      "tokenRefs": { "base": "color.status.failed.base" },
+      "tailwind": "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-status-failed/10 text-status-failed border border-status-failed/20"
+    },
+    "neutral": {
+      "description": "ニュートラル（ダーク背景上）",
+      "tokenRefs": {},
+      "tailwind": "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-hover text-text-secondary border border-border-default"
+    }
+  },
+  "sizes": {},
+  "states": ["default"],
+  "a11y": {
+    "role": "status",
+    "required": [],
+    "keyboard": [],
+    "focusRing": "N/A"
+  },
+  "rules": [
+    { "id": "COLOR_ONLY_FORBIDDEN", "severity": "error" },
+    { "id": "RENOTE_REVISION_COLOR", "severity": "error" }
+  ],
+  "htmlSample": {
+    "pending": "<span class=\"inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-status-pending/10 text-status-pending border border-status-pending/20\">pending</span>",
+    "approved": "<span class=\"inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-status-approved/10 text-status-approved border border-status-approved/20\">承認済み</span>"
+  }
+}

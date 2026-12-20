@@ -1,0 +1,1407 @@
+import assert from "node:assert/strict"
+import { after, test, type TestContext } from "node:test"
+import { createRequire } from "node:module"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { fileURLToPath } from "node:url"
+
+const frontend = fileURLToPath(new URL("../../../", import.meta.url))
+const requireFrontend = createRequire(join(frontend, "package.json"))
+const { build, stop } = requireFrontend("esbuild")
+const { Window } = requireFrontend("happy-dom")
+const dir = mkdtempSync(join(tmpdir(), "renote-bot-request-owner-"))
+after(() => { stop(); rmSync(dir, { recursive: true, force: true }) })
+const previousFlag = process.env.NEXT_PUBLIC_BOT_REQUESTS_UI_ENABLED
+const previousWorkers = process.env.NEXT_PUBLIC_WORKERS_API_URL
+const previousAssignees = process.env.NEXT_PUBLIC_BOT_REQUEST_ASSIGNEES_ENABLED
+process.env.NEXT_PUBLIC_BOT_REQUEST_ASSIGNEES_ENABLED = "true"
+process.env.NEXT_PUBLIC_BOT_REQUESTS_UI_ENABLED = "true"
+process.env.NEXT_PUBLIC_WORKERS_API_URL = "https://workers.example"
+after(() => {
+  process.env.NEXT_PUBLIC_BOT_REQUESTS_UI_ENABLED = previousFlag
+  process.env.NEXT_PUBLIC_WORKERS_API_URL = previousWorkers
+  if (previousAssignees === undefined) delete process.env.NEXT_PUBLIC_BOT_REQUEST_ASSIGNEES_ENABLED
+  else process.env.NEXT_PUBLIC_BOT_REQUEST_ASSIGNEES_ENABLED = previousAssignees
+})
+
+const outfile = join(dir, "fixture.cjs")
+await build({
+  absWorkingDir: frontend,
+  outfile,
+  platform: "node",
+  format: "cjs",
+  bundle: true,
+  logLevel: "silent",
+  stdin: {
+    contents: `export { act, createElement } from "react"; export { createRoot } from "react-dom/client"; export { BotConnectionsPanel } from "./src/components/bot/BotConnectionsPanel"; export { BotRequestPanel } from "./src/components/bot/BotRequestPanel"; import React from "react"; import {BotRequestPanel} from "./src/components/bot/BotRequestPanel"; import {BotRequestSourceStateContext} from "./src/components/bot/BotRequestSourceStateContext"; export function SourceReadyPanel({documentId,revision,blockedReason}){return <BotRequestSourceStateContext.Provider value={{revision,blockedReason}}><BotRequestPanel sourceKind="document" sourceId={documentId}/></BotRequestSourceStateContext.Provider>}; export { BotPendingRequests } from "./src/components/bot/BotPendingRequests"; export { BotRequestPendingGuide } from "./src/components/bot/BotRequestPendingGuide"; export { BotConversationHistory } from "./src/components/bot/BotConversationHistory"; export { CONNECTION_EXPIRY_NOTICE_DAYS } from "./src/lib/bot/contracts"; import {BotAccountGate} from "./src/components/bot/BotAccountGate"; import {BotPendingRequests} from "./src/components/bot/BotPendingRequests"; export function OwnerPendingOverview(){return <BotAccountGate>{owner=><BotPendingRequests key={owner} owner={owner}/>}</BotAccountGate>};`,
+    resolveDir: frontend,
+    loader: "tsx",
+  },
+  plugins: [{
+    name: "owner-boundaries",
+    setup(bundle) {
+      bundle.onResolve({ filter: /^(?:react|react-dom)(?:\/.*)?$/ }, args => ({ path: requireFrontend.resolve(args.path), external: true }))
+      bundle.onResolve({ filter: /^(?:next\/link|@\/lib\/supabase\/client|@\/lib\/auth\/sign-out-client|@\/components\/common\/ConfirmDialogProvider)$/ }, args => ({ path: args.path, namespace: "mock" }))
+      bundle.onLoad({ filter: /.*/, namespace: "mock" }, args => ({
+        contents: args.path === "next/link"
+          ? `import React from "react"; export default function Link({ children, prefetch, ...props }) { return React.createElement("a", props, children); }`
+          : args.path.endsWith("supabase/client")
+            ? `export const createSupabaseBrowserClient=()=>globalThis.__botOwner.client;`
+            : args.path.endsWith("sign-out-client")
+              ? `export const signOutAndRedirect=async()=>{};`
+              : `export const useConfirmDialog=()=>async()=>false;`,
+        loader: "js",
+      }))
+    },
+  }],
+})
+
+const win = new Window({ url: "https://app.example/settings/bots" })
+for (const name of ["window", "document", "navigator", "HTMLElement", "Event", "MouseEvent"]) {
+  Object.defineProperty(globalThis, name, { configurable: true, value: name === "window" ? win : win[name] })
+}
+globalThis.IS_REACT_ACT_ENVIRONMENT = true
+after(() => win.happyDOM.close())
+
+const { act, createElement, createRoot, BotConnectionsPanel, BotRequestPanel, SourceReadyPanel, BotPendingRequests, BotRequestPendingGuide, BotConversationHistory, OwnerPendingOverview, CONNECTION_EXPIRY_NOTICE_DAYS } = createRequire(import.meta.url)(outfile)
+const requestId = "33333333-3333-4333-8333-333333333333"
+
+function item(instruction: string, patch: Record<string, unknown> = {}) {
+  return {
+    id: requestId,
+    source_kind: "task",
+    source_href: "/tasks/1",
+    operation: "create_document_draft",
+    state: "pending",
+    instruction,
+    result_href: null,
+    wake_state: "reserved",
+    created_at: "2026-11-07T00:00:00.000Z",
+    expires_at: "2099-01-01T00:00:00.000Z",
+    ...patch,
+  }
+}
+
+function connection(patch: Record<string, unknown> = {}) {
+  return {
+    id: "22222222-2222-4222-8222-222222222222",
+    client_id: "fixture",
+    client_name: "QA",
+    redirect_host: "client.example",
+    scopes: ["bot_requests:read"],
+    authorized_at: "2026-01-01T00:00:00.000Z",
+    expires_at: new Date(Date.now() + 30 * 86400000).toISOString(),
+    revoked_at: null,
+    status: "active",
+    ...patch,
+  }
+}
+
+function json(body: unknown) {
+  return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } })
+}
+
+function authorization(init?: RequestInit): string {
+  return new Headers(init?.headers).get("authorization") ?? ""
+}
+
+function sessionFor(owner: "a" | "b") {
+  return {
+    access_token: owner === "a" ? "token-a" : "token-b",
+    user: { id: owner === "a" ? "owner-a" : "owner-b" },
+    email: owner === "a" ? "qa-a@example.com" : "qa-b@example.com",
+  }
+}
+
+async function mount(element: unknown, { holdSave = false, holdCancel = false, holdOwnerA = false, rejectBinding = false, bindingNetworkError = false, bindingError = null as {status:number;code:string} | null, holdBinding = false, pendingElsewhere = "", revealHistoryOnSave = false, assigneesAvailable = true, previewStatus = 200, previewBytes = 0, taskBodySupported = true, previewConnections = undefined as Record<string, unknown>[] | undefined, previewConnectionsByOwner = undefined as Record<string, Record<string, unknown>[]> | undefined, savedWake = "reserved", overviewStatus = 200, saveError = undefined as { status: number; code: string; message: string } | undefined } = {}) {
+  win.sessionStorage.clear()
+  const calls: { path: string; search: string; auth: string; method: string; body: string }[] = []
+  const held: Array<() => void> = []
+  const heldCancels: Array<() => void> = []
+  const heldSaves: Array<() => void> = []
+  let current = sessionFor("a")
+  const listeners = new Set<(event: string, session: { user: { id: string } }) => void>()
+  globalThis.__botOwner = {
+    client: {
+      auth: {
+        onAuthStateChange: (callback: (event: string, session: { user: { id: string } }) => void) => {
+          listeners.add(callback)
+          return { data: { subscription: { unsubscribe: () => listeners.delete(callback) } } }
+        },
+        getUser: async () => ({ data: { user: { id: current.user.id, email: current.email } }, error: null }),
+        getSession: async () => ({ data: { session: { access_token: current.access_token, user: { id: current.user.id } } } }),
+      },
+    },
+  }
+  globalThis.fetch = async (url: string, init?: RequestInit) => {
+    const parsed = new URL(String(url))
+    const path = parsed.pathname
+    const auth = authorization(init)
+    const method = init?.method ?? "GET"
+    calls.push({ path, search: parsed.search, auth, method, body: typeof init?.body === "string" ? init.body : "" })
+    if (path === "/api/v1/bot/passkeys") return json({ bootstrapped: false, keys: [], can_add: true, recovery_available: false })
+    if (path === "/api/v1/bot/connections") { const body={connections:globalThis.__botConnections??[],truncated:false}; return holdOwnerA&&!auth.includes("token-b")?new Promise(resolve=>held.push(()=>resolve(json(body)))):json(body) }
+    if (path === "/api/v1/bot/requests/preview" || path === "/api/v1/bot/requests/assignees" && method === "GET") {
+      if (previewStatus !== 200) return new Response(JSON.stringify({ error: { code: "unavailable", message: "preview unavailable" } }), { status: previewStatus, headers: { "content-type": "application/json" } })
+      const owner = auth.includes("token-b") ? "b" : "a"
+      const body = {
+        version: globalThis.__sheetPreviewVersion ?? "1:2026-01-01T00:00:00.000000Z",
+        title_preview: owner === "b" ? "Bの対象" : "Aの対象",
+        attachment_bytes: previewBytes,
+        ...(taskBodySupported ? { task_body_supported: true, task_body_attachment_bytes: previewBytes } : {}),
+        attachment_limit: 16384,
+        status: "pending",
+        connections: previewConnectionsByOwner?.[owner] ?? previewConnections ?? [{ id: "22222222-2222-4222-8222-222222222222", client_name: "QA", redirect_host: "client.example", can_draft: true, can_status: false, can_wake: globalThis.__botAssignees?.find(a => a.connection_id === "22222222-2222-4222-8222-222222222222")?.can_wake ?? false }],
+        ...(assigneesAvailable ? { assignees: globalThis.__botAssignees ?? [{ slot: "muse", label: "Muse", connection_id: "22222222-2222-4222-8222-222222222222", client_name: "QA", redirect_host: "client.example", can_draft: previewConnections?.[0]?.can_draft ?? true, can_status: false, can_wake: false }] } : {}),
+      }
+      if (owner === "a" && holdOwnerA) return new Promise(resolve => held.push(() => resolve(json(body))))
+      return json(body)
+    }
+    if (path === "/api/v1/bot/requests" && method === "GET") {
+      if (!parsed.searchParams.has("source_kind")) {
+        if (overviewStatus !== 200) return new Response(JSON.stringify({ error: { code: "unavailable", message: "fixture error" } }), { status: overviewStatus, headers: { "content-type": "application/json" } })
+        const page = globalThis.__botOverview ?? { requests: [], truncated: false }
+        if (!auth.includes("token-b") && holdOwnerA) return new Promise(resolve => held.push(() => resolve(json(page))))
+        return json(page)
+      }
+      const instruction = auth.includes("token-b") ? "Bの依頼文" : "Aの依頼文"
+      const sourceKind = parsed.searchParams.get("source_kind")
+      const matches = (sourceKind === "task" || sourceKind === "document" && revealHistoryOnSave) && ["1", "2"].includes(parsed.searchParams.get("source_id") ?? "") && !(revealHistoryOnSave && !globalThis.__botHistoryReady)
+      const body = { requests: matches ? [item(instruction, { source_kind: sourceKind, source_href: `/${sourceKind}s/${parsed.searchParams.get("source_id")}`, ...globalThis.__botHistoryPatch ?? {} })] : [], truncated: false }
+      if (!auth.includes("token-b") && holdOwnerA) return new Promise(resolve => held.push(() => resolve(json(body))))
+      return json(body)
+    }
+    if (path === "/api/v1/bot/requests" && method === "POST") {
+      if (saveError) return new Response(JSON.stringify({ error: { code: saveError.code, message: saveError.message } }), { status: saveError.status, headers: { "content-type": "application/json" } })
+      if (pendingElsewhere) return new Response(JSON.stringify({ error: { code: "pending_request_exists", message: "この接続には未処理の依頼があります。", details: { source_href: pendingElsewhere } } }), { status: 409, headers: { "content-type": "application/json" } })
+      globalThis.__botHistoryReady = true
+      const result = { request: { id: requestId, state: "pending", source_href: "/tasks/1", result_href: null }, wake: savedWake, replayed: false }
+      return holdSave ? new Promise(resolve => heldSaves.push(() => resolve(json(result)))) : json(result)
+    }
+    if (path === "/api/v1/bot/requests/assignees" && method === "PUT") {
+      if (bindingNetworkError) throw new TypeError("fixture network failure")
+      if (bindingError) return new Response(JSON.stringify({error:{code:bindingError.code,message:"固定を変更できません"}}),{status:bindingError.status,headers:{"content-type":"application/json"}})
+      if (holdBinding && auth.includes("token-a")) return new Promise(resolve => held.push(() => resolve(json({route:{}}))))
+      if (rejectBinding) return new Response(JSON.stringify({ error: { code: "assignee_pending", message: "未処理の依頼があるため接続を変えられません。" } }), { status: 409, headers: { "content-type": "application/json" } })
+      const body = JSON.parse(String(init?.body ?? "{}"))
+      if (Array.isArray(globalThis.__botAssignees)) {
+        globalThis.__botAssignees = globalThis.__botAssignees.map((item: { slot: string }) => item.slot === body.slot ? {
+          ...item,
+          connection_id: body.connection_id,
+          connection_stale: false,
+          client_name: "QA",
+          redirect_host: "client.example",
+          can_draft: true,
+          can_status: false,
+          can_wake: false,
+        } : item)
+      }
+      return json({ route: body })
+    }
+    if (path.endsWith("/cancel") && holdCancel) return new Promise(resolve => heldCancels.push(() => resolve(new Response(JSON.stringify({ error: { code: "cancel_conflict", message: "取消しを確認できませんでした。状態を再確認してください。" } }), { status: 409, headers: { "content-type": "application/json" } }))))
+    if (path.endsWith("/cancel")) return json({ request: { id: requestId, state: "cancelled", source_href: "/tasks/1", result_href: null }, wake: "skipped" })
+    if (path.endsWith("/wake")) return json({ wake: "accepted" })
+    return json({})
+  }
+  const container = document.createElement("div")
+  document.body.append(container)
+  const root = createRoot(container)
+  await act(async () => root.render(element))
+  return {
+    calls,
+    container,
+    setPreviewStatus: (status: number) => { previewStatus = status },
+    render: async (element: unknown) => { await act(async () => root.render(element)) },
+    releaseSave: async () => { await act(async () => { for (const resolve of heldSaves.splice(0)) resolve() }) },
+    releaseCancel: async () => { await act(async () => { for (const resolve of heldCancels.splice(0)) resolve() }) },
+    releaseA: async () => { const pending = held.splice(0); await act(async () => { for (const resolve of pending) resolve() }) },
+    switchToB: async () => {
+      current = sessionFor("b")
+      await act(async () => { for (const callback of listeners) callback("SIGNED_IN", { user: { id: current.user.id } }) })
+    },
+    click: async (label: string) => {
+      const button = [...container.querySelectorAll("button")].find(node => node.textContent === label)
+      assert.ok(button, `missing button: ${label}`)
+      await act(async () => button.click())
+    },
+    close: async () => { await act(async () => root.unmount()); container.remove() },
+  }
+}
+
+function assigneeEntry(t: TestContext, patch: Record<string, unknown> = {}) {
+  const previous = process.env.NEXT_PUBLIC_BOT_REQUEST_ASSIGNEES_ENABLED
+  process.env.NEXT_PUBLIC_BOT_REQUEST_ASSIGNEES_ENABLED = "true"
+  globalThis.__botAssignees = [{ slot: "muse", label: "Muse", connection_id: "22222222-2222-4222-8222-222222222222", client_name: "調査用Muse", redirect_host: "private-host.example", can_draft: true, can_status: false, can_wake: false, ...patch }]
+  t.after(() => {
+    delete globalThis.__botAssignees
+    if (previous === undefined) delete process.env.NEXT_PUBLIC_BOT_REQUEST_ASSIGNEES_ENABLED
+    else process.env.NEXT_PUBLIC_BOT_REQUEST_ASSIGNEES_ENABLED = previous
+  })
+}
+
+test("bot settings does not fetch requests or show their history", async () => {
+  const ui = await mount(createElement(BotConnectionsPanel))
+  try {
+    assert.doesNotMatch(ui.container.textContent ?? "", /Aの依頼文|依頼の履歴|この項目への依頼/)
+    assert.equal(ui.calls.some(call => call.path === "/api/v1/bot/requests" && call.search === ""), false)
+  } finally { await ui.close() }
+})
+
+function visibleNodes(container: HTMLElement, selector: string) {
+  return [...container.querySelectorAll(selector)].filter(node => !node.closest("[hidden]"))
+}
+
+function visibleText(container: HTMLElement) {
+  const clone = container.cloneNode(true) as HTMLElement
+  clone.querySelectorAll("[hidden]").forEach(node => node.remove())
+  return clone.textContent ?? ""
+}
+
+for (const sourceKind of ["task", "document"] as const) test(`${sourceKind}: item history stops voice input and ignores late recognition`, async t => {
+  const instances: RecognitionFixture[] = []
+  class RecognitionFixture {
+    lang = ""; interimResults = false; continuous = false
+    onresult: ((event: unknown) => void) | null = null
+    onerror: ((event: unknown) => void) | null = null
+    onend: (() => void) | null = null
+    aborts = 0
+    constructor() { instances.push(this) }
+    start() {}
+    stop() { this.onend?.() }
+    abort() { this.aborts++; this.onend?.() }
+    result(text: string) { this.onresult?.({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: text } }] }) }
+  }
+  Object.defineProperty(win, "SpeechRecognition", { configurable: true, value: RecognitionFixture })
+  t.after(() => { delete win.SpeechRecognition })
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind, sourceId: "1", status: "pending" }))
+  try {
+    await ui.click("Botに頼む")
+    await enterInstruction(ui.container, "履歴を見ても保持する指示")
+    const mic = ui.container.querySelector<HTMLButtonElement>('button[aria-label="音声で指示を入力"]')!
+    assert.ok(mic)
+    assert.equal(instances.length, 0)
+    await act(async () => mic.click())
+    assert.equal(instances.length, 1)
+    const recognition = instances[0]
+    await act(async () => recognition.result("確定した音声"))
+    const expected = "履歴を見ても保持する指示\n\n確定した音声"
+    assert.equal(ui.container.querySelector("textarea")!.value, expected)
+    await ui.click("履歴一覧")
+    assert.equal(recognition.aborts, 1)
+    await act(async () => recognition.result("非表示後の遅延文字"))
+    assert.equal(ui.container.querySelector("textarea")!.value, expected)
+    await ui.click("依頼する")
+    assert.equal(ui.container.querySelector("textarea")!.value, expected)
+    assert.equal(mic.disabled, false)
+    assert.equal(mic.getAttribute("aria-pressed"), "false")
+    assert.equal(ui.calls.some(call => call.method === "POST"), false)
+  } finally { await ui.close() }
+})
+
+test("item history stays in its own view instead of continuing under the request", async () => {
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1", status: "pending" }))
+  try {
+    const requestPressed = [...ui.container.querySelectorAll("button")].find(node => node.textContent === "依頼する")
+    const historyPressed = [...ui.container.querySelectorAll("button")].find(node => node.textContent === "履歴一覧")
+    assert.equal(requestPressed?.getAttribute("aria-pressed"), "true")
+    assert.equal(historyPressed?.getAttribute("aria-pressed"), "false")
+    assert.match(visibleText(ui.container), /Botに頼む/)
+    assert.doesNotMatch(visibleText(ui.container), /未処理の依頼があります|依頼の履歴|Aの依頼文/)
+    await ui.click("履歴一覧")
+    assert.equal(requestPressed?.getAttribute("aria-pressed"), "false")
+    assert.equal(historyPressed?.getAttribute("aria-pressed"), "true")
+    assert.match(visibleText(ui.container), /未処理の依頼があります/)
+    assert.doesNotMatch(visibleText(ui.container), /Botに頼む|Aの依頼文/)
+    await ui.click("依頼の履歴")
+    assert.match(visibleText(ui.container), /Aの依頼文/)
+    await ui.click("依頼する")
+    assert.match(visibleText(ui.container), /Botに頼む/)
+    assert.doesNotMatch(visibleText(ui.container), /Aの依頼文|未処理の依頼があります/)
+  } finally { await ui.close() }
+})
+
+for (const sourceKind of ["task", "document"]) for (const conversation of [false, true]) test(`${sourceKind}: history keeps its guide with the form open (conversation=${conversation})`, async () => {
+  globalThis.__botOverview = { requests: [item("別の未処理依頼", { id: crypto.randomUUID(), source_href: "/tasks/2" })], truncated: false }
+  globalThis.__botHistoryReady = true
+  if (conversation) globalThis.__botHistoryPatch = { conversation_id: requestId }
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind, sourceId: "1", status: "pending" }), { revealHistoryOnSave: sourceKind === "document" })
+  try {
+    await ui.click("Botに頼む")
+    await enterInstruction(ui.container, "切り替えても残す依頼文")
+    assert.match(visibleText(ui.container), /自動通知の受付は確認できていません/)
+    assert.doesNotMatch(visibleText(ui.container), /コピー|未処理の依頼を開く/)
+    await ui.click("履歴一覧")
+    assert.match(visibleText(ui.container), conversation ? /Aの依頼文/ : /未処理の依頼があります/)
+    assert.match(visibleText(ui.container), /自動通知の受付は確認できていません/)
+    assert.doesNotMatch(visibleText(ui.container), /コピー|未処理の依頼を開く/)
+    assert.doesNotMatch(visibleText(ui.container), /Botに頼む/)
+    await ui.click("依頼する")
+    assert.equal(ui.container.querySelector("textarea").value, "切り替えても残す依頼文")
+    await ui.click("履歴一覧")
+    assert.match(visibleText(ui.container), /自動通知の受付は確認できていません/)
+    assert.doesNotMatch(visibleText(ui.container), /コピー|未処理の依頼を開く/)
+    assert.equal(ui.calls.some(c => c.method !== "GET"), false)
+  } finally { await ui.close(); delete globalThis.__botOverview; delete globalThis.__botHistoryReady; delete globalThis.__botHistoryPatch }
+})
+
+test("conversation history is listed only from the history view", async () => {
+  globalThis.__botHistoryPatch = { conversation_id: requestId }
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1", status: "pending" }))
+  try {
+    assert.match(visibleText(ui.container), /Botに頼む/)
+    assert.doesNotMatch(visibleText(ui.container), /Aの依頼文|依頼の履歴/)
+    await ui.click("履歴一覧")
+    assert.match(visibleText(ui.container), /依頼の履歴/)
+    assert.match(visibleText(ui.container), /Aの依頼文/)
+    assert.doesNotMatch(visibleText(ui.container), /Botに頼む/)
+  } finally { await ui.close(); delete globalThis.__botHistoryPatch }
+})
+
+test("request history looks different while it is open and keeps aria-expanded in step", async () => {
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1", status: "pending" }))
+  try {
+    const closed = [...ui.container.querySelectorAll("button")].find(node => node.textContent === "依頼の履歴")
+    assert.ok(closed)
+    const closedClass = closed.className
+    assert.equal(closed.getAttribute("aria-expanded"), "false")
+    assert.equal(closedClass.includes("border-brand"), false)
+    assert.doesNotMatch(ui.container.textContent ?? "", /Aの依頼文/)
+    await ui.click("依頼の履歴")
+    const opened = [...ui.container.querySelectorAll("button")].find(node => node.textContent === "履歴を閉じる")
+    assert.ok(opened)
+    assert.equal(opened.getAttribute("aria-expanded"), "true")
+    assert.equal(opened.className.includes("border-brand"), true)
+    assert.notEqual(opened.className, closedClass)
+    assert.match(ui.container.textContent ?? "", /Aの依頼文/)
+    await ui.click("履歴を閉じる")
+    const again = [...ui.container.querySelectorAll("button")].find(node => node.textContent === "依頼の履歴")
+    assert.ok(again)
+    assert.equal(again.getAttribute("aria-expanded"), "false")
+    assert.equal(again.className, closedClass)
+    assert.doesNotMatch(ui.container.textContent ?? "", /Aの依頼文/)
+  } finally { await ui.close() }
+})
+
+test("history follows the verified owner even when the cached session is the previous account", async () => {
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1", status: "pending" }))
+  try {
+    assert.match(ui.container.textContent ?? "", /Botに頼む/)
+    assert.match(ui.container.textContent ?? "", /未処理の依頼があります/)
+    assert.doesNotMatch(ui.container.textContent ?? "", /Aの依頼文/)
+    await ui.click("依頼の履歴")
+    assert.match(ui.container.textContent ?? "", /Aの依頼文/)
+    const before = ui.calls.length
+    await ui.switchToB()
+    assert.doesNotMatch(ui.container.textContent ?? "", /Aの依頼文/)
+    await ui.click("依頼の履歴")
+    assert.match(ui.container.textContent ?? "", /Bの依頼文/)
+    assert.doesNotMatch(ui.container.textContent ?? "", /Aの依頼文/)
+    const listed = ui.calls.slice(before).filter(call => call.path === "/api/v1/bot/requests" && call.method === "GET")
+    assert.ok(listed.length > 0)
+    assert.ok(listed.every(call => call.auth === "Bearer token-b" && call.search.includes("source_kind=task") && call.search.includes("source_id=1")))
+    await ui.click("取り消す")
+    const cancel = ui.calls.find(call => call.path.endsWith("/cancel"))
+    assert.equal(cancel?.auth, "Bearer token-b")
+  } finally { await ui.close() }
+})
+
+test("a late history response from the previous account is discarded", async () => {
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1", status: "pending" }), { holdOwnerA: true })
+  try {
+    await ui.switchToB()
+    await ui.click("依頼の履歴")
+    assert.match(ui.container.textContent ?? "", /Bの依頼文/)
+    await ui.releaseA()
+    assert.match(ui.container.textContent ?? "", /Bの依頼文/)
+    assert.doesNotMatch(ui.container.textContent ?? "", /Aの依頼文/)
+  } finally { await ui.close() }
+})
+
+test("another item does not show this task's request", async () => {
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "9", status: "pending" }))
+  try {
+    assert.match(ui.container.textContent ?? "", /Botに頼む/)
+    assert.match(ui.container.textContent ?? "", /この項目への依頼はまだありません/)
+    assert.doesNotMatch(ui.container.textContent ?? "", /Aの依頼文|依頼の履歴/)
+  } finally { await ui.close() }
+})
+
+test("pending save error retains the instruction without a link to another item", async () => {
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1", status: "pending" }), { pendingElsewhere: "/tasks/9" })
+  try {
+    await ui.click("Botに頼む")
+    const area = ui.container.querySelector("textarea")
+    assert.ok(area)
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype, "value")?.set?.call(area, "別の依頼")
+      area.dispatchEvent(new win.Event("input", { bubbles: true }))
+    })
+    await ui.click("この内容でBotに依頼する")
+    assert.match(ui.container.querySelector('[role="alert"]')?.textContent ?? "", /未処理の依頼/)
+    assert.equal(ui.container.querySelector('a[href="/tasks/9"]'), null)
+    assert.equal(ui.container.querySelector("textarea")?.value, "別の依頼")
+    assert.doesNotMatch(ui.container.textContent ?? "", /依頼を保存しました/)
+  } finally { await ui.close() }
+})
+
+test("saving a request refreshes its history and does not link back to the open item", async () => {
+  globalThis.__botHistoryReady = false
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1", status: "pending" }), { revealHistoryOnSave: true })
+  try {
+    assert.match(ui.container.textContent ?? "", /この項目への依頼はまだありません/)
+    await ui.click("Botに頼む")
+    const area = ui.container.querySelector("textarea")
+    assert.ok(area)
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype, "value")?.set?.call(area, "下書きを作る")
+      area.dispatchEvent(new win.Event("input", { bubbles: true }))
+    })
+    await ui.click("この内容でBotに依頼する")
+    assert.match(ui.container.textContent ?? "", /依頼を保存しました/)
+    assert.match(ui.container.textContent ?? "", /未処理の依頼があります/)
+    assert.ok([...ui.container.querySelectorAll("button")].some(node => node.textContent === "取り消す"))
+    assert.equal([...ui.container.querySelectorAll("a")].some(node => node.textContent === "対象を開く"), false)
+  } finally {
+    await ui.close()
+    delete globalThis.__botHistoryReady
+  }
+})
+
+test("a past-due request is shown as expired and cannot be cancelled or resent from the item", async () => {
+  globalThis.__botHistoryPatch = { connection_disconnected: true, expires_at: "2020-01-01T00:00:00.000Z" }
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1", status: "pending" }))
+  try {
+    assert.match(ui.container.textContent ?? "", /最新の依頼: 期限切れ/)
+    assert.doesNotMatch(ui.container.textContent ?? "", /接続切れ|出し直す/)
+    assert.doesNotMatch(ui.container.textContent ?? "", /未処理の依頼があります/)
+    await ui.click("依頼の履歴")
+    assert.match(ui.container.textContent ?? "", /期限切れ/)
+    assert.equal([...ui.container.querySelectorAll("button")].some(node => node.textContent === "取り消す" || node.textContent === "起動を再送する"), false)
+    assert.match(ui.container.textContent ?? "", /Aの依頼文/)
+  } finally {
+    await ui.close()
+    delete globalThis.__botHistoryPatch
+  }
+})
+
+test("an invalid assignee links to the bot connection settings", async () => {
+  const previous = process.env.NEXT_PUBLIC_BOT_REQUEST_ASSIGNEES_ENABLED
+  process.env.NEXT_PUBLIC_BOT_REQUEST_ASSIGNEES_ENABLED = "true"
+  globalThis.__botAssignees = [
+    { slot: "muse", label: "Muse", connection_id: "44444444-4444-4444-8444-444444444444", connection_stale: true, client_name: "QA", redirect_host: "client.example", can_draft: false, can_status: false, can_wake: false },
+  ]
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1", status: "pending" }), { previewConnections: [] })
+  try {
+    await ui.click("Botに頼む")
+    const link = ui.container.querySelector('a[href="/settings/bots"]')
+    assert.equal(link?.getAttribute("href"), "/settings/bots")
+    assert.equal(ui.container.querySelectorAll('a[href="/settings/bots"]').length, 1)
+    assert.match(ui.container.textContent ?? "", /担当エージェント未設定/)
+  } finally {
+    await ui.close()
+    delete globalThis.__botAssignees
+    if (previous === undefined) delete process.env.NEXT_PUBLIC_BOT_REQUEST_ASSIGNEES_ENABLED
+    else process.env.NEXT_PUBLIC_BOT_REQUEST_ASSIGNEES_ENABLED = previous
+  }
+})
+
+test("an expired connection explains how to reconnect without moving requests", async () => {
+  globalThis.__botConnections = [connection({ status: "expired", expires_at: "2020-01-01T00:00:00.000Z" })]
+  const ui = await mount(createElement(BotConnectionsPanel))
+  try {
+    assert.match(ui.container.textContent ?? "", /接続の有効期限が切れました/)
+    assert.match(ui.container.textContent ?? "", /Botアプリから接続し直してください/)
+    assert.match(ui.container.textContent ?? "", /依頼画面で使うBotを選んでください/)
+    assert.match(ui.container.textContent ?? "", /これまでの依頼は新しい接続へ移りません/)
+    assert.equal([...ui.container.querySelectorAll("a")].some(node => node.getAttribute("href") === "#bot-connect-guide"), true)
+    assert.doesNotMatch(ui.container.textContent ?? "", /依頼の履歴|未処理の依頼|期限切れ/)
+    assert.equal(ui.calls.some(call => call.path === "/api/v1/bot/requests" && call.search === ""), false)
+  } finally {
+    await ui.close()
+    delete globalThis.__botConnections
+  }
+})
+
+for (const [status, expiresAt, label, reconnect] of [
+  ["active", "2020-01-01T00:00:00.000Z", /接続中/, false],
+  ["expired", "2100-01-01T00:00:00.000Z", /接続の有効期限が切れました/, true],
+  ["revoked", "2020-01-01T00:00:00.000Z", /解除済み/, false],
+] as const) test(`the ${status} connection card follows the server when the device clock disagrees`, async () => {
+  globalThis.__botConnections = [connection({ status, expires_at: expiresAt })]
+  const ui = await mount(createElement(BotConnectionsPanel))
+  try {
+    const card = ui.container.querySelector("article")
+    assert.ok(card)
+    assert.match(card.textContent ?? "", label)
+    assert.equal(card.querySelector('a[href="#bot-connect-guide"]') !== null, reconnect)
+    if (!reconnect) assert.doesNotMatch(card.textContent ?? "", /有効期限が切れ|有効期限が近づいています|Botアプリから接続し直してください/)
+  } finally {
+    await ui.close()
+    delete globalThis.__botConnections
+  }
+})
+
+for (const [days, remaining] of [[1, 3 * 3600000], [7, 86400000], [30, 3 * 86400000], [90, 3 * 86400000]]) {
+  test(`a ${days}-day connection stays quiet when created and warns near its own expiry`, async () => {
+    const now = Date.now()
+    const lifetime = days * 86400000
+    let ui
+    try {
+      globalThis.__botConnections = [connection({ authorized_at: new Date(now).toISOString(), expires_at: new Date(now + lifetime).toISOString() })]
+      ui = await mount(createElement(BotConnectionsPanel))
+      assert.match(ui.container.querySelector("article")?.textContent ?? "", /接続中/)
+      assert.doesNotMatch(ui.container.querySelector("article")?.textContent ?? "", /有効期限が近づいています|有効期限が切れ|接続し直してください/)
+      await ui.close()
+      ui = undefined
+
+      globalThis.__botConnections = [connection({ authorized_at: new Date(now + remaining - lifetime).toISOString(), expires_at: new Date(now + remaining).toISOString() })]
+      ui = await mount(createElement(BotConnectionsPanel))
+      assert.match(ui.container.querySelector("article")?.textContent ?? "", /有効期限が近づいています/)
+      assert.equal(ui.container.querySelector('article a[href="#bot-connect-guide"]'), null)
+    } finally {
+      if (ui) await ui.close()
+      delete globalThis.__botConnections
+    }
+  })
+}
+
+test("a connection nearing its own expiry shows one quiet notice", async () => {
+  const day = 86400000
+  globalThis.__botConnections = [connection({ expires_at: new Date(Date.now() + (CONNECTION_EXPIRY_NOTICE_DAYS - 1) * day).toISOString() })]
+  const soon = await mount(createElement(BotConnectionsPanel))
+  try {
+    assert.match(soon.container.textContent ?? "", /接続の有効期限が近づいています/)
+    assert.doesNotMatch(soon.container.textContent ?? "", /期限切れ|担当を固定し直してください/)
+  } finally { await soon.close() }
+  globalThis.__botConnections = [connection({ expires_at: new Date(Date.now() + (CONNECTION_EXPIRY_NOTICE_DAYS + 30) * day).toISOString() })]
+  const later = await mount(createElement(BotConnectionsPanel))
+  try {
+    assert.doesNotMatch(later.container.textContent ?? "", /接続の有効期限が近づいています|接続の有効期限が切れました/)
+  } finally {
+    await later.close()
+    delete globalThis.__botConnections
+  }
+})
+
+test("creating and previewing a request stays on the account shown after a switch", async () => {
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1", status: "pending" }), { holdOwnerA: true })
+  try {
+    await ui.click("Botに頼む")
+    await ui.switchToB()
+    assert.match(ui.container.textContent ?? "", /Bの対象/)
+    await ui.releaseA()
+    assert.doesNotMatch(ui.container.textContent ?? "", /Aの対象/)
+    const area = ui.container.querySelector("textarea")
+    assert.ok(area)
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype, "value")?.set
+      setter?.call(area, "下書きを作る")
+      area.dispatchEvent(new win.Event("input", { bubbles: true }))
+    })
+    await ui.click("この内容でBotに依頼する")
+    const saved = ui.calls.find(call => call.path === "/api/v1/bot/requests" && call.method === "POST")
+    assert.equal(saved?.auth, "Bearer token-b")
+    await ui.click("取り消す")
+    const cancel = ui.calls.find(call => call.path.endsWith("/cancel"))
+    assert.equal(cancel?.auth, "Bearer token-b")
+    assert.equal(ui.calls.some(call => call.path.endsWith("/wake")), false)
+  } finally { await ui.close() }
+})
+
+test("the Task form prefers its available last route without claiming automatic delivery", async () => {
+  const previous = process.env.NEXT_PUBLIC_BOT_REQUEST_ASSIGNEES_ENABLED
+  process.env.NEXT_PUBLIC_BOT_REQUEST_ASSIGNEES_ENABLED = "true"
+  const connectionId = "22222222-2222-4222-8222-222222222222"
+  globalThis.__botAssignees = [
+    { slot: "grok", label: "Grok Bot", connection_id: null, client_name: null, redirect_host: null, can_draft: false, can_status: false, can_wake: false },
+    { slot: "muse", label: "Muse", connection_id: connectionId, client_name: "QA", redirect_host: "client.example", can_draft: true, can_status: false, can_wake: false },
+  ]
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1", status: "pending" }))
+  try {
+    await ui.click("Botに頼む")
+    assert.equal(ui.container.querySelector<HTMLSelectElement>('select[name="task_bot"]')?.value, "22222222-2222-4222-8222-222222222222")
+    assert.doesNotMatch(ui.container.textContent ?? "", /Grok Bot/)
+    const area = ui.container.querySelector("textarea")!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype, "value")?.set?.call(area, "調査結果の下書きを作る")
+      area.dispatchEvent(new win.Event("input", { bubbles: true }))
+    })
+    await ui.click("この内容でBotに依頼する")
+    const post = ui.calls.find(call => call.path === "/api/v1/bot/requests" && call.method === "POST")!
+    assert.ok(post)
+    assert.equal(Object.hasOwn(JSON.parse(post.body), "assignee_slot"), false)
+    assert.equal(JSON.parse(post.body).connection_id, connectionId)
+    assert.match(ui.container.textContent ?? "", /依頼を保存しました/)
+    assert.doesNotMatch(ui.container.textContent ?? "", /届きました|作業が完了しました/)
+  } finally {
+    await ui.close()
+    delete globalThis.__botAssignees
+    if (previous === undefined) delete process.env.NEXT_PUBLIC_BOT_REQUEST_ASSIGNEES_ENABLED
+    else process.env.NEXT_PUBLIC_BOT_REQUEST_ASSIGNEES_ENABLED = previous
+  }
+})
+
+async function enterInstruction(container: HTMLElement, text = "確認用の下書きを作る") {
+  const area = container.querySelector("textarea")!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype, "value")?.set?.call(area, text)
+    area.dispatchEvent(new win.Event("input", { bubbles: true }))
+  })
+}
+
+for (const sourceKind of ["task", "document"]) test(`${sourceKind} request clearly includes its stored snapshot without an optional checkbox`, async () => {
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind, sourceId: "1", status: "pending" }), { savedWake: "unconfigured" })
+  try {
+    await ui.click("Botに頼む")
+    assert.match(ui.container.textContent ?? "", /参照するドキュメント・資料/)
+    assert.match(ui.container.textContent ?? "", sourceKind === "document" ? /依頼文・タイトル・保存済み本文/ : /保存済みの目的・判断・問題・成果・説明/)
+    if (sourceKind === "task") {
+      assert.match(ui.container.textContent ?? "", /関連資料と未保存の編集内容は含みません/)
+      assert.doesNotMatch(ui.container.textContent ?? "", /タスクの説明文は含みません/)
+    }
+    assert.equal(ui.container.querySelector('input[type="checkbox"]'), null)
+    await enterInstruction(ui.container)
+    await ui.click("この内容でBotに依頼する")
+    const post = ui.calls.find(c => c.path === "/api/v1/bot/requests" && c.method === "POST")
+    assert.equal(JSON.parse(post?.body ?? "{}").include_source_text, true)
+    assert.equal(JSON.parse(post?.body ?? "{}").include_task_body, sourceKind === "task" ? true : undefined)
+    assert.match(ui.container.textContent ?? "", /結果は「履歴一覧」で確認できます/)
+    assert.equal([...ui.container.querySelectorAll("button")].some(b => b.textContent === "確認用の文面をコピー"), false)
+    assert.doesNotMatch(ui.container.textContent ?? "", /Bot取得済み|Botが取得しました/)
+  } finally { await ui.close() }
+})
+
+test("an oversized saved snapshot explains how to fix it before any request is sent", async () => {
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "document", sourceId: "1" }), { previewBytes: 16385 })
+  try {
+    await ui.click("Botに頼む")
+    await enterInstruction(ui.container)
+    assert.match(ui.container.textContent ?? "", /上限を超えています/)
+    assert.ok([...ui.container.querySelectorAll("button")].some(b => b.textContent === "対象の内容を再取得"))
+    const save = [...ui.container.querySelectorAll("button")].find(b => b.textContent === "この内容でBotに依頼する")!
+    assert.equal(save.disabled, true)
+    assert.equal(ui.calls.some(c => c.method === "POST"), false)
+  } finally { await ui.close() }
+})
+
+for (const standalone of [false, true]) test(`pending requests are visible in the request screen or overview (standalone=${standalone})`, async () => {
+  globalThis.__botOverview = { requests: [item("先に確認する依頼", { source_href: "/documents/9" })], truncated: false }
+  const ui = await mount(standalone ? createElement(OwnerPendingOverview) : createElement(BotRequestPanel, { sourceKind: "document", sourceId: "1" }))
+  try {
+    if (!standalone) await ui.click("Botに頼む")
+    assert.match(ui.container.textContent ?? "", /先に確認する依頼/)
+    const link = [...ui.container.querySelectorAll("a")].find(a => a.getAttribute("href") === "/documents/9")
+    assert.equal(link, undefined)
+    assert.equal(ui.calls.some(c => c.method !== "GET"), false)
+    assert.doesNotMatch(ui.container.textContent ?? "", /この接続には未処理がありません|保存可能です/)
+  } finally { await ui.close(); delete globalThis.__botOverview }
+})
+
+test("the owner can refresh the overview after a pending request is resolved", async () => {
+  globalThis.__botOverview = { requests: [item("確認後に完了した依頼")], truncated: false }
+  const ui = await mount(createElement(OwnerPendingOverview))
+  try {
+    assert.match(ui.container.textContent ?? "", /確認後に完了した依頼/)
+    globalThis.__botOverview = { requests: [], truncated: false }
+    await ui.click("未処理を再確認")
+    assert.doesNotMatch(ui.container.textContent ?? "", /確認後に完了した依頼/)
+    assert.equal(ui.calls.filter(c => c.path === "/api/v1/bot/requests" && c.method === "GET").length, 2)
+  } finally { await ui.close(); delete globalThis.__botOverview }
+})
+
+test("the pending overview discards a late response from the former owner", async () => {
+  globalThis.__botOverview = { requests: [item("Aだけの未処理")], truncated: false }
+  const ui = await mount(createElement(OwnerPendingOverview), { holdOwnerA: true })
+  try {
+    globalThis.__botOverview = { requests: [item("Bだけの未処理")], truncated: false }
+    await ui.switchToB()
+    await ui.releaseA()
+    assert.match(ui.container.textContent ?? "", /Bだけの未処理/)
+    assert.doesNotMatch(ui.container.textContent ?? "", /Aだけの未処理/)
+  } finally { await ui.close(); delete globalThis.__botOverview }
+})
+
+test("a truncated overview never declares that no pending request exists", async () => {
+  globalThis.__botOverview = { requests: [], truncated: true }
+  const ui = await mount(createElement(OwnerPendingOverview))
+  try {
+    assert.match(ui.container.textContent ?? "", /表示範囲外にも依頼がある場合があります/)
+    assert.doesNotMatch(ui.container.textContent ?? "", /未処理の依頼はありません|保存可能です/)
+  } finally { await ui.close(); delete globalThis.__botOverview }
+})
+
+test("connection cards show human states and capabilities with details behind disclosure", async () => {
+  globalThis.__botConnections = [connection(), connection({ id: "44444444-4444-4444-8444-444444444444", client_name: "解除済みBot", status: "revoked" })]
+  const ui = await mount(createElement(BotConnectionsPanel))
+  try {
+    const cards = [...ui.container.querySelectorAll("article")]
+    assert.match(cards[0].textContent ?? "", /接続中/)
+    assert.match(cards[0].textContent ?? "", /できること/)
+    assert.match(cards[0].textContent ?? "", /この接続宛ての依頼を読む/)
+    assert.match(cards[1].textContent ?? "", /未接続/)
+    assert.ok(cards[0].querySelector("details"))
+    assert.equal(cards[0].querySelector("h3")?.textContent, "QA")
+    assert.ok((ui.container.textContent ?? "").indexOf("接続中") < (ui.container.textContent ?? "").indexOf("AIアシスタントと接続"))
+    assert.doesNotMatch(cards[0].querySelector("h3")?.textContent ?? "", /client\.example|照合コード/)
+  } finally { await ui.close(); delete globalThis.__botConnections }
+})
+
+test("the snapshot at the exact limit can still be saved", async () => {
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "document", sourceId: "1" }), { previewBytes: 16384 })
+  try {
+    await ui.click("Botに頼む")
+    await enterInstruction(ui.container)
+    await ui.click("この内容でBotに依頼する")
+    assert.equal(ui.calls.filter(c => c.path === "/api/v1/bot/requests" && c.method === "POST").length, 1)
+  } finally { await ui.close() }
+})
+
+for (const overviewStatus of [404, 503]) test(`the pending overview handles unavailable status ${overviewStatus} without claiming no pending`, async () => {
+  const ui = await mount(createElement(OwnerPendingOverview), { overviewStatus })
+  try {
+    assert.doesNotMatch(ui.container.textContent ?? "", /未処理の依頼はありません|保存可能です/)
+    assert.equal(Boolean([...ui.container.querySelectorAll("button")].find(b => b.textContent === "未処理の依頼を再取得")), overviewStatus === 503)
+    assert.equal(ui.calls.some(c => c.method !== "GET"), false)
+  } finally { await ui.close() }
+})
+
+test("pending overview links reject external targets and hide expired items", async () => {
+  globalThis.__botOverview = { requests: [item("悪いリンク", { source_href: "https://outside.example/" }), item("期限切れの本文", { expires_at: "2000-01-01T00:00:00Z" })], truncated: false }
+  const ui = await mount(createElement(OwnerPendingOverview))
+  try {
+    assert.doesNotMatch(ui.container.textContent ?? "", /悪いリンク|期限切れの本文/)
+    assert.equal([...ui.container.querySelectorAll("a")].some(a => a.href.includes("outside.example")), false)
+  } finally { await ui.close(); delete globalThis.__botOverview }
+})
+
+test("switching source clears the previous instruction before attaching the new snapshot", async () => {
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1", status: "pending" }))
+  try {
+    await ui.click("Botに頼む")
+    await enterInstruction(ui.container, "前の対象だけの依頼文")
+    await ui.render(createElement(BotRequestPanel, { sourceKind: "document", sourceId: "9" }))
+    assert.equal(ui.container.querySelector("textarea")?.value, "")
+    assert.equal(ui.calls.some(c => c.method === "POST"), false)
+  } finally { await ui.close() }
+})
+
+test("a connection with no permitted operation explains why saving is disabled", async () => {
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "document", sourceId: "1" }), { previewConnections: [{ id: "22222222-2222-4222-8222-222222222222", client_name: "読むだけ", can_draft: false, can_status: false }] })
+  try {
+    await ui.click("Botに頼む")
+    await enterInstruction(ui.container)
+    assert.match(ui.container.textContent ?? "", /下書きの作成権限が必要です/)
+    assert.equal([...ui.container.querySelectorAll("button")].find(b => b.textContent === "この内容でBotに依頼する")?.disabled, true)
+    assert.equal(ui.calls.some(c => c.method === "POST"), false)
+  } finally { await ui.close() }
+})
+
+test("bot settings do not load the pending overview when the request UI flag is off", async () => {
+  const previous = process.env.NEXT_PUBLIC_BOT_REQUESTS_UI_ENABLED
+  process.env.NEXT_PUBLIC_BOT_REQUESTS_UI_ENABLED = "false"
+  const ui = await mount(createElement(BotConnectionsPanel))
+  try {
+    assert.equal(ui.calls.some(c => c.path === "/api/v1/bot/requests"), false)
+  } finally { await ui.close(); process.env.NEXT_PUBLIC_BOT_REQUESTS_UI_ENABLED = previous }
+})
+
+for (const saveError of [
+  { status: 429, code: "rate_limited", message: "時間をおいて再試行してください。" },
+  { status: 422, code: "request_limit", message: "未処理の依頼が上限です。先に依頼を整理してください。" },
+  { status: 400, code: "constructor", message: "入力内容を確認してください。" },
+]) test(`unmapped API error ${saveError.code} preserves the server's action guidance`, async () => {
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "document", sourceId: "1" }), { saveError })
+  try {
+    await ui.click("Botに頼む")
+    await enterInstruction(ui.container, "残しておく依頼文")
+    await ui.click("この内容でBotに依頼する")
+    assert.ok(ui.container.querySelector('[role="alert"]')?.textContent?.includes(saveError.message))
+    assert.equal(ui.container.querySelector("textarea")?.value, "残しておく依頼文")
+    assert.equal(ui.calls.filter(c => c.path === "/api/v1/bot/requests" && c.method === "POST").length, 1)
+  } finally { await ui.close() }
+})
+
+for (const created_by_bot of [true, false, undefined]) test(`request history shows only a boolean Bot-created label (${created_by_bot})`, async () => {
+  globalThis.__botHistoryPatch = { created_by_bot, requester_connection_id: "PRIVATE_ORIGIN_ID", client_name: "PRIVATE_ORIGIN_NAME", redirect_host: "PRIVATE_ORIGIN_HOST" }
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1", status: "pending" }))
+  try {
+    await ui.click("依頼の履歴")
+    assert.equal((ui.container.textContent ?? "").includes("Botが作成"), created_by_bot === true)
+    assert.doesNotMatch(ui.container.textContent ?? "", /PRIVATE_ORIGIN/)
+  } finally { await ui.close(); delete globalThis.__botHistoryPatch }
+})
+
+for (const sourceKind of ["task", "document"]) test(`${sourceKind}: Bot round trip stays on the selected connection and draft operation, then refreshes the result`, async t => {
+  globalThis.__botHistoryReady = false
+  assigneeEntry(t, { can_status: true, can_wake: true })
+  globalThis.__botAssignees.unshift({ ...globalThis.__botAssignees[0], slot: "grok", label: "Grok Bot" })
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind, sourceId: "1", status: "pending" }), { savedWake: "rejected", revealHistoryOnSave: true })
+  try {
+    assert.doesNotMatch(ui.container.querySelector("dl")?.textContent ?? "", /Grok Bot/)
+    await ui.click("Botに頼む")
+    assert.match(ui.container.textContent ?? "", /QA.*新しい下書きを作る/s)
+    assert.equal(Boolean(ui.container.querySelector('select[aria-label="担当エージェント"]')), true)
+    assert.doesNotMatch(ui.container.textContent ?? "", /接続を変える|この接続を担当に固定する|作業を未着手・進行中の間で変える|変える状態|Grok Bot|レノ|CoS|Bot用パスキー|接続の詳細/)
+    await enterInstruction(ui.container)
+    await ui.click("この内容でBotに依頼する")
+    const posts = ui.calls.filter(c => c.path === "/api/v1/bot/requests" && c.method === "POST")
+    assert.equal(posts.length, 1)
+    const payload = JSON.parse(posts[0].body)
+    assert.equal(Object.hasOwn(payload, "assignee_slot"), false)
+    assert.equal(payload.operation, "create_document_draft")
+    assert.equal(payload.include_source_text, true)
+    assert.equal(Object.hasOwn(payload, "target_status"), false)
+    assert.match(ui.container.textContent ?? "", /未処理/)
+    assert.doesNotMatch(ui.container.textContent ?? "", /起動|再送する/)
+    globalThis.__botHistoryPatch = { state: "completed", result_href: "/documents/99" }
+    await ui.click("状態を再確認")
+    assert.match(ui.container.textContent ?? "", /結果を保存しました/)
+    assert.equal([...ui.container.querySelectorAll("a")].find(a => a.textContent === "結果を開く")?.getAttribute("href"), "/documents/99")
+    assert.equal(ui.calls.some(c => c.path.endsWith("/wake")), false)
+  } finally { await ui.close(); delete globalThis.__botHistoryPatch; delete globalThis.__botHistoryReady }
+})
+
+test("only draft-capable preview connections can be selected",async t=>{
+ assigneeEntry(t);const ui=await mount(createElement(BotRequestPanel,{sourceKind:"task",sourceId:"1"}),{previewConnections:[{id:"22222222-2222-4222-8222-222222222222",client_name:"選べるBot",can_draft:true,can_status:false,can_wake:false},{id:"44444444-4444-4444-8444-444444444444",client_name:"読み取りだけ",can_draft:false,can_status:false,can_wake:false}]});
+ try{await ui.click("Botに頼む");const options=[...ui.container.querySelector('select[aria-label="担当エージェント"]').options].filter(o=>o.value);assert.deepEqual(options.map(o=>o.textContent),["選べるBot"]);assert.doesNotMatch(ui.container.textContent,/読み取りだけ|Muse担当/)}finally{await ui.close()}
+})
+
+for(const {flag,assigneesAvailable} of [{flag:"false",assigneesAvailable:true},{flag:"true",assigneesAvailable:false}])test(`connection-scoped requests work without assignee routing (flag=${flag})`,async t=>{
+ assigneeEntry(t);process.env.NEXT_PUBLIC_BOT_REQUEST_ASSIGNEES_ENABLED=flag;const ui=await mount(createElement(BotRequestPanel,{sourceKind:"document",sourceId:"1"}),{assigneesAvailable});
+ try{await ui.click("Botに頼む");await enterInstruction(ui.container);await ui.click("この内容でBotに依頼する");const post=ui.calls.find(c=>c.path==="/api/v1/bot/requests"&&c.method==="POST");assert.ok(post);assert.equal(Object.hasOwn(JSON.parse(post.body),"assignee_slot"),false);assert.equal(ui.calls.some(c=>c.method==="PUT"),false)}finally{await ui.close()}
+})
+
+test("history refresh cannot strand a failed cancellation in its busy state", async () => {
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1" }), { holdCancel: true })
+  try {
+    await ui.click("依頼の履歴")
+    await ui.click("取り消す")
+    assert.ok([...ui.container.querySelectorAll("button")].some(b => b.textContent === "取り消しています"))
+    const refresh = [...ui.container.querySelectorAll("button")].find(b => b.textContent === "状態を再確認")!
+    assert.equal(refresh.disabled, true)
+    const before = ui.calls.length
+    await act(async () => refresh.click())
+    assert.equal(ui.calls.length, before)
+    await ui.releaseCancel()
+    assert.match(ui.container.querySelector('[role="alert"]')?.textContent ?? "", /取消しを確認できませんでした/)
+    assert.equal([...ui.container.querySelectorAll("button")].find(b => b.textContent === "取り消す")?.disabled, false)
+    assert.equal(refresh.disabled, false)
+    await ui.click("状態を再確認")
+    assert.equal(ui.calls.filter(c => c.path.endsWith("/cancel")).length, 1)
+  } finally { await ui.releaseCancel(); await ui.close() }
+})
+
+for (const change of ["owner", "source"]) test(`a late saved request cannot erase the new ${change}'s instruction`, async () => {
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1" }), { holdSave: true })
+  try {
+    await ui.click("Botに頼む")
+    await enterInstruction(ui.container, "前の対象への依頼")
+    await ui.click("この内容でBotに依頼する")
+    if (change === "owner") await ui.switchToB()
+    else await ui.render(createElement(BotRequestPanel, { sourceKind: "document", sourceId: "9" }))
+    assert.equal(ui.container.querySelector("textarea")?.value, "")
+    await enterInstruction(ui.container, "新しい対象にだけ残す依頼")
+    await ui.releaseSave()
+    assert.equal(ui.container.querySelector("textarea")?.value, "新しい対象にだけ残す依頼")
+    assert.doesNotMatch(ui.container.textContent ?? "", /依頼を保存しました/)
+  } finally { await ui.releaseSave(); await ui.close() }
+})
+
+for (const change of ["owner", "source"]) test(`a former cancellation cannot block the new ${change}'s history`, async () => {
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1" }), { holdCancel: true })
+  try {
+    await ui.click("依頼の履歴")
+    await ui.click("取り消す")
+    if (change === "owner") await ui.switchToB()
+    else await ui.render(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "2" }))
+    await ui.click("依頼の履歴")
+    const refresh = [...ui.container.querySelectorAll("button")].find(b => b.textContent === "状態を再確認")!
+    assert.equal(refresh.disabled, false)
+    await ui.releaseCancel()
+    assert.equal(refresh.disabled, false)
+    assert.equal(ui.container.querySelector('[role="alert"]'), null)
+    await ui.click("状態を再確認")
+  } finally { await ui.releaseCancel(); await ui.close() }
+})
+
+test("a late saved request cannot erase edits in a reopened form for the same item", async () => {
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "document", sourceId: "1" }), { holdSave: true })
+  try {
+    await ui.click("Botに頼む")
+    await enterInstruction(ui.container, "保存待ちの古い依頼")
+    await ui.click("この内容でBotに依頼する")
+    await ui.click("閉じる")
+    await ui.click("Botに頼む")
+    await enterInstruction(ui.container, "再開して書いた依頼")
+    await ui.releaseSave()
+    assert.equal(ui.container.querySelector("textarea")?.value, "再開して書いた依頼")
+    assert.doesNotMatch(ui.container.textContent ?? "", /依頼を保存しました/)
+  } finally { await ui.releaseSave(); await ui.close() }
+})
+
+
+test("Task selects an available connection by name without exposing route binding", async t => {
+  assigneeEntry(t)
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1" }))
+  try {
+    assert.doesNotMatch(ui.container.textContent ?? "", /担当の接続を設定する/)
+    await ui.click("Botに頼む")
+    const select = ui.container.querySelector<HTMLSelectElement>('select[name="task_bot"]')
+    assert.equal(select?.value, "22222222-2222-4222-8222-222222222222")
+    assert.deepEqual([...select!.options].filter(o => o.value).map(o => o.value), ["22222222-2222-4222-8222-222222222222"])
+    assert.equal(ui.container.querySelector('select[name="assignee_connection"]'), null)
+    assert.equal(ui.container.querySelector('a[href="/settings/bots"]'), null)
+    assert.equal(ui.calls.some(c => c.method === "PUT"), false)
+  } finally { await ui.close() }
+})
+
+for (const stale of [false, true]) test(`Task can use an active connection when its old route is ${stale ? "stale" : "missing"}`, async t => {
+ assigneeEntry(t,{connection_id:null,connection_stale:stale,can_draft:false});
+ const ui=await mount(createElement(BotRequestPanel,{sourceKind:"task",sourceId:"1"}));
+ try{await ui.click("Botに頼む");const select=ui.container.querySelector('select[aria-label="担当エージェント"]');assert.equal(select.disabled,false);assert.equal(select.value,"22222222-2222-4222-8222-222222222222");assert.equal(ui.container.querySelector('a[href="/settings/bots"]'),null);await enterInstruction(ui.container);await ui.click("この内容でBotに依頼する");assert.equal(ui.calls.filter(c=>c.method==="POST"&&c.path==="/api/v1/bot/requests").length,1)}finally{await ui.close()}
+})
+
+test("Settings discards a previous owner's late connection response",async t=>{
+ globalThis.__botConnections=[connection({client_name:"前のアカウントの接続"})];t.after(()=>{delete globalThis.__botConnections});const ui=await mount(createElement(BotConnectionsPanel),{holdOwnerA:true});
+ try{globalThis.__botConnections=[connection({client_name:"現在のアカウントの接続"})];await ui.switchToB();await ui.releaseA();assert.match(ui.container.textContent,/現在のアカウントの接続/);assert.doesNotMatch(ui.container.textContent,/前のアカウントの接続/);assert.equal(ui.calls.some(c=>c.method!=="GET"),false)}finally{await ui.close()}
+})
+
+
+test("a legacy Worker keeps the title-only Task disclosure and receives no new opt-in", async () => {
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1", status: "pending" }), { taskBodySupported: false })
+  try {
+    await ui.click("Botに頼む")
+    assert.match(ui.container.textContent ?? "", /タスクの説明文は含みません/)
+    assert.doesNotMatch(ui.container.textContent ?? "", /保存済みの目的・判断・問題・成果・説明/)
+    await enterInstruction(ui.container)
+    await ui.click("この内容でBotに依頼する")
+    const post = ui.calls.find(c => c.path === "/api/v1/bot/requests" && c.method === "POST")
+    assert.ok(post)
+    assert.equal(Object.hasOwn(JSON.parse(post.body), "include_task_body"), false)
+  } finally { await ui.close() }
+})
+
+test("Home pending guidance keeps the count and next step when notification is unconfirmed", async()=>{
+ globalThis.__botOverview={requests:[item("確認する依頼",{wake_state:null})],truncated:false}
+ const ui=await mount(createElement(BotPendingRequests,{owner:"owner-a",compact:true}))
+ try{
+  assert.match(ui.container.textContent??"",/未処理の依頼があります（1件）/)
+  assert.match(ui.container.textContent??"",/Botが取得し、結果をReNoteへ保存するまで未処理です/)
+  assert.match(ui.container.textContent??"",/自動通知の受付は確認できていません/)
+  assert.match(ui.container.textContent??"",/依頼先のアプリ/)
+  assert.equal(ui.container.querySelector('a'), null)
+  assert.doesNotMatch(ui.container.textContent??"",/コピー|未処理の依頼を開く/)
+  assert.equal(ui.calls.some(c=>c.method!=='GET'),false)
+ }finally{await ui.close();delete globalThis.__botOverview}
+})
+test("confirmed notification is not presented as task completion or as unsent",async()=>{
+ globalThis.__botOverview={requests:[item("通知のある依頼",{wake_state:'accepted'})],truncated:false}
+ const ui=await mount(createElement(BotPendingRequests,{owner:'owner-a',compact:true}))
+ try{assert.match(ui.container.textContent??"",/通知の受付記録があります。作業の完了ではありません/);assert.doesNotMatch(ui.container.textContent??"",/受付は確認できていません/);assert.match(ui.container.textContent??"",/未処理の依頼があります（1件）/)}finally{await ui.close();delete globalThis.__botOverview}
+})
+test("legacy history gives the next step only for an open request",async()=>{
+ const ui=await mount(createElement(BotRequestPanel,{sourceKind:'task',sourceId:'1',status:'pending'}))
+ try{assert.match(ui.container.textContent??"",/Botが取得し、結果をReNoteへ保存するまで未処理です/);assert.equal(ui.calls.some(c=>c.path.endsWith('/wake')),false)}finally{await ui.close()}
+})
+test("conversation history explains pending results without reopening wake retry UI",async()=>{
+ const rows=[item('往復の依頼',{conversation_id:requestId,wake_state:null})]
+ const ui=await mount(createElement(BotConversationHistory,{owner:'owner-a',rows,truncated:false,error:null,revision:0,onRefresh(){},renderReply(){return null}}))
+ try{assert.match(ui.container.textContent??"",/Botが取得し、結果をReNoteへ保存するまで未処理です/);assert.doesNotMatch(ui.container.textContent??"",/起動を再送する/);assert.equal(ui.calls.some(c=>c.method!=='GET'),false)}finally{await ui.close()}
+})
+
+test("a completed request clears the shared Home and connection pending banner",async()=>{
+ globalThis.__botOverview={requests:[item('完了した依頼',{state:'completed',wake_state:null})],truncated:false}
+ const ui=await mount(createElement(BotPendingRequests,{owner:'owner-a',compact:true}))
+ try{assert.equal(ui.container.textContent,'');assert.equal(ui.calls.some(c=>c.method!=='GET'),false)}finally{await ui.close();delete globalThis.__botOverview}
+})
+test("mixed pending receipts do not imply notification for every request",async()=>{
+ globalThis.__botOverview={requests:[item('受付あり',{wake_state:'accepted'}),item('受付不明',{id:crypto.randomUUID(),wake_state:null})],truncated:false}
+ const ui=await mount(createElement(BotPendingRequests,{owner:'owner-a',compact:true}))
+ try{assert.match(ui.container.textContent??'',/自動通知の受付は確認できていません/);assert.doesNotMatch(ui.container.textContent??'',/通知の受付記録があります/)}finally{await ui.close();delete globalThis.__botOverview}
+})
+test("pending guide is informational only",async()=>{
+ const ui=await mount(createElement(BotRequestPendingGuide))
+ try{
+  assert.match(ui.container.textContent??"",/依頼先のアプリ/)
+  assert.equal(ui.container.querySelector("button, textarea, a"),null)
+  assert.equal(ui.calls.some(c=>c.method!=="GET"),false)
+ }finally{await ui.close()}
+})
+test("a completed legacy history omits pending instructions",async()=>{
+ globalThis.__botHistoryPatch={state:'completed',result_href:'/documents/99'}
+ const ui=await mount(createElement(BotRequestPanel,{sourceKind:'task',sourceId:'1',status:'pending'}))
+ try{assert.equal(Boolean(ui.container.querySelector('[aria-label="未処理の依頼の進め方"]')),false)}finally{await ui.close();delete globalThis.__botHistoryPatch}
+})
+
+for (const conversation of [false, true]) test(`${conversation ? "conversation" : "legacy"} history shows one pending guide in the selected view with the form open`, async () => {
+  globalThis.__botOverview = { requests: [item("未処理の依頼")], truncated: false }
+  if (conversation) globalThis.__botHistoryPatch = { conversation_id: requestId }
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1", status: "pending" }))
+  const guides = () => visibleNodes(ui.container, '[aria-label="未処理の依頼の進め方"]')
+  try {
+    assert.equal(guides().length, 0)
+    await ui.click("履歴一覧")
+    assert.equal(guides().length, 1)
+    await ui.click("依頼する")
+    await ui.click("Botに頼む")
+    assert.equal(guides().length, 1)
+    assert.doesNotMatch(visibleText(ui.container), /コピー|未処理の依頼を開く/)
+    assert.equal(ui.container.querySelector('a[href="/tasks/1"]'), null)
+    assert.ok(visibleNodes(ui.container, "button").some(b => b.textContent === "未処理を再確認"))
+    await ui.click("履歴一覧")
+    assert.equal(guides().length, 1)
+    await ui.click("依頼する")
+    await ui.click("閉じる")
+    assert.equal(guides().length, 0)
+    await ui.click("履歴一覧")
+    assert.equal(guides().length, 1)
+    assert.equal(ui.calls.some(c => c.method !== "GET"), false)
+  } finally { await ui.close(); delete globalThis.__botOverview; delete globalThis.__botHistoryPatch }
+})
+
+for (const overviewStatus of [200, 503]) test(`an empty or unavailable overview (${overviewStatus}) keeps guidance in history with the form open`, async () => {
+  globalThis.__botOverview = { requests: [], truncated: false }
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1", status: "pending" }), { overviewStatus })
+  try {
+    await ui.click("Botに頼む")
+    assert.equal(visibleNodes(ui.container, '[aria-label="未処理の依頼の進め方"]').length, 0)
+    await ui.click("履歴一覧")
+    assert.equal(ui.container.querySelectorAll('[aria-label="未処理の依頼の進め方"]').length, 1)
+    assert.match(ui.container.textContent ?? "", /Botが取得し、結果をReNoteへ保存するまで未処理です/)
+    assert.equal(ui.calls.some(c => c.method !== "GET"), false)
+  } finally { await ui.close(); delete globalThis.__botOverview }
+})
+
+test("saving the request removes the overview and restores a single history guide", async () => {
+  globalThis.__botOverview = { requests: [item("別の未処理依頼", { source_href: "/tasks/2" })], truncated: false }
+  delete globalThis.__botHistoryReady
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1", status: "pending" }), { revealHistoryOnSave: true })
+  try {
+    await ui.click("Botに頼む")
+    assert.equal(ui.container.querySelectorAll('[aria-label="未処理の依頼の進め方"]').length, 1)
+    await enterInstruction(ui.container)
+    await ui.click("この内容でBotに依頼する")
+    assert.match(ui.container.textContent ?? "", /依頼を保存しました/)
+    assert.equal(ui.container.querySelector('[aria-label="未処理の依頼の確認"]'), null)
+    await ui.click("履歴一覧")
+    assert.equal(visibleNodes(ui.container, '[aria-label="未処理の依頼の進め方"]').length, 1)
+    assert.equal(ui.calls.filter(c => c.method === "POST").length, 1)
+    assert.equal(ui.calls.some(c => c.path.endsWith("/wake")), false)
+  } finally { await ui.close(); delete globalThis.__botOverview; delete globalThis.__botHistoryReady }
+})
+
+test("an unconfigured Document with no connections shows a settings link beside the explanation", async t => {
+  assigneeEntry(t, { connection_id: null, client_name: null, can_draft: false })
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "document", sourceId: "1" }), { previewConnections: [] })
+  try {
+    await ui.click("Botに頼む")
+    const link = [...ui.container.querySelectorAll("a")].find(node => node.textContent === "接続設定")
+    assert.ok(link)
+    assert.equal(link.getAttribute("href"), "/settings/bots")
+    assert.match(link.parentElement?.textContent ?? "", /担当エージェント未設定/)
+    assert.equal(ui.container.querySelector('select[aria-label="担当エージェント"]'), null)
+    assert.doesNotMatch(ui.container.textContent ?? "", /使える接続|有効な接続/)
+    assert.equal(ui.container.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled, true)
+    assert.equal(ui.calls.some(call => call.method !== "GET"), false)
+  } finally { await ui.close() }
+})
+
+
+test("sheet requests block unsaved data, keep the instruction and refresh the saved version before sending", async t => {
+  assigneeEntry(t)
+  const ui = await mount(createElement(SourceReadyPanel, { documentId: "1", revision: 0, blockedReason: "未保存の変更があります" }))
+  try {
+    assert.equal([...ui.container.querySelectorAll("button")].find(b => b.textContent === "Botに頼む")?.disabled, true)
+    await ui.render(createElement(SourceReadyPanel, { documentId: "1", revision: 0, blockedReason: null }))
+    await ui.click("Botに頼む")
+    const area=ui.container.querySelector("textarea")!
+    await act(async()=>{Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype,"value")?.set?.call(area,"シート全体を要約して下書きに保存");area.dispatchEvent(new win.Event("input",{bubbles:true}))})
+    await ui.render(createElement(SourceReadyPanel, { documentId: "1", revision: 0, blockedReason: "保存が完了していません" }))
+    await act(async()=>ui.container.querySelector("form")!.requestSubmit())
+    assert.equal(ui.calls.some(c=>c.method === "POST"), false)
+    const reads=ui.calls.filter(c=>c.path.endsWith("/preview")).length
+    globalThis.__sheetPreviewVersion="2:2026-11-30T01:00:00.123456Z"
+    await ui.render(createElement(SourceReadyPanel, { documentId: "1", revision: 1, blockedReason: null }))
+    assert.ok(ui.calls.filter(c=>c.path.endsWith("/preview")).length > reads)
+    assert.equal(ui.container.querySelector("textarea")?.value,"シート全体を要約して下書きに保存")
+    await ui.click("この内容でBotに依頼する")
+    const post=ui.calls.find(c=>c.method === "POST" && c.path === "/api/v1/bot/requests")
+    assert.ok(post)
+    const body=JSON.parse(post.body)
+    assert.equal(body.source_kind,"document");assert.equal(body.source_id,"1");assert.equal(body.include_source_text,true)
+    assert.equal(body.expected_source_version,globalThis.__sheetPreviewVersion);assert.equal(body.operation,"create_document_draft")
+    assert.ok(ui.calls.some(c=>c.path === "/api/v1/bot/requests" && new URLSearchParams(c.search).get("source_id") === "1"))
+  } finally {await ui.close();delete globalThis.__sheetPreviewVersion}
+})
+test("sheet Bot requests respect the existing feature flag",async()=>{
+ const previous=process.env.NEXT_PUBLIC_BOT_REQUESTS_UI_ENABLED;process.env.NEXT_PUBLIC_BOT_REQUESTS_UI_ENABLED="false"
+ const ui=await mount(createElement(SourceReadyPanel,{documentId:"1",revision:0,blockedReason:null}))
+ try {assert.equal(ui.container.textContent,"");assert.equal(ui.calls.length,0)}finally{await ui.close();process.env.NEXT_PUBLIC_BOT_REQUESTS_UI_ENABLED=previous}
+})
+
+
+for (const sourceKind of ["task", "document"]) test(`${sourceKind}: stale route still permits choosing an active connection`, async t => {
+  assigneeEntry(t, { connection_id: null, connection_stale: true, can_draft: false })
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind, sourceId: "1" }))
+  try {
+    await ui.click("Botに頼む")
+    const select = ui.container.querySelector('select[aria-label="担当エージェント"]')!
+    assert.ok(select)
+    assert.equal(select.disabled, false)
+    assert.equal(select.value, "22222222-2222-4222-8222-222222222222")
+    assert.ok([...select.options].some(o => o.textContent === "QA"))
+    assert.equal(ui.container.querySelector('a[href="/settings/bots"]'), null)
+    await enterInstruction(ui.container)
+    await ui.click("この内容でBotに依頼する")
+    const post = ui.calls.find(c => c.path === "/api/v1/bot/requests" && c.method === "POST")
+    assert.ok(post)
+    assert.equal(JSON.parse(post.body).connection_id, select.value)
+    assert.equal(Object.hasOwn(JSON.parse(post.body), "assignee_slot"), false)
+  } finally { await ui.close() }
+})
+
+test("Bot settings contains no assignee route controls or route fetch", async () => {
+  const ui = await mount(createElement(BotConnectionsPanel))
+  try {
+    assert.doesNotMatch(ui.container.textContent ?? "", /担当の接続|担当に固定/)
+    assert.equal(ui.calls.some(c => c.path.endsWith("/assignees")), false)
+    assert.equal(ui.calls.some(c => c.path.startsWith("/api/v1/bot/requests")), false)
+  } finally { await ui.close() }
+})
+
+for (const code of ["assignee_pending", "assignee_conflict", "assignee_unconfigured"]) test(`a known route ${code} still saves directly to the chosen connection`,async t=>{
+ assigneeEntry(t,{connection_id:null,connection_stale:true});const ui=await mount(createElement(BotRequestPanel,{sourceKind:"task",sourceId:"1"}),{bindingError:{status:409,code}});
+ try{await ui.click("Botに頼む");await enterInstruction(ui.container);await ui.click("この内容でBotに依頼する");const posts=ui.calls.filter(c=>c.method==="POST"&&c.path==="/api/v1/bot/requests");assert.equal(posts.length,1);assert.equal(Object.hasOwn(JSON.parse(posts[0].body),"assignee_slot"),false);assert.equal(ui.calls.filter(c=>c.method==="PUT").length,1)}finally{await ui.close()}
+})
+test("an ambiguous binding failure never proceeds to a request write",async t=>{
+ assigneeEntry(t,{connection_id:null});const ui=await mount(createElement(BotRequestPanel,{sourceKind:"task",sourceId:"1"}),{bindingError:{status:503,code:"temporarily_unavailable"}});
+ try{await ui.click("Botに頼む");await enterInstruction(ui.container);await ui.click("この内容でBotに依頼する");assert.equal(ui.calls.some(c=>c.method==="POST"),false);assert.match(ui.container.querySelector('[role="alert"]')?.textContent??"",/固定を変更できません/)}finally{await ui.close()}
+})
+test("a late route binding cannot save a request under a different owner",async t=>{
+ assigneeEntry(t,{connection_id:null});const ui=await mount(createElement(BotRequestPanel,{sourceKind:"task",sourceId:"1"}),{holdBinding:true});
+ try{await ui.click("Botに頼む");await enterInstruction(ui.container,"Aの依頼");await ui.click("この内容でBotに依頼する");assert.equal(ui.calls.filter(c=>c.method==="PUT").length,1);await ui.switchToB();await ui.releaseA();assert.equal(ui.calls.some(c=>c.method==="POST"),false);assert.doesNotMatch(ui.container.textContent,/Aの依頼|依頼を保存しました/)}finally{await ui.releaseA();await ui.close()}
+})
+test("a previous chosen connection is preferred on reopening and is not visible as a raw ID",async t=>{
+ assigneeEntry(t);const id="44444444-4444-4444-8444-444444444444";const ui=await mount(createElement(BotRequestPanel,{sourceKind:"task",sourceId:"1"}),{previewConnections:[{id:"22222222-2222-4222-8222-222222222222",client_name:"最初のBot",can_draft:true,can_wake:false},{id,client_name:null,can_draft:true,can_wake:false}]});
+ try{await ui.click("Botに頼む");const select=ui.container.querySelector('select[aria-label="担当エージェント"]');await act(async()=>{select.value=id;select.dispatchEvent(new win.Event("change",{bubbles:true}))});await ui.click("閉じる");await ui.click("Botに頼む");assert.equal(ui.container.querySelector('select[aria-label="担当エージェント"]').value,id);assert.match(ui.container.textContent,/名称未設定/);assert.doesNotMatch(ui.container.textContent,/44444444|22222222/);assert.equal(ui.calls.some(c=>c.method!=="GET"),false)}finally{await ui.close()}
+})
+
+test("duplicate connection names and unnamed connections are distinguishable without raw IDs", async t => {
+  assigneeEntry(t)
+  const candidates = ["同名のBot", "同名のBot", null, null, "固有名のBot"].map((client_name, i) => ({
+    id: `${i + 2}${"0".repeat(7)}-2222-4222-8222-222222222222`, client_name, can_draft: true, can_wake: false,
+  }))
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1" }), { previewConnections: candidates })
+  try {
+    await ui.click("Botに頼む")
+    const labels = [...ui.container.querySelector('select[aria-label="担当エージェント"]').options].filter(o => o.value).map(o => o.textContent)
+    assert.equal(new Set(labels).size, candidates.length)
+    assert.ok(labels.slice(0, 4).every(label => /照合コード/.test(label)))
+    assert.equal(labels[4], "固有名のBot")
+    const select = ui.container.querySelector('select[aria-label="担当エージェント"]')
+    // Mobile selects can clip their chosen option. Keep the selected code on its own wrapping line.
+    assert.match(select.closest("label").parentElement.querySelector("p").textContent, /照合コード 2000-0000/)
+    for (const candidate of candidates) assert.equal(ui.container.textContent.includes(candidate.id), false)
+  } finally { await ui.close() }
+})
+
+for (const outsideCandidates of [false, true]) for (const errorCode of [null, "pending_request_exists", "snapshot_too_large"]) test(`an active MCP route is not changed by a per-request choice (outside candidates=${outsideCandidates}, save=${errorCode ?? "ok"})`, async t => {
+  const first = "22222222-2222-4222-8222-222222222222", chosen = "44444444-4444-4444-8444-444444444444"
+  const routed = outsideCandidates ? "66666666-6666-4666-8666-666666666666" : first
+  assigneeEntry(t, { connection_id: routed, connection_stale: false })
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1" }), {
+    previewConnections: [{ id: first, client_name: "Bot A", can_draft: true }, { id: chosen, client_name: "Bot B", can_draft: true }],
+    ...(errorCode ? { saveError: { status: 409, code: errorCode, message: "保存できません" } } : {}),
+  })
+  try {
+    await ui.click("Botに頼む")
+    const select = ui.container.querySelector('select[aria-label="担当エージェント"]')
+    // Also exercise the first suggested choice when an active route is outside LIMIT 20.
+    if (!outsideCandidates) await act(async () => { select.value = chosen; select.dispatchEvent(new win.Event("change", { bubbles: true })) })
+    await enterInstruction(ui.container)
+    await ui.click("この内容でBotに依頼する")
+    assert.equal(ui.calls.filter(c => c.method === "PUT").length, 0)
+    const posts = ui.calls.filter(c => c.method === "POST" && c.path === "/api/v1/bot/requests")
+    assert.equal(posts.length, 1)
+    assert.equal(JSON.parse(posts[0].body).connection_id, outsideCandidates ? first : chosen)
+    assert.equal(Object.hasOwn(JSON.parse(posts[0].body), "assignee_slot"), false)
+    assert.equal(globalThis.__botAssignees[0].connection_id, routed)
+  } finally { await ui.close() }
+})
+
+for (const failure of ["403", "network"]) test(`route repair ${failure} failure never proceeds to POST`, async t => {
+  assigneeEntry(t, { connection_id: null, connection_stale: true })
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1" }), failure === "403"
+    ? { bindingError: { status: 403, code: "forbidden" } }
+    : { bindingNetworkError: true })
+  try {
+    await ui.click("Botに頼む")
+    await enterInstruction(ui.container)
+    await ui.click("この内容でBotに依頼する")
+    assert.equal(ui.calls.filter(c => c.method === "PUT").length, 1)
+    assert.equal(ui.calls.some(c => c.method === "POST"), false)
+    assert.ok(ui.container.querySelector('[role="alert"]'))
+    assert.equal(globalThis.__botAssignees[0].connection_id, null)
+  } finally { await ui.close() }
+})
+
+test("a previous owner's late preview cannot add its Bot names to the next owner's options", async t => {
+  assigneeEntry(t)
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1" }), {
+    holdOwnerA: true,
+    previewConnectionsByOwner: {
+      a: [{ id: "22222222-2222-4222-8222-222222222222", client_name: "AだけのBot", can_draft: true }],
+      b: [{ id: "44444444-4444-4444-8444-444444444444", client_name: "BだけのBot", can_draft: true }],
+    },
+  })
+  try {
+    await ui.click("Botに頼む")
+    await ui.switchToB()
+    await ui.releaseA()
+    const select = ui.container.querySelector('select[aria-label="担当エージェント"]')
+    assert.match(select.textContent, /BだけのBot/)
+    assert.doesNotMatch(select.textContent, /AだけのBot/)
+    assert.equal(select.value, "44444444-4444-4444-8444-444444444444")
+    assert.equal(ui.calls.some(c => c.method !== "GET"), false)
+  } finally { await ui.releaseA(); await ui.close() }
+})
+
+for (const sourceKind of ["task", "document"]) test(`${sourceKind}: connection settings link respects keeping a Task open`, async t => {
+  assigneeEntry(t, { connection_id: null })
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind, sourceId: "1" }), { previewConnections: [] })
+  try {
+    await ui.click("Botに頼む")
+    const link = ui.container.querySelector('a[href="/settings/bots"]')
+    assert.ok(link)
+    assert.equal(link.getAttribute("target"), sourceKind === "task" ? "_blank" : null)
+    if (sourceKind === "task") assert.match(link.getAttribute("rel"), /noopener/)
+  } finally { await ui.close() }
+})
+
+test("unnamed connections use the same Japanese label in settings", async () => {
+  globalThis.__botConnections = [connection({ client_name: null })]
+  const ui = await mount(createElement(BotConnectionsPanel))
+  try {
+    assert.match(ui.container.textContent, /名称未設定/)
+    assert.doesNotMatch(ui.container.textContent, /名前なし/)
+  } finally { await ui.close(); delete globalThis.__botConnections }
+})
+
+test("reconsent's new route supersedes the last saved predecessor even when both are still active", async t => {
+  assigneeEntry(t)
+  const oldId = "22222222-2222-4222-8222-222222222222", newId = "44444444-4444-4444-8444-444444444444"
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1" }), {
+    previewConnections: [oldId, newId].map(id => ({ id, client_name: "同じBot", can_draft: true })),
+  })
+  try {
+    await ui.click("Botに頼む")
+    await enterInstruction(ui.container)
+    await ui.click("この内容でBotに依頼する")
+    assert.equal(ui.calls.filter(c => c.method === "PUT").length, 0)
+    await ui.click("閉じる")
+    globalThis.__botAssignees = globalThis.__botAssignees.map(route => ({ ...route, connection_id: newId }))
+    await ui.click("Botに頼む")
+    const select = ui.container.querySelector('select[aria-label="担当エージェント"]')
+    assert.equal(select.value, newId)
+    await enterInstruction(ui.container)
+    await ui.click("この内容でBotに依頼する")
+    const posts = ui.calls.filter(c => c.method === "POST" && c.path === "/api/v1/bot/requests")
+    assert.equal(JSON.parse(posts.at(-1).body).connection_id, newId)
+    assert.equal(ui.calls.filter(c => c.method === "PUT").length, 0)
+  } finally { await ui.close() }
+})
+
+for (const stale of [false, true]) for (const code of ["snapshot_too_large", "pending_request_exists"]) test(`route repair is disclosed and remains after POST fails (stale=${stale}, error=${code})`, async t => {
+  assigneeEntry(t, { connection_id: stale ? "66666666-6666-4666-8666-666666666666" : null, connection_stale: stale })
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1" }), {
+    saveError: { status: 409, code, message: "依頼を保存できませんでした" },
+  })
+  try {
+    await ui.click("Botに頼む")
+    assert.match(ui.container.textContent, /Botから届く依頼の受け取り先も、この接続に設定します/)
+    assert.match(ui.container.textContent, /依頼を保存できなくても、受け取り先の設定は残ります/)
+    await enterInstruction(ui.container, "残す依頼文")
+    await ui.click("この内容でBotに依頼する")
+    const writes = ui.calls.filter(c => c.method === "PUT" || c.method === "POST")
+    assert.deepEqual(writes.map(c => c.method), ["PUT", "POST"])
+    assert.equal(globalThis.__botAssignees[0].connection_id, JSON.parse(writes[1].body).connection_id)
+    assert.ok(ui.container.querySelector('[role="alert"]'))
+    assert.equal(ui.container.querySelector("textarea").value, "残す依頼文")
+    assert.doesNotMatch(ui.container.textContent, /依頼を保存しました/)
+  } finally { await ui.close() }
+})
+
+for (const sourceKind of ["task", "document"]) for (const threaded of [false, true]) {
+  test(`${sourceKind} disconnected history requires an explicit fresh destination (threaded=${threaded})`, async t => {
+    assigneeEntry(t, { connection_id: null, connection_stale: true })
+    globalThis.__botHistoryReady = true
+    const patch = { connection_disconnected: true, source_kind: sourceKind, source_id: "1", ...(threaded ? { conversation_id: requestId } : {}) }
+    globalThis.__botHistoryPatch = patch
+    globalThis.__botOverview = { requests: [item("Aの依頼文", patch)], truncated: false }
+    const chosen = crypto.randomUUID()
+    const ui = await mount(createElement(BotRequestPanel, { sourceKind, sourceId: "1" }), {
+      revealHistoryOnSave: true,
+      previewConnections: [{ id: crypto.randomUUID(), client_name: "候補1", can_draft: true }, { id: chosen, client_name: "候補2", can_draft: true }],
+    })
+    try {
+      await ui.click("履歴一覧")
+      assert.match(visibleText(ui.container), /接続切れ/)
+      if (threaded) await act(async () => ui.container.querySelector("li button").click())
+      else await ui.click("依頼の履歴")
+      assert.match(visibleText(ui.container), /新しい接続へ出し直してください/)
+      assert.doesNotMatch(visibleText(ui.container), /通知を再送する|返信を待っています|自動通知の受付/)
+      assert.equal(ui.container.querySelector('dialog,[role="dialog"]'), null)
+      await ui.click("出し直す")
+      assert.match(visibleText(ui.container), /今回の依頼先/)
+      assert.match(visibleText(ui.container), /固定の担当は変わりません/)
+      const select = ui.container.querySelector('select[name="task_bot"]')
+      assert.equal(select.value, "")
+      assert.equal(ui.container.querySelector('button[type="submit"]').disabled, true)
+      await act(async () => { select.value = chosen; select.dispatchEvent(new win.Event("change", { bubbles: true })) })
+      assert.equal(ui.calls.some(c => c.method !== "GET"), false)
+      await ui.click("この内容でBotに依頼する")
+      const writes = ui.calls.filter(c => c.method !== "GET")
+      assert.deepEqual(writes.map(c => [c.method,c.path]), [["POST","/api/v1/bot/requests"]])
+      const saved = JSON.parse(writes[0].body)
+      assert.equal(saved.connection_id, chosen)
+      assert.equal(saved.source_kind, sourceKind)
+      assert.equal(saved.instruction, "Aの依頼文")
+      assert.ok(saved.client_operation_id && saved.client_operation_id !== requestId)
+      assert.equal(saved.reply_to_request_id, undefined)
+      assert.equal(saved.assignee_slot, undefined)
+      assert.match(visibleText(ui.container), /新しい依頼を保存しました。固定の担当は変わりません/)
+    } finally {
+      await ui.close()
+      delete globalThis.__botHistoryReady
+      delete globalThis.__botHistoryPatch
+      delete globalThis.__botOverview
+    }
+  })
+}
+
+for (const canStatus of [false, true]) test(`status reissue requires a capable destination (available=${canStatus})`, async t => {
+  globalThis.__botHistoryPatch = { connection_disconnected: true, operation: "set_task_status", target_status: "in_progress" }
+  t.after(() => { delete globalThis.__botHistoryPatch; delete globalThis.__botHistoryReady })
+  const id = crypto.randomUUID()
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1" }), {
+    previewConnections: [{ id, client_name: "候補", can_draft: true, can_status: canStatus }],
+  })
+  try {
+    await ui.click("履歴一覧")
+    await ui.click("依頼の履歴")
+    await ui.click("出し直す")
+    if (!canStatus) {
+      assert.ok(ui.container.querySelector('a[href="/settings/bots"]'))
+      assert.equal(ui.container.querySelector('button[type="submit"]').disabled, true)
+      assert.equal(ui.calls.some(c => c.method !== "GET"), false)
+      return
+    }
+    const select = ui.container.querySelector('select[name="task_bot"]')
+    await act(async () => { select.value = id; select.dispatchEvent(new win.Event("change", { bubbles: true })) })
+    await ui.click("この内容でBotに依頼する")
+    const body = JSON.parse(ui.calls.find(c => c.method === "POST").body)
+    assert.equal(body.operation, "set_task_status")
+    assert.equal(body.target_status, "in_progress")
+  } finally { await ui.close() }
+})

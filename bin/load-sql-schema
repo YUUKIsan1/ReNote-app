@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+node --input-type=module - "$repo_root" <<'JS'
+const { loadSchema } = await import(process.argv[2] + '/workers-api/scripts/security-db.mjs');
+loadSchema(process.env.SECURITY_CHECK_DATABASE_URL);
+JS

@@ -1,0 +1,66 @@
+{
+  "$schema": "../../schemas/component-contract.schema.json",
+  "id": "tabs",
+  "version": "2.0.0",
+  "name": "Tabs",
+  "category": "navigation",
+  "intent": "コンテンツ切り替えタブ。underline（下線）/ bar（丸角バー）の2バリアント。キーボードナビ対応。",
+  "docPath": "components/tabs.md",
+  "anatomy": ["tabList", "tab", "tabPanel", "indicator"],
+  "variants": {
+    "underline-active": {
+      "description": "下線スタイルのアクティブタブ",
+      "tokenRefs": {
+        "text": "color.brand.base",
+        "border": "color.brand.base"
+      },
+      "tailwind": "px-4 py-2.5 text-sm font-semibold text-brand border-b-2 border-brand cursor-default"
+    },
+    "underline-inactive": {
+      "description": "下線スタイルの非アクティブタブ",
+      "tokenRefs": {
+        "text": "color.semantic.dark.text-muted"
+      },
+      "tailwind": "px-4 py-2.5 text-sm font-medium text-text-muted border-b-2 border-transparent hover:text-text-secondary cursor-pointer"
+    },
+    "bar-active": {
+      "description": "バースタイルのアクティブタブ（丸角インジケーター付き）",
+      "tokenRefs": {
+        "text": "color.semantic.dark.text-primary",
+        "indicator": "color.brand.base"
+      },
+      "tailwind": "flex-1 relative flex items-center justify-center py-4 text-sm font-semibold text-text-primary hover:bg-hover cursor-pointer"
+    },
+    "bar-inactive": {
+      "description": "バースタイルの非アクティブタブ",
+      "tokenRefs": {
+        "text": "color.semantic.dark.text-muted"
+      },
+      "tailwind": "flex-1 relative flex items-center justify-center py-4 text-sm font-medium text-text-muted hover:text-text-secondary hover:bg-hover cursor-pointer"
+    }
+  },
+  "sizes": {},
+  "states": [
+    "default",
+    "active",
+    "inactive",
+    "disabled",
+    "hover",
+    "focus"
+  ],
+  "a11y": {
+    "role": "tab / tablist / tabpanel",
+    "required": [
+      "aria-selected",
+      "aria-controls",
+      "tabindex management"
+    ],
+    "keyboard": ["ArrowLeft", "ArrowRight", "Home", "End"],
+    "focusRing": "focus-visible:ring-2 focus-visible:ring-brand/50"
+  },
+  "rules": [],
+  "htmlSample": {
+    "underline": "<div role=\"tablist\" class=\"flex border-b border-border-default\"><button role=\"tab\" aria-selected=\"true\" class=\"px-4 py-2.5 text-sm font-semibold text-brand border-b-2 border-brand\">タブ1</button><button role=\"tab\" aria-selected=\"false\" tabindex=\"-1\" class=\"px-4 py-2.5 text-sm font-medium text-text-muted border-b-2 border-transparent hover:text-text-secondary\">タブ2</button></div>",
+    "bar": "<div role=\"tablist\" class=\"flex border-b border-border-default\"><button role=\"tab\" aria-selected=\"true\" class=\"flex-1 relative flex items-center justify-center py-4 text-sm font-semibold text-text-primary hover:bg-hover cursor-pointer\">タブ1<span style=\"position:absolute;bottom:0;left:50%;transform:translateX(-50%);width:56px;height:4px;background:var(--color-brand);border-radius:2px\"></span></button><button role=\"tab\" aria-selected=\"false\" tabindex=\"-1\" class=\"flex-1 relative flex items-center justify-center py-4 text-sm font-medium text-text-muted hover:text-text-secondary hover:bg-hover cursor-pointer\">タブ2</button></div>"
+  }
+}

@@ -1,0 +1,43 @@
+name: Melta design
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/melta-design.yml'
+      - 'melta-ui/**'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - '.npmrc'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: melta-design-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  melta-design:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          version: '10.28.1'
+          run_install: false
+      - name: Install melta design dependencies
+        run: pnpm --dir melta-ui install --frozen-lockfile --ignore-scripts
+      - name: Validate, build and detect design contract drift
+        run: pnpm --dir melta-ui design:ci
+      - name: Test built melta MCP server over stdio
+        run: pnpm --dir melta-ui test:mcp
+      - name: Audit melta runtime dependencies
+        run: pnpm --dir melta-ui audit --prod --audit-level high

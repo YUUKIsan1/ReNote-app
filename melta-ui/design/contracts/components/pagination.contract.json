@@ -1,0 +1,69 @@
+{
+  "$schema": "../../schemas/component-contract.schema.json",
+  "id": "pagination",
+  "version": "2.0.0",
+  "name": "Pagination",
+  "category": "navigation",
+  "intent": "ページ送りナビゲーション。w-10 h-10タップターゲット。",
+  "docPath": "components/pagination.md",
+  "anatomy": [
+    "navContainer",
+    "pageButton",
+    "prevButton",
+    "nextButton",
+    "ellipsis?"
+  ],
+  "variants": {
+    "active": {
+      "description": "現在表示中のアクティブページ",
+      "tokenRefs": {
+        "bg": "color.brand.base",
+        "text": "color.brand.foreground",
+        "radius": "radius.md"
+      },
+      "tailwind": "w-10 h-10 inline-flex items-center justify-center text-base font-medium text-brand-foreground bg-brand rounded-lg"
+    },
+    "inactive": {
+      "description": "未選択の非アクティブページ",
+      "tokenRefs": {
+        "bg": "color.semantic.dark.bg-card",
+        "border": "color.semantic.dark.border",
+        "text": "color.semantic.dark.text-secondary",
+        "radius": "radius.md"
+      },
+      "tailwind": "w-10 h-10 inline-flex items-center justify-center text-base font-medium text-text-secondary bg-card border border-border-default rounded-lg hover:bg-hover transition-colors"
+    },
+    "disabled": {
+      "description": "操作不可状態（先頭/末尾ページ時のprev/next）",
+      "tokenRefs": {
+        "text": "color.semantic.dark.text-secondary"
+      },
+      "tailwind": "w-10 h-10 inline-flex items-center justify-center text-text-secondary cursor-not-allowed"
+    }
+  },
+  "sizes": {},
+  "states": [
+    "default",
+    "active",
+    "disabled",
+    "hover",
+    "focus"
+  ],
+  "a11y": {
+    "role": "navigation",
+    "required": [
+      "aria-label=\"ページネーション\"",
+      "aria-current=\"page\"",
+      "aria-label per button"
+    ],
+    "keyboard": [],
+    "focusRing": "focus:ring-2 focus:ring-brand/50"
+  },
+  "rules": [
+    {
+      "id": "BTN_MIN_TAP_TARGET",
+      "severity": "error"
+    }
+  ],
+  "htmlSample": "<nav aria-label=\"ページネーション\"><ul class=\"flex items-center gap-1\"><li><button class=\"w-10 h-10 inline-flex items-center justify-center text-base font-medium text-brand-foreground bg-brand rounded-lg\" aria-current=\"page\" aria-label=\"ページ 1\">1</button></li></ul></nav>"
+}

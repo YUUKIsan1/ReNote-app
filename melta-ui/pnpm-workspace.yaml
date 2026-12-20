@@ -1,0 +1,7 @@
+packages:
+  - .
+overrides:
+  follow-redirects: "1.16.3"
+  qs: "6.16.2"
+  hono: "4.13.23"
+  "@hono/node-server": "2.1.11"

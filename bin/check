@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  echo "Usage: bin/check [harness|frontend]"
+  echo "Default: harness. Frontend runs harness, lint and build."
+}
+
+scope="${1:-harness}"
+if [[ "$#" -gt 0 ]]; then shift; fi
+case "$scope" in
+  -h|--help) usage; exit 0 ;;
+  harness|frontend) ;;
+  *) usage >&2; exit 2 ;;
+esac
+if [[ "$#" -gt 0 ]]; then
+  usage >&2
+  exit 2
+fi
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$repo_root"
+
+node scripts/check-node-runtime.mjs
+node --test scripts/tests/*.test.mjs
+node scripts/check-harness.mjs
+
+if [[ "$scope" == frontend ]]; then
+  pnpm -C frontend lint
+  pnpm -C frontend build
+fi
+printf '[check] %s passed\n' "$scope"

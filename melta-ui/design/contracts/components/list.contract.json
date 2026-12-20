@@ -1,0 +1,69 @@
+{
+  "$schema": "../../schemas/component-contract.schema.json",
+  "id": "list",
+  "version": "2.0.0",
+  "name": "List",
+  "category": "data-display",
+  "intent": "リストアイテム。Link / Information / Action / Toggle / Selection の6タイプ。",
+  "docPath": "components/list.md",
+  "anatomy": ["container", "primaryText", "secondaryText?", "leftIcon?", "leftImage?", "rightIcon?", "rightImage?", "action?", "border?"],
+  "variants": {
+    "link": {
+      "description": "遷移リスト。メニューナビゲーション用",
+      "tokenRefs": {
+        "text": "color.semantic.dark.text-primary",
+        "hover-bg": "color.semantic.dark.bg-hover",
+        "border": "color.semantic.dark.border"
+      },
+      "tailwind": "flex items-center gap-3 px-4 py-3 text-text-primary hover:bg-hover border-b border-border-default transition-colors"
+    },
+    "information": {
+      "description": "情報表示リスト。遷移やアクションなし",
+      "tokenRefs": {
+        "text": "color.semantic.dark.text-primary",
+        "border": "color.semantic.dark.border"
+      },
+      "tailwind": "flex items-center gap-3 px-4 py-3 text-text-primary border-b border-border-default"
+    },
+    "action": {
+      "description": "アクション実行リスト。ボタン付き",
+      "tokenRefs": {
+        "text": "color.semantic.dark.text-primary",
+        "hover-bg": "color.semantic.dark.bg-hover",
+        "border": "color.semantic.dark.border"
+      },
+      "tailwind": "flex items-center justify-between px-4 py-3 text-text-primary hover:bg-hover border-b border-border-default"
+    }
+  },
+  "sizes": {},
+  "states": [
+    "default",
+    "hover",
+    "active",
+    "selected",
+    "focus"
+  ],
+  "a11y": {
+    "role": "listitem",
+    "required": [
+      "role=\"button\" (clickable items)"
+    ],
+    "keyboard": ["Tab", "ArrowUp", "ArrowDown"],
+    "focusRing": "focus-visible:ring-2 focus-visible:ring-brand/50"
+  },
+  "rules": [
+    {
+      "id": "LIST_NO_FIXED_HEIGHT_MISMATCH",
+      "severity": "error"
+    },
+    {
+      "id": "LIST_NO_COLOR_ONLY_SELECTION",
+      "severity": "error"
+    },
+    {
+      "id": "LIST_NO_GESTURE_ONLY",
+      "severity": "error"
+    }
+  ],
+  "htmlSample": "<ul class=\"divide-y divide-border-default\"><li class=\"flex items-center justify-between px-4 py-3 hover:bg-hover\"><div><h4 class=\"text-base font-medium text-text-primary\">アイテム</h4><p class=\"text-sm text-text-muted\">説明</p></div></li></ul>"
+}

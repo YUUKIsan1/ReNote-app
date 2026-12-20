@@ -1,0 +1,72 @@
+{
+  "$schema": "../../schemas/component-contract.schema.json",
+  "id": "toast",
+  "version": "2.0.0",
+  "name": "Toast",
+  "category": "feedback",
+  "intent": "一時的な通知メッセージ。4タイプ（success/error/warning/info）。",
+  "docPath": "components/toast.md",
+  "anatomy": ["container", "statusIcon", "message", "description?", "closeButton", "actionButton?", "progressBar?"],
+  "variants": {
+    "success": {
+      "description": "操作成功の通知（保存完了、送信成功等）",
+      "tokenRefs": {
+        "bg": "color.status.approved.bg",
+        "text": "color.status.approved.text",
+        "radius": "radius.md",
+        "elevation": "elevation.sm"
+      },
+      "tailwind": "flex items-center gap-3 bg-status-approved/10 border border-status-approved/30 text-status-approved rounded-lg p-4"
+    },
+    "error": {
+      "description": "操作失敗のエラー通知",
+      "tokenRefs": {
+        "bg": "color.status.failed.bg",
+        "text": "color.status.failed.text",
+        "radius": "radius.md",
+        "elevation": "elevation.sm"
+      },
+      "tailwind": "flex items-center gap-3 bg-status-failed/10 border border-status-failed/30 text-status-failed rounded-lg p-4"
+    },
+    "warning": {
+      "description": "注意喚起の警告通知",
+      "tokenRefs": {
+        "bg": "color.status.pending.bg",
+        "text": "color.status.pending.text",
+        "radius": "radius.md",
+        "elevation": "elevation.sm"
+      },
+      "tailwind": "flex items-center gap-3 bg-status-pending/10 border border-status-pending/30 text-status-pending rounded-lg p-4"
+    },
+    "info": {
+      "description": "一般的な情報通知",
+      "tokenRefs": {
+        "bg": "color.brand.muted",
+        "border": "color.brand.border",
+        "text": "color.brand.light",
+        "radius": "radius.md",
+        "elevation": "elevation.sm"
+      },
+      "tailwind": "flex items-center gap-3 bg-brand-muted border border-brand/30 text-brand-light rounded-lg p-4"
+    }
+  },
+  "sizes": {},
+  "states": [
+    "default",
+    "entering",
+    "visible",
+    "dismissing",
+    "hover"
+  ],
+  "a11y": {
+    "role": "status",
+    "required": [
+      "aria-live=\"polite\"",
+      "aria-atomic=\"true\""
+    ],
+    "keyboard": ["Escape"],
+    "focusRing": "N/A"
+  },
+  "rules": [],
+  "htmlSample": "<div role=\"status\" aria-live=\"polite\" aria-atomic=\"true\" class=\"flex items-center gap-3 bg-status-approved/10 border border-status-approved/30 text-status-approved rounded-lg p-4\"><span class=\"text-sm font-medium\">保存しました</span></div>"
+}

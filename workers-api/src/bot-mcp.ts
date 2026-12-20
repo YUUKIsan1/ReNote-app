@@ -1,0 +1,573 @@
+import { z } from "zod";
+import { queryBotStyleNote } from "./bot-style.ts";
+import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
+import { mcpBotRequestsEnabled, mcpEnabled, mcpReadsEnabled, mcpDocumentReadsEnabled, mcpBotRequestCreateEnabled, mcpDocumentAppendEnabled } from "./bot-controls.ts";
+import { authenticateBot, botCredential } from "./bot-auth.ts";
+import { AuthenticationError } from "./auth.ts";
+import { withBotConnection } from "./bot-connections.ts";
+import { startBotMcpObservation, recordBotMcpObservation, type BotMcpObservation } from "./bot-mcp-observation.ts";
+import {
+  decodeBotCursor,
+  decodeBotDocumentCursor,
+  encodeBotDocumentCursor,
+  decodeBotRequestCursor,
+  encodeBotCursor,
+  encodeBotRequestCursor,
+  InvalidBotCursor,
+  validCursorSecret,
+} from "./bot-cursor.ts";
+import { documentListSchema, documentGetSchema, queryBotDocuments, queryBotDocument, BotDocumentError } from "./bot-documents.ts";
+import { botRequestConversationsEnabled, botRequestAssigneesEnabled, botRequestOvernightEnabled, botRequestReadSchema, botRequestExchangeReadSchema, overnightBotRequestReadSchema, overnightBotRequestExchangeReadSchema, mcpBotRequestCreateSchema, createMcpBotRequest, BotRequestError, queryBotRequests } from "./bot-requests.ts";
+import {
+  queryBotTasks,
+  queryBotResumeCards,
+  taskReadSchema,
+  resumeReadSchema,
+} from "./bot-reads.ts";
+import {
+  botWritesEnabled,
+  draftWriteSchema,
+  linkedDraftWriteSchema,
+  linkedRequestIdHint,
+  LinkedRequestIdMismatch,
+  linkedStatusWriteSchema,
+  statusWriteSchema,
+  runBotWrite,
+  runBotAppend,
+  sheetAppendSchema,
+  linkedSheetAppendSchema,
+  sectionAppendSchema,
+  linkedSectionAppendSchema,
+  BotWriteError,
+} from "./bot-writes.ts";
+import type { AuditEntry } from "./audit.ts";
+import { errorResponse } from "./http.ts";
+import { rateLimitedResponse } from "./rate-limit.ts";
+import type { Env, RateLimitBinding } from "./types.ts";
+
+const MAX_REQUEST = 128 * 1024;
+const MAX_RESULT = 64 * 1024;
+const MAX_DOCUMENT_RESULT = 1024 * 1024;
+// Reserve the other half for the bounded request ID, JSON-RPC metadata and transport framing.
+const MAX_SHEET_CONTENT = MAX_DOCUMENT_RESULT / 2;
+// Writes whose transport/result failures must roll back the grant transaction instead of returning 413.
+const WRITE_TOOLS = ["create_document_draft", "set_task_status", "create_bot_request", "append_sheet_rows", "append_document_section"];
+const APPEND_TOOLS = ["append_sheet_rows", "append_document_section"];
+const METHODS = new Set([
+  "initialize",
+  "notifications/initialized",
+  "server/discover",
+  "tools/list",
+  "tools/call",
+  "ping",
+]);
+const textResult = (value: unknown) => ({
+  content: [{ type: "text" as const, text: JSON.stringify(value) }],
+});
+const failedTool = (message: string) => ({
+  isError: true,
+  content: [{ type: "text" as const, text: message }],
+});
+function failedWrite(error: unknown) {
+  const result = failedTool(error instanceof BotWriteError ? error.code : "Write is unavailable");
+  if (error instanceof LinkedRequestIdMismatch) {
+    result.content.push({ type: "text", text: linkedRequestIdHint });
+  }
+  return result;
+}
+const unavailable = () =>
+  errorResponse("service_unavailable", "Bot tools are unavailable", 503);
+function addAuthChallenge(response: Response, request: Request, env: Env): void {
+  if (response.status !== 401) return;
+  const auth = request.headers.get("authorization");
+  // RFC 6750 §3.1: unsupported authentication methods get no Bearer error.
+  // Keep the existing 401/body contract; classify only the challenge parameter.
+  const error = auth && /^Bearer(?:\s|$)/i.test(auth)
+    ? /^Bearer\s+\S+$/i.test(auth) ? "invalid_token" : "invalid_request"
+    : undefined;
+  const parts = error ? [`error="${error}"`] : [];
+  // Configuration only: never reflect the request's Host or Origin into a challenge.
+  try {
+    const origin = new URL(env.MCP_PUBLIC_ORIGIN ?? "");
+    if (origin.protocol === "https:" && origin.origin === env.MCP_PUBLIC_ORIGIN)
+      parts.push(`resource_metadata="${origin.origin}/.well-known/oauth-protected-resource/mcp"`);
+  } catch { /* Preserve the authentication failure even if configuration is unavailable. */ }
+  response.headers.set("www-authenticate", `Bearer${parts.length ? " " + parts.join(", ") : ""}`);
+}
+const frontendOrigins = (env: Env): string[] =>
+  (env.FRONTEND_URLS ?? "http://localhost:3000").split(",").map(value => value.trim()).filter(Boolean);
+async function digest(value: string): Promise<string> {
+  return Array.from(
+    new Uint8Array(
+      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)),
+    ),
+    (b) => b.toString(16).padStart(2, "0"),
+  ).join("");
+}
+async function limited(binding: RateLimitBinding, key: string) {
+  return (await binding.limit({ key })).success ? null : rateLimitedResponse();
+}
+
+// Cancel a slow stream on deadline as well as counting bytes; never trust Content-Length alone.
+async function boundedText(
+  body: ReadableStream<Uint8Array> | null,
+  max: number,
+  signal: AbortSignal,
+): Promise<string | null> {
+  if (!body) return "";
+  const reader = body.getReader();
+  const bytes = new Uint8Array(max);
+  let size = 0;
+  const cancel = () => {
+    void reader.cancel().catch(() => {});
+  };
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    if (signal.aborted) throw new Error("deadline");
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (signal.aborted) throw new Error("deadline");
+      if (done) break;
+      if (size + value.byteLength > max) return null;
+      bytes.set(value, size);
+      size += value.byteLength;
+    }
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, size));
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+async function serve(
+  request: Request,
+  env: Env,
+  signal: AbortSignal,
+  runGrant: typeof withBotConnection,
+  observation?: BotMcpObservation,
+): Promise<Response> {
+  // Keep 's authentication semantics while the global switch is off.
+  if (!mcpEnabled(env)) {
+    botCredential(request);
+    return unavailable();
+  }
+  if (
+    !env.MCP_RATE_IP ||
+    !env.MCP_RATE_READ ||
+    (mcpReadsEnabled(env) && !validCursorSecret(env.MCP_CURSOR_SECRET))
+  )
+    return unavailable();
+  const ipLimit = await limited(
+    env.MCP_RATE_IP,
+    "mcp:ip:" +
+      (await digest(request.headers.get("cf-connecting-ip") ?? "unknown")),
+  );
+  if (ipLimit) return ipLimit;
+  if (
+    request.headers.has("origin") &&
+    request.headers.get("origin") !== env.MCP_PUBLIC_ORIGIN
+  )
+    return errorResponse("forbidden", "Origin is not allowed", 403);
+  const token = await authenticateBot(request, env);
+  const attemptId = observation?.requestId ?? crypto.randomUUID();
+  const readLimit = await limited(
+    env.MCP_RATE_READ,
+    "mcp:read:" +
+      (await digest(JSON.stringify([token.subject, token.clientId]))),
+  );
+  if (readLimit) return readLimit;
+  if (request.method !== "POST")
+    return errorResponse("method_not_allowed", "Only POST is enabled", 405);
+  if (
+    !request.headers
+      .get("content-type")
+      ?.toLowerCase()
+      .startsWith("application/json")
+  )
+    return errorResponse("unsupported_media_type", "JSON is required", 415);
+  if (Number(request.headers.get("content-length")) > MAX_REQUEST)
+    return errorResponse("payload_too_large", "Request body too large", 413);
+  let body: unknown;
+  try {
+    const raw = await boundedText(request.body, MAX_REQUEST, signal);
+    if (raw === null)
+      return errorResponse("payload_too_large", "Request body too large", 413);
+    body = JSON.parse(raw);
+  } catch {
+    if (signal.aborted) throw new Error("deadline");
+    return errorResponse("bad_request", "Invalid JSON", 400);
+  }
+  if (Array.isArray(body))
+    return errorResponse("bad_request", "Batch requests are not enabled", 400);
+  if (
+    body &&
+    typeof body === "object" &&
+    "method" in body &&
+    !METHODS.has(String(body.method))
+  )
+    return errorResponse("forbidden", "Operation is not enabled", 403);
+  if (signal.aborted) throw new Error("deadline");
+
+  const rpcBody = body as {
+    method?: string;
+    params?: { name?: string };
+  } | null;
+  if (
+    rpcBody?.method === "tools/call" &&
+    WRITE_TOOLS.includes(rpcBody.params?.name ?? "")
+  ) {
+    if (!botWritesEnabled(env) || (rpcBody.params?.name === "create_bot_request" && !mcpBotRequestCreateEnabled(env)) ||
+      (APPEND_TOOLS.includes(rpcBody.params?.name ?? "") && !mcpDocumentAppendEnabled(env))) return unavailable();
+    const writeLimit = await limited(
+      env.MCP_RATE_WRITE!,
+      "mcp:write:" +
+        (await digest(JSON.stringify([token.subject, token.clientId]))),
+    );
+    if (writeLimit) return writeLimit;
+  }
+  const exclusive = rpcBody?.method === "tools/call" && rpcBody.params?.name === "create_bot_request" && token.scopes.includes("bot_requests:create");
+  const audits: AuditEntry[] = [];
+  const response = await runGrant(env, token, token.scopes, async (session, client) => {
+    if (signal.aborted) throw new Error("deadline");
+    if (observation) observation.connectionChecked = true;
+    const handler = createMcpHandler(
+      () => {
+        const server = new McpServer({ name: "ReNote", version: "1.0.0" });
+        const annotations = {
+          readOnlyHint: true,
+          destructiveHint: false,
+          openWorldHint: false,
+        };
+        if (mcpReadsEnabled(env) && session.scopes.includes("tasks:read"))
+          server.registerTool(
+            "list_tasks",
+            {
+              description:
+                "本人のTask一覧。所属先も本人所有に限定。タイトルは最大200文字、truncatedで短縮を表示。",
+              inputSchema: taskReadSchema,
+              annotations,
+            },
+            async (input) => {
+              try {
+                if (signal.aborted) throw new Error("deadline");
+                const after = await decodeBotCursor(
+                  env.MCP_CURSOR_SECRET!,
+                  token,
+                  input,
+                );
+                const page = await queryBotTasks(client, session, input, after);
+                const next_cursor = page.has_more
+                  ? await encodeBotCursor(
+                      env.MCP_CURSOR_SECRET!,
+                      token,
+                      input,
+                      page.last_id!,
+                    )
+                  : null;
+                if (signal.aborted) throw new Error("deadline");
+                return textResult({
+                  items: page.items,
+                  next_cursor,
+                  truncated: page.truncated,
+                });
+              } catch (error) {
+                return failedTool(
+                  error instanceof InvalidBotCursor
+                    ? "Invalid cursor"
+                    : "Task data is unavailable",
+                );
+              }
+            },
+          );
+        if (mcpReadsEnabled(env) && session.scopes.includes("resume:read"))
+          server.registerTool(
+            "get_resume_cards",
+            {
+              description:
+                "本人所有Projectの再開カードを最大3件返す。全文Memo/Documentは含まない。タイトルは最大200文字。",
+              inputSchema: resumeReadSchema,
+              annotations,
+            },
+            async () => {
+              try {
+                if (signal.aborted) throw new Error("deadline");
+                return textResult(await queryBotResumeCards(client, session));
+              } catch {
+                return failedTool("Resume data is unavailable");
+              }
+            },
+          );
+        if (mcpDocumentReadsEnabled(env) && session.scopes.includes("documents:read")) {
+          server.registerTool("list_documents", {
+            description: "本人所有Documentの一覧。既定は下書き。タイトル最大200文字と更新時刻を返し、本文・要約は含まない。",
+            inputSchema: documentListSchema, annotations,
+          }, async input => {
+            try {
+              signal.throwIfAborted();
+              const after = await decodeBotDocumentCursor(env.MCP_CURSOR_SECRET!, token, input);
+              const page = await queryBotDocuments(client, session, input, after);
+              const next_cursor = page.has_more
+                ? await encodeBotDocumentCursor(env.MCP_CURSOR_SECRET!, token, input, page.last_id!) : null;
+              signal.throwIfAborted();
+              return textResult({ items: page.items, next_cursor, truncated: page.truncated });
+            } catch (error) {
+              return failedTool(error instanceof InvalidBotCursor ? "Invalid cursor" : "Document data is unavailable");
+            }
+          });
+          server.registerTool("get_document", {
+            description: "documents:readで本人所有Document 1件の本文を読む。別の接続が作った下書きも対象。本文はUTF-8で64KiBまで。追記フラグONかつdocuments:appendありの場合、有効なシートにはsheet（revision・row_count・columnsのID/名前/型/選択肢）も返す。sheetにセル値は含めない。大きいシート本文、またはJSON変換後のシート応答が大きい場合は、本文を短縮せず省きbody_omitted=true・元のbody_bytes・sheetを返す。省略した本文を読んだものとして扱わない。それ以外の大きい本文は拒否する。",
+            inputSchema: documentGetSchema, annotations,
+          }, async input => {
+            try {
+              signal.throwIfAborted();
+              const document = await queryBotDocument(client, session, input, mcpDocumentAppendEnabled(env));
+              signal.throwIfAborted();
+              const result = textResult(document);
+              // Nested JSON escaping can outgrow the wire budget even for a <=64KiB body.
+              if (document.sheet && "body" in document && new TextEncoder().encode(JSON.stringify(result)).byteLength > MAX_SHEET_CONTENT)
+                return textResult({ ...document, body: undefined, body_omitted: true });
+              return result;
+            } catch (error) {
+              return failedTool(error instanceof BotDocumentError ? error.code : "Document data is unavailable");
+            }
+          });
+        }
+        if (mcpDocumentReadsEnabled(env) && env.MCP_STYLE_NOTE_ENABLED === "true" && session.scopes.includes("documents:read"))
+          server.registerTool("get_style_note", {
+            description: "最初に読む本人のスタイルノート・数字の元・直近20件の判断。参照先は本人の保存済み設定から引く。style_noteのbodyはUTF-8で16KiBまで、body_bytesは元の長さ。truncated=trueの本文を全文として扱わない。metricsは列名と保存順末尾の新しい20行（新しい順）、columnsとrowsのJSON合計16KiBまで完全行で返す。original_bytesは選んだ20行と列の元バイト数、truncated=trueなら一部行を省略。未設定・SQL未準備はnull、判断の列が未適用なら空配列。学びの書戻しは自動上書きせず、許可済みappend_document_sectionで『Botの学び（提案）』を追記し本人が判断する。",
+            inputSchema: z.strictObject({}), annotations,
+          }, async () => {
+            try { signal.throwIfAborted(); const result = await queryBotStyleNote(client, session); signal.throwIfAborted(); return textResult(result); }
+            catch { return failedTool("Style data is unavailable"); }
+          });
+        const overnightRequests = botRequestOvernightEnabled(env);
+        const requestReadSchema = overnightRequests
+          ? mcpBotRequestCreateEnabled(env) ? overnightBotRequestExchangeReadSchema : overnightBotRequestReadSchema
+          : mcpBotRequestCreateEnabled(env) ? botRequestExchangeReadSchema : botRequestReadSchema;
+        if (mcpBotRequestsEnabled(env) && (session.scopes.includes("bot_requests:read") || (mcpBotRequestCreateEnabled(env) && session.scopes.includes("bot_requests:create"))) && validCursorSecret(env.MCP_CURSOR_SECRET))
+          server.registerTool(
+            "list_bot_requests",
+            {
+              description:
+                (mcpBotRequestCreateEnabled(env) ? "direction=receivedはこの接続宛ての依頼。direction=sentとview=completedは、この接続が作成した依頼の完了とresult_id。" : "この接続の依頼だけを取得する。未処理か、この接続の完了履歴。") + "受信側もview=completedではresult_idとresult_statusを返す。result_statusは依頼完了時点の値で、その後の変更は反映されない。結果が削除済みまたは本人の対象外ならresult_idはnull。ユーザーや接続は指定できない。" + (overnightRequests ? "mode=overnightは「朝までに」の依頼だけを古い順に返す（指定しなければ従来どおり新しい順）。" : "") + "本人が明示的にTask/Documentを添付した依頼は、タイトルと保存本文（最大16KiB）を含む。Task本文は目的・判断/問題/成果・作成時の説明だけで、関連資料は含まない。MCPから作る依頼は添付しない。instructionは常に全文。source_snapshot_truncatedがtrueのとき添付は先頭の一部だけで、source_snapshot_bytesが元のUTF-8長。その一部を全文として扱わない。Documentはget_documentを利用できる場合に開き直し、Taskの不足分やDocumentの読取権限がない場合は利用者へ確認する。取得しても状態は変えない。",
+              inputSchema: requestReadSchema,
+              annotations,
+            },
+            async (input) => {
+              try {
+                if (signal.aborted) throw new Error("deadline");
+                const parsed = requestReadSchema.parse(input);
+                if (!("direction" in parsed && parsed.direction === "sent") && !session.scopes.includes("bot_requests:read"))
+                  throw new AuthenticationError("Unauthorized");
+                const cursor = await decodeBotRequestCursor(env.MCP_CURSOR_SECRET!, token, parsed);
+                const page = await queryBotRequests(client, session, parsed, cursor, { assignees: botRequestAssigneesEnabled(env), delegation: mcpBotRequestCreateEnabled(env), conversations: botRequestConversationsEnabled(env), overnight: overnightRequests });
+                const next_cursor = page.has_more && page.last
+                  ? await encodeBotRequestCursor(env.MCP_CURSOR_SECRET!, token, parsed, page.last)
+                  : null;
+                if (signal.aborted) throw new Error("deadline");
+                return textResult({ items: page.items, next_cursor });
+              } catch (error) {
+                return failedTool(error instanceof InvalidBotCursor ? "Invalid cursor" : "Request data is unavailable");
+              }
+            },
+          );
+        if (mcpBotRequestCreateEnabled(env) && session.scopes.includes("bot_requests:create"))
+          server.registerTool("create_bot_request", {
+            description: "本人がMuse担当に固定した有効な接続へ、本人所有Task/Documentの依頼を保存する。自動添付は不可。本文は受信側が読取scopeで取得する。client_operation_idは同じ内容の再送で再利用。source読取scopeも必要。許可する操作は下書き作成と未着手/進行中の変更だけ。公開・承認は不可。保存は配送・完了ではなく、Museが取りに来る方式。",
+            inputSchema: mcpBotRequestCreateSchema,
+            annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+          }, async input => {
+            try {
+              signal.throwIfAborted();
+              if (input.source_kind === "document" && !mcpDocumentReadsEnabled(env))
+                return failedTool("Source data is unavailable");
+              const saved = await createMcpBotRequest(client, session, input);
+              signal.throwIfAborted();
+              return textResult(saved);
+            } catch (error) {
+              return failedTool(error instanceof BotRequestError ? error.code : "Request creation is unavailable");
+            }
+          });
+        if (botWritesEnabled(env)) {
+          if (session.scopes.includes("documents:draft:create"))
+            server.registerTool(
+              "create_document_draft",
+              {
+                description: mcpBotRequestsEnabled(env)
+                  ? "本人所有Projectまたは未所属のDocument下書きを作る。公開しない。同じrequest_idで再送する。bot_request_idを付けると、その依頼の結果保存と完了を同時に行う。" + linkedRequestIdHint
+                  : "本人所有Projectまたは未所属のDocument下書きを作る。公開しない。同じrequest_idで再送する。",
+                inputSchema: mcpBotRequestsEnabled(env) ? linkedDraftWriteSchema : draftWriteSchema,
+                annotations: {
+                  readOnlyHint: false,
+                  destructiveHint: false,
+                  idempotentHint: true,
+                  openWorldHint: false,
+                },
+              },
+              async (input) => {
+                try {
+                  return textResult(
+                    await runBotWrite(
+                      client,
+                      session,
+                      "create_document_draft",
+                      input,
+                      attemptId,
+                      signal,
+                      entry => audits.push(entry),
+                      { botRequestsEnabled: mcpBotRequestsEnabled(env), assigneesEnabled: botRequestAssigneesEnabled(env) },
+                    ),
+                  );
+                } catch (error) {
+                  return failedWrite(error);
+                }
+              },
+            );
+          if (mcpDocumentAppendEnabled(env) && session.scopes.includes("documents:append")) {
+            const appendOptions = { botRequestsEnabled: mcpBotRequestsEnabled(env), origins: frontendOrigins(env) };
+            const appendAnnotations = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+            const appendFailure = (error: unknown) =>
+              failedTool(error instanceof BotWriteError ? error.code : "Write is unavailable");
+            server.registerTool("append_sheet_rows", {
+              description: "本人所有の下書きシートの末尾に1〜20行を足す。既存の行は変更・削除しない。rowsの各行は{列ID: 値}で、列IDと型はget_documentのsheet.columnsを使う。expected_revisionはsheet.revision。合計200行や容量の上限を超える場合は短縮せず拒否する。同じrequest_idで再送する。" +
+                (mcpBotRequestsEnabled(env) ? "bot_request_idは確認だけに使い、依頼は完了しない。" : ""),
+              inputSchema: mcpBotRequestsEnabled(env) ? linkedSheetAppendSchema : sheetAppendSchema,
+              annotations: appendAnnotations,
+            }, async (input) => {
+              try {
+                return textResult(await runBotAppend(client, session, "append_sheet_rows", input, attemptId, signal,
+                  entry => audits.push(entry), appendOptions));
+              } catch (error) { return appendFailure(error); }
+            });
+            server.registerTool("append_document_section", {
+              description: "本人所有の下書きDocument（シート以外）の本文末尾に「## 見出し」と本文を足す。既存本文は書き換え・削除しない。expected_versionはget_documentのversion。本文は16KiBまで、追記後の本文が64KiBを超える場合は拒否。公開済みは不可。同じrequest_idで再送する。" +
+                (mcpBotRequestsEnabled(env) ? "bot_request_idは確認だけに使い、依頼は完了しない。" : ""),
+              inputSchema: mcpBotRequestsEnabled(env) ? linkedSectionAppendSchema : sectionAppendSchema,
+              annotations: appendAnnotations,
+            }, async (input) => {
+              try {
+                return textResult(await runBotAppend(client, session, "append_document_section", input, attemptId, signal,
+                  entry => audits.push(entry), appendOptions));
+              } catch (error) { return appendFailure(error); }
+            });
+          }
+          if (session.scopes.includes("tasks:status:update"))
+            server.registerTool(
+              "set_task_status",
+              {
+                description: mcpBotRequestsEnabled(env)
+                  ? "本人所有Taskを未着手・進行中の間で変更。expected_versionは依頼作成時の値。同じrequest_idで再送する。承認・公開は不可。bot_request_idを付けると、その依頼の結果保存と完了を同時に行う。" + linkedRequestIdHint
+                  : "本人所有Taskを未着手・進行中の間で変更。expected_versionはlist_tasksの値。同じrequest_idで再送する。承認・公開は不可。",
+                inputSchema: mcpBotRequestsEnabled(env) ? linkedStatusWriteSchema : statusWriteSchema,
+                annotations: {
+                  readOnlyHint: false,
+                  destructiveHint: true,
+                  idempotentHint: true,
+                  openWorldHint: false,
+                },
+              },
+              async (input) => {
+                try {
+                  return textResult(
+                    await runBotWrite(
+                      client,
+                      session,
+                      "set_task_status",
+                      input,
+                      attemptId,
+                      signal,
+                      entry => audits.push(entry),
+                      { botRequestsEnabled: mcpBotRequestsEnabled(env), assigneesEnabled: botRequestAssigneesEnabled(env) },
+                    ),
+                  );
+                } catch (error) {
+                  return failedWrite(error);
+                }
+              },
+            );
+        }
+        return server;
+      },
+      {
+        maxRequestBodySize: MAX_REQUEST,
+        responseMode: "auto",
+        legacy: "stateless",
+        onerror() {},
+      },
+    );
+    let response: Response;
+    try {
+      const headers = new Headers(request.headers);
+      headers.delete("content-length");
+      const result = await handler.fetch(
+        new Request(request, { headers, body: JSON.stringify(body), signal }),
+      );
+      // A 64KiB body can expand through nested JSON escaping. Only this bounded
+      // owner-only body tool gets a larger wire budget; other tools keep 64KiB.
+      const resultLimit = rpcBody?.method === "tools/call" && ["get_document", "get_style_note"].includes(rpcBody.params?.name ?? "")
+        ? MAX_DOCUMENT_RESULT : MAX_RESULT;
+      const text = await boundedText(result.body, resultLimit, signal);
+      if (text === null) {
+        if (
+          rpcBody?.method === "tools/call" &&
+          WRITE_TOOLS.includes(rpcBody.params?.name ?? "")
+        )
+          throw new Error("result_too_large");
+        return errorResponse("result_too_large", "Use a smaller limit", 413);
+      }
+      response = new Response(text, {
+        status: result.status,
+        headers: result.headers,
+      });
+    } finally {
+      await handler.close();
+    }
+    signal.throwIfAborted();
+    return response;
+  }, { exclusive });
+  for (const entry of audits) {
+    console.info(JSON.stringify({
+      event: "audit", action: entry.action, target_type: entry.targetType,
+      result: entry.result, request_id: entry.requestId,
+    }));
+  }
+  response.headers.set("x-request-id", attemptId);
+  return response;
+}
+
+export async function handleBotMcp(
+  request: Request,
+  env: Env,
+  runGrant: typeof withBotConnection = withBotConnection,
+): Promise<Response> {
+  const observation = startBotMcpObservation(env);
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const abort = () => controller.abort();
+  request.signal.addEventListener("abort", abort, { once: true });
+  if (request.signal.aborted) controller.abort();
+  try {
+    const timeout = new Promise<Response>((resolve) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        resolve(errorResponse("timeout", "Request timed out", 504));
+      }, 10_000);
+    });
+    const work = serve(request, env, controller.signal, runGrant, observation).catch(
+      (error) =>
+        error instanceof AuthenticationError
+          ? errorResponse("unauthorized", "Unauthorized", 401)
+          : unavailable(),
+    );
+    const response = await Promise.race([work, timeout]);
+    response.headers.set("cache-control", "no-store");
+    addAuthChallenge(response, request, env);
+    recordBotMcpObservation(env, observation, response);
+    return response;
+  } finally {
+    if (timer) clearTimeout(timer);
+    request.signal.removeEventListener("abort", abort);
+    controller.abort();
+  }
+}

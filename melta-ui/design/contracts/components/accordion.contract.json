@@ -1,0 +1,49 @@
+{
+  "$schema": "../../schemas/component-contract.schema.json",
+  "id": "accordion",
+  "version": "2.0.0",
+  "name": "Accordion",
+  "category": "navigation",
+  "intent": "折りたたみ式コンテンツ。aria-expanded必須。",
+  "docPath": "components/accordion.md",
+  "anatomy": ["container", "item", "trigger", "icon", "panel"],
+  "variants": {
+    "single": {
+      "description": "単一展開モード。1つ開くと他が自動で閉じる",
+      "tokenRefs": {
+        "bg": "color.semantic.dark.bg-card",
+        "border": "color.semantic.dark.border",
+        "radius": "radius.md"
+      },
+      "tailwind": "border border-border-default rounded-lg divide-y divide-border-default"
+    },
+    "multiple": {
+      "description": "複数展開モード。複数パネルを同時に開ける",
+      "tokenRefs": {
+        "bg": "color.semantic.dark.bg-card",
+        "border": "color.semantic.dark.border",
+        "radius": "radius.md"
+      },
+      "tailwind": "border border-border-default rounded-lg divide-y divide-border-default"
+    }
+  },
+  "sizes": {},
+  "states": [
+    "default",
+    "expanded",
+    "collapsed",
+    "hover",
+    "focus"
+  ],
+  "a11y": {
+    "role": "button (trigger)",
+    "required": [
+      "aria-expanded",
+      "aria-controls"
+    ],
+    "keyboard": [],
+    "focusRing": "focus-visible:ring-2 focus-visible:ring-brand/50"
+  },
+  "rules": [],
+  "htmlSample": "<div class=\"border border-border-default rounded-lg divide-y divide-border-default\"><button class=\"w-full flex items-center justify-between py-4 px-6 text-left text-base font-medium text-text-primary hover:bg-hover\" aria-expanded=\"false\" aria-controls=\"panel-1\"><span>セクション</span></button><div id=\"panel-1\" class=\"hidden py-4 px-6 text-text-primary\">内容</div></div>"
+}

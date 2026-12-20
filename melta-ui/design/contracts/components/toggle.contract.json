@@ -1,0 +1,68 @@
+{
+  "$schema": "../../schemas/component-contract.schema.json",
+  "id": "toggle",
+  "version": "2.0.0",
+  "name": "Toggle",
+  "category": "form-input",
+  "intent": "ON/OFFスイッチコンポーネント。role=\"switch\"必須。",
+  "docPath": "components/toggle.md",
+  "anatomy": [
+    "track",
+    "thumb",
+    "label",
+    "description?",
+    "statusText?"
+  ],
+  "variants": {
+    "off": {
+      "description": "OFF（未選択）状態。disabledとは区別する",
+      "tokenRefs": {
+        "track-bg": "color.semantic.dark.border-strong",
+        "thumb-bg": "color.semantic.dark.text-primary",
+        "radius": "radius.full"
+      },
+      "tailwind": "relative inline-flex h-6 w-11 items-center rounded-full bg-[var(--app-border-strong)]"
+    },
+    "on": {
+      "description": "ON（有効）状態",
+      "tokenRefs": {
+        "track-bg": "color.brand.base",
+        "thumb-bg": "color.brand.foreground",
+        "radius": "radius.full"
+      },
+      "tailwind": "relative inline-flex h-6 w-11 items-center rounded-full bg-brand"
+    }
+  },
+  "sizes": {
+    "medium": {
+      "height": 24,
+      "tailwind": "h-6 w-11"
+    },
+    "large": {
+      "height": 28,
+      "tailwind": "h-7 w-14"
+    }
+  },
+  "states": [
+    "off",
+    "on",
+    "hover",
+    "focus",
+    "disabled"
+  ],
+  "a11y": {
+    "role": "switch",
+    "required": [
+      "aria-checked",
+      "label association"
+    ],
+    "keyboard": [
+      "Tab",
+      "Space",
+      "Enter"
+    ],
+    "focusRing": "focus:ring-2 focus:ring-brand/50"
+  },
+  "rules": [],
+  "htmlSample": "<div class=\"flex items-center gap-3\"><button type=\"button\" role=\"switch\" aria-checked=\"false\" aria-labelledby=\"notification-label\" class=\"relative inline-flex h-6 w-11 items-center rounded-full bg-[var(--app-border-strong)]\"><span aria-hidden=\"true\" class=\"inline-block h-5 w-5 translate-x-0.5 rounded-full bg-text-primary transition-transform\"></span></button><span id=\"notification-label\" class=\"text-base text-text-primary\">通知</span></div>"
+}
