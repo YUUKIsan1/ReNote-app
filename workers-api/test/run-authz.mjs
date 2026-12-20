@@ -9,9 +9,9 @@ import { fileURLToPath } from "node:url";
 // helpers/authz-db.mjs folds it into the fixture fingerprint, which makes the
 // first child that takes the advisory lock re-initialize the disposable
 // database (wiping seeds left by earlier runs and re-applying the current
-// fixture/policy SQL) while the other files in this run skip it. Directly
-// invoking `node --test test/authz-*.test.mjs` still works — without a run id
-// only a fixture SQL change triggers re-init.
+// fixture/policy SQL) while the other files in this run skip it. Run individual
+// test files directly when debugging; use this runner for the complete suite
+// to preserve its ordering and keep shared grants and policies isolated.
 process.env.AUTHZ_TEST_RUN_ID ??= randomUUID();
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
@@ -34,7 +34,9 @@ for (const group of [
   files.filter(f => path.basename(f) === "authz-bot-style.test.mjs"),
 ]) {
   if (!group.length) continue;
-  const result = spawnSync(process.execPath,["--experimental-strip-types","--test",...group],
+  // A fixture lock covers initialization, not the tests that use its schema.
+  // Some files temporarily replace policies or revoke grants on shared tables.
+  const result = spawnSync(process.execPath,["--experimental-strip-types","--test","--test-concurrency=1",...group],
     {stdio:"inherit",env:process.env});
   if (result.status !== 0) process.exit(result.status ?? 1);
 }
