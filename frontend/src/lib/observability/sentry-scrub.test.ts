@@ -243,3 +243,12 @@ it("scrubs calendar memo targets and query parameters", () => {
     assert.equal(scrubUrl(`/api/v1/calendar/${kind}/678/memos?q=private`), `/api/v1/calendar/${kind}/[id]/memos`)
   }
 })
+
+it("removes event paths, settings ids, and login return targets", () => {
+  const slug = "ExampleEventToken1234567"
+  assert.equal(scrubUrl(`/e/${slug}`), "/e/[slug]")
+  assert.equal(scrubUrl(`/api/v1/events/${slug}`), "/api/v1/events/[slug]")
+  assert.equal(scrubUrl(`/api/v1/events/${slug}/registrations`), "/api/v1/events/[slug]/registrations")
+  assert.equal(scrubUrl("/api/v1/calendar/events/12/registration"), "/api/v1/calendar/events/[id]/registration")
+  assert.ok(!redactText(`/login?next=%2Fe%2F${slug}`).includes(slug))
+})

@@ -1,3 +1,4 @@
+import { eventRegistration, RegistrationError, type RegistrationAction } from "./calendar-registrations.ts";
 import { calendarMemos, CalendarMemoError, type CalendarMemoTarget } from "./calendar-memos.ts";
 import { CalendarSharingError, shareCalendar, type CalendarShareRequest } from "./calendar-sharing.ts";
 import { createDocumentSheet, updateDocumentSheet, readDocumentSheet, documentSheetStorageReady, SheetUnavailableError, SheetConflictError } from "./document-sheets.ts";
@@ -136,6 +137,7 @@ export interface ProjectReader {
   calendar(params: { startAt?: string; endAt?: string; projectId?: string }): Promise<unknown>;
   createCalendarList(input: Record<string, unknown>): Promise<unknown>;
   updateCalendarList(id: string, input: Record<string, unknown>): Promise<unknown>;
+  eventRegistration(action: RegistrationAction): Promise<unknown>;
   calendarMemos(target: CalendarMemoTarget, input?: unknown): Promise<unknown>;
   shareCalendar(request: CalendarShareRequest): Promise<unknown>;
   deleteCalendarList(id: string): Promise<unknown>;
@@ -392,6 +394,7 @@ export class PostgresProjectReader implements ProjectReader {
   }
   async createCalendarList(input: Record<string, unknown>) { return createCalendarList(this.client, this.userId, input); }
   async updateCalendarList(id: string, input: Record<string, unknown>) { return updateCalendarList(this.client, this.userId, id, input); }
+  async eventRegistration(action: RegistrationAction) { return eventRegistration(this.client, this.userId, action); }
   async calendarMemos(target: CalendarMemoTarget, input?: unknown) { return calendarMemos(this.client, this.userId, target, input); }
   async shareCalendar(request: CalendarShareRequest) { return shareCalendar(this.client, this.userId, request); }
   async deleteCalendarList(id: string) { return deleteCalendarList(this.client, this.userId, id); }
@@ -1210,7 +1213,7 @@ export async function withProjectWriter<T>(env: Env, session: AuthenticatedSessi
     } finally { client.release(); }
   } catch (error) {
     if (error instanceof SheetUnavailableError || error instanceof SheetConflictError || error instanceof AccountWithdrawnError || error instanceof RejoinRequiredError || error instanceof UserNotProvisionedError || error instanceof ProjectNotFoundError || error instanceof ProjectForbiddenError
-      || error instanceof CalendarMemoError || error instanceof CalendarSharingError || error instanceof CalendarListNotFoundError || error instanceof CalendarListValidationError
+      || error instanceof RegistrationError || error instanceof CalendarMemoError || error instanceof CalendarSharingError || error instanceof CalendarListNotFoundError || error instanceof CalendarListValidationError
       || error instanceof CalendarEventNotFoundError || error instanceof CalendarEventValidationError
       || error instanceof CalendarParticipantNotFoundError || error instanceof CalendarResponseRequestError
       || error instanceof ProjectBoardOrderError
@@ -1252,7 +1255,7 @@ export async function withAnonymousProjectReader<T>(env: Env, fn: (reader: Proje
       return await fn(new PostgresProjectReader(client, ""));
     } finally { client.release(); }
   } catch (error) {
-    if (error instanceof ProjectInviteNotFoundError || error instanceof ChannelInviteNotFoundError
+    if (error instanceof RegistrationError || error instanceof ProjectInviteNotFoundError || error instanceof ChannelInviteNotFoundError
       || error instanceof PublicPostNotFoundError || error instanceof PublicProfileNotFoundError
       || error instanceof PeopleInviteNotFoundError) throw error;
     throw new DatabaseUnavailableError();

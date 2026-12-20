@@ -305,7 +305,7 @@ export async function actorForObservation(
 const ID_SEGMENT = /^(?:\d{1,19}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 
 export function idTargetOf(pathname: string): string | null {
-  if (!pathname.startsWith("/api/v1/")) return null;
+  if (!pathname.startsWith("/api/v1/") || pathname.startsWith("/api/v1/events/")) return null;
   const parts = pathname.split("/").filter(Boolean);
   for (let i = 2; i < parts.length; i += 1) {
     if (ID_SEGMENT.test(parts[i])) return `${parts[i - 1]}/${parts[i].toLowerCase()}`;
