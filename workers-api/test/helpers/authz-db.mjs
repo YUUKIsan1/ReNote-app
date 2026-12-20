@@ -32,6 +32,7 @@ export async function authzInitOnce(client, markerTable, initStatements) {
     .update(`${process.env.AUTHZ_TEST_RUN_ID ?? ""}\n${initStatements}`)
     .digest("hex");
   await client.query("SELECT pg_advisory_lock($1)", [INIT_LOCK_KEY]);
+  let initError;
   try {
     const { rows } = await client.query("SELECT to_regclass($1) AS marker", [markerTable]);
     if (rows[0].marker) {
@@ -47,8 +48,30 @@ export async function authzInitOnce(client, markerTable, initStatements) {
     await client.query(`CREATE TABLE ${markerTable} (fingerprint text NOT NULL)`);
     await client.query(`INSERT INTO ${markerTable} VALUES ($1)`, [fingerprint]);
     return true;
+  } catch (error) {
+    initError = error;
+    throw error;
   } finally {
-    await client.query("SELECT pg_advisory_unlock($1)", [INIT_LOCK_KEY]).catch(() => {});
+    try {
+      // Migration SQL may leave an aborted transaction. PostgreSQL rejects
+      // even advisory_unlock until that transaction is rolled back.
+      if (initError) await client.query("ROLLBACK");
+      const { rows } = await client.query(
+        "SELECT pg_advisory_unlock($1) AS unlocked",
+        [INIT_LOCK_KEY],
+      );
+      if (rows[0]?.unlocked !== true) throw new Error("Authorization fixture lock was not released");
+    } catch (cleanupError) {
+      // Never let a session with an uncertain lock state return to the pool.
+      // Ending the session releases any remaining session-level locks.
+      const errors = initError ? [initError, cleanupError] : [cleanupError];
+      try {
+        await client.end();
+      } catch (closeError) {
+        errors.push(closeError);
+      }
+      throw new AggregateError(errors, "Authorization fixture cleanup failed");
+    }
   }
 }
 
