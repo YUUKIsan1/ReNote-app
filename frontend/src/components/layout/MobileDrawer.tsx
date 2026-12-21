@@ -5,7 +5,7 @@ import { Drawer } from "@heroui/react/drawer"
 import { LogOut, Search } from "lucide-react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useId, useRef, useState } from "react"
 import { GlobalSearch } from "@/components/layout/GlobalSearch"
 import { HeaderProfileAvatar, useHeaderProfile } from "@/components/layout/HeaderProfileAvatar"
 import { mobileDrawerSections } from "@/components/layout/mobile-drawer-items"
@@ -26,6 +26,7 @@ function DrawerMenu({ openSearch }: { openSearch: () => void }) {
   const pathname = usePathname()
   const avatar = useHeaderProfile()
   const { unreadCount } = useNotifications()
+  const unreadId = useId()
   const [openedAt, setOpenedAt] = useState<string | null>(null)
   const open = openedAt === pathname
   const [profile, setProfile] = useState<Pick<MeUser, "display_name" | "username"> | null>(null)
@@ -82,11 +83,17 @@ function DrawerMenu({ openSearch }: { openSearch: () => void }) {
     <Drawer isOpen={open} onOpenChange={changeOpen}>
       <Drawer.Trigger
         aria-label="メニューを開く"
+        aria-describedby={unreadCount > 0 ? unreadId : undefined}
         aria-haspopup="dialog"
         aria-expanded={open}
-        className="grid h-11 w-11 place-items-center rounded-full text-sm font-medium text-text-primary outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-brand/40"
+        className="relative grid h-11 w-11 place-items-center rounded-full text-sm font-medium text-text-primary outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-brand/40"
       >
         <HeaderProfileAvatar profile={avatar} className="h-9 w-9 rounded-full border border-border-default object-cover" />
+        {unreadCount > 0 && (
+          <span className="pointer-events-none absolute right-1 top-1 size-2.5 rounded-full bg-notification-unread ring-2 ring-card">
+            <span id={unreadId} className="sr-only">通知、未読 {unreadCount} 件</span>
+          </span>
+        )}
       </Drawer.Trigger>
 
       <Drawer.Backdrop className="md:hidden">
@@ -130,7 +137,7 @@ function DrawerMenu({ openSearch }: { openSearch: () => void }) {
                           aria-label={unread ? `通知、未読 ${unreadCount} 件` : undefined}>
                           <Icon aria-hidden className="size-5 shrink-0" />
                           {label}
-                          {unread && <span aria-hidden className="ml-auto size-2 rounded-full bg-brand" />}
+                          {unread && <span aria-hidden className="ml-auto size-2 rounded-full bg-notification-unread" />}
                         </Link>
                       )
                     })}

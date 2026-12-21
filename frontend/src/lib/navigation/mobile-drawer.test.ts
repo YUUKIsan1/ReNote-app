@@ -17,7 +17,7 @@ const win = new Window({ url: "https://app.example/me/posts" })
 after(() => { stop(); win.happyDOM.close(); rmSync(dir, { recursive: true, force: true }) })
 
 for (const key of ["document", "navigator", "HTMLElement", "HTMLButtonElement", "HTMLInputElement", "HTMLTextAreaElement",
-  "Element", "Node", "NodeFilter", "Event", "KeyboardEvent", "MouseEvent", "CustomEvent", "MutationObserver",
+  "Element", "Node", "NodeFilter", "Event", "KeyboardEvent", "PointerEvent", "MouseEvent", "CustomEvent", "MutationObserver",
   "ResizeObserver", "SVGElement", "HTMLAnchorElement", "getComputedStyle", "requestAnimationFrame", "cancelAnimationFrame"])
   Object.defineProperty(globalThis, key, { value: win[key], configurable: true })
 Object.assign(globalThis, { window: win, IS_REACT_ACT_ENVIRONMENT: true })
@@ -29,7 +29,7 @@ const mocks = {
   }`,
   "@/lib/auth/guest-gate": "export const useGuestGate = () => ({ isGuest: window.location.search === '?guest' })",
   "@/lib/auth/sign-out-client": "export const signOutAndRedirect = async () => { throw Error() }",
-  "@/hooks/useNotifications": "export const useNotifications = () => ({ unreadCount: 3 })",
+  "@/hooks/useNotifications": "export const useNotifications = () => ({ unreadCount: window.unreadCount })",
   "@/lib/api/me": `
     export const fetchHeaderProfile = async () => ({initials: "RN", avatar_url: ""})
     export const fetchMeProfile = async () => {
@@ -68,6 +68,7 @@ const open = () => click('button[aria-label="メニューを開く"]')
 async function mount(t, path: string) {
   win.history.replaceState(null, "", path)
   win.loads = 0
+  win.unreadCount = 3
   const host = document.createElement("div")
   document.body.append(host)
   const root = createRoot(host)
@@ -103,10 +104,10 @@ test("初回だけプロフィールを取得し、現在地と未読数を示�
   assert.equal(dialog()?.querySelector("[href='/inbox']")?.getAttribute("aria-label"), "通知、未読 3 件")
   assert.deepEqual(Array.from(dialog()!.querySelectorAll("[aria-current]"), a => a.getAttribute("href")), ["/me/posts"])
   await click("nav a[href='/me/posts']")
-  assert.equal(dialog(), null)
+  assert.ok(!dialog())
   await open()
   await click("a[aria-label='プロフィールを開く'][href='/me']")
-  assert.equal(dialog(), null)
+  assert.ok(!dialog())
   assert.equal(win.loads, 1)
 })
 
@@ -116,17 +117,17 @@ test("名前未設定では @ を出さず、閉じるボタン・戻る・経�
   assert.ok(dialog()?.textContent?.includes("サンプル"))
   assert.ok(!dialog()?.textContent?.includes("@"))
   await click("button[aria-label='メニューを閉じる']")
-  assert.equal(dialog(), null)
+  assert.ok(!dialog())
   await open()
   await act(async () => { win.dispatchEvent(new win.PopStateEvent("popstate")) })
-  assert.equal(dialog(), null)
+  assert.ok(!dialog())
   await open()
   win.history.replaceState(null, "", "/inbox")
   await render()
-  assert.equal(dialog(), null)
+  assert.ok(!dialog())
   win.history.replaceState(null, "", "/me")
   await render()
-  assert.equal(dialog(), null)
+  assert.ok(!dialog())
 })
 
 test("プロフィール取得失敗でもイニシャルとナビゲーションを使える", async t => {
@@ -135,7 +136,7 @@ test("プロフィール取得失敗でもイニシャルとナビゲーショ�
   assert.equal(dialog()?.querySelector("a")?.textContent, "RN")
   assert.equal(dialog()?.querySelector('[aria-current="page"]')?.getAttribute("href"), "/memos")
   await click("nav a[href='/settings']")
-  assert.equal(dialog(), null)
+  assert.ok(!dialog())
 })
 
 test("検索を選ぶとドロワーを閉じて既存のダイアログを開く", async t => {
@@ -143,7 +144,7 @@ test("検索を選ぶとドロワーを閉じて既存のダイアログを開�
   await open()
   await click("nav button[aria-haspopup='dialog']")
   await act(async () => { await new Promise(resolve => win.requestAnimationFrame(resolve)) })
-  assert.equal(dialog(), null)
+  assert.ok(!dialog())
   assert.ok(document.querySelector('dialog[open][aria-label="全体検索"]'))
   assert.equal(document.activeElement?.getAttribute("type"), "search")
 })
@@ -163,4 +164,68 @@ test("ログアウトの確認を取り消せ、実行失敗時は再試行を�
   await press("ログアウト")
   await press("ログアウト")
   assert.match(dialog()!.textContent!, /ログアウトできませんでした/)
+})
+
+test("アバターの未読表示と読み上げは開く前から件数に追従し、既読で消える", async t => {
+  const render = await mount(t, "/memos")
+  const description = () => document.getElementById(trigger()!.getAttribute("aria-describedby") ?? "")
+  assert.equal(description()?.textContent, "通知、未読 3 件")
+  assert.ok(trigger()?.querySelector(".bg-notification-unread"))
+  win.unreadCount = 0
+  await render()
+  assert.equal(trigger()?.hasAttribute("aria-describedby"), false)
+  assert.ok(!trigger()?.querySelector(".bg-notification-unread"))
+  win.unreadCount = 1
+  await render()
+  assert.equal(description()?.textContent, "通知、未読 1 件")
+  assert.equal(win.loads, 0)
+  await open()
+  assert.ok(dialog()?.querySelector("[href='/inbox'] .bg-notification-unread"))
+  await click("button[aria-label='メニューを閉じる']")
+  assert.equal(description()?.textContent, "通知、未読 1 件")
+})
+
+async function openFromAvatar() {
+  await act(async () => trigger()!.focus())
+  await open()
+  assert.ok(dialog()?.contains(document.activeElement))
+}
+
+async function assertFocusRestored() {
+  assert.ok(!dialog())
+  await act(async () => { await new Promise(resolve => win.requestAnimationFrame(resolve)) })
+  assert.ok(document.activeElement === trigger())
+}
+
+test("Tab 移動をメニュー内に保ち、Esc で閉じてアバターに戻る", async t => {
+  await mount(t, "/memos")
+  await openFromAvatar()
+  const first = dialog()!.querySelector("a")!
+  const last = Array.from(dialog()!.querySelectorAll("button")).at(-1)!
+  const key = async (key: string, shiftKey = false) => {
+    await act(async () => {
+      document.activeElement!.dispatchEvent(new win.KeyboardEvent("keydown", { key, shiftKey, bubbles: true, cancelable: true }))
+    })
+  }
+  await act(async () => last.focus())
+  assert.ok(document.activeElement === last)
+  await key("Tab")
+  assert.ok(document.activeElement === first)
+  await key("Tab", true)
+  assert.ok(dialog()!.contains(document.activeElement))
+  await key("Escape")
+  await assertFocusRestored()
+})
+
+test("背景操作で閉じてアバターにフォーカスを戻す", async t => {
+  await mount(t, "/memos")
+  await openFromAvatar()
+  const backdrop = document.querySelector('[data-slot="drawer-backdrop"]')
+  assert.ok(backdrop)
+  await act(async () => {
+    for (const type of ["pointerdown", "pointerup", "click"]) {
+      backdrop.dispatchEvent(new win.PointerEvent(type, { bubbles: true, cancelable: true, button: 0 }))
+    }
+  })
+  await assertFocusRestored()
 })
