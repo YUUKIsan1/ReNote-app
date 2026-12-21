@@ -96,7 +96,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <TaskPopupProvider>
               <div className="app-japanese-copy flex h-dvh max-h-dvh min-h-0 w-screen max-w-screen flex-col overflow-hidden bg-primary text-text-primary">
               <TopBar />
-              <MobileHeader />
+              {!isDesktop && <MobileHeader key={sessionUserId} />}
               {/* ヘッダーの下に流し込む（ヘッダーや safe-area を隠さない）。 */}
               <OutboxStatusBar placement="inline" />
               <div className="flex min-h-0 flex-1 overflow-hidden">

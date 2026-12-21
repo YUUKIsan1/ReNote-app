@@ -2,7 +2,7 @@
 
 import { ArrowDown, ArrowUp, CornerDownLeft, FileText, FolderKanban, House, ListTodo, LoaderCircle, NotebookTabs, Search, X } from "lucide-react"
 import Link from "next/link"
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ComponentType } from "react"
 import { fetchDocuments } from "@/lib/api/documents"
 import { fetchMemos } from "@/lib/api/memos"
 import { fetchProjects } from "@/lib/api/projects"
@@ -124,7 +124,11 @@ function fitSearchToViewport(dialog: HTMLDialogElement | null) {
   }
 }
 
-export function GlobalSearch({ compact = false }: { compact?: boolean }) {
+export function GlobalSearch({ compact = false, trigger: Trigger }: {
+  compact?: boolean
+  trigger?: ComponentType<{ openSearch: () => void }>
+}) {
+  const hasCustomTrigger = Boolean(Trigger)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const dialogRef = useRef<HTMLDialogElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -214,14 +218,20 @@ export function GlobalSearch({ compact = false }: { compact?: boolean }) {
     }
   }, [normalizedQuery])
 
+  const openSearch = useCallback(() => {
+    dialogRef.current?.showModal()
+    fitSearchToViewport(dialogRef.current)
+    inputRef.current?.focus()
+  }, [])
+
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
       if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey ||
         !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k") return
       if (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable="true"]')) return
-      if (!triggerRef.current?.getClientRects().length || document.querySelector('dialog[open], [aria-modal="true"]')) return
+      if ((!hasCustomTrigger && !triggerRef.current?.getClientRects().length) || document.querySelector('dialog[open], [aria-modal="true"]')) return
       event.preventDefault()
-      triggerRef.current.click()
+      openSearch()
     }
     const desktop = window.matchMedia("(min-width: 768px)")
     const closeOnLayoutChange = () => dialogRef.current?.close()
@@ -234,7 +244,7 @@ export function GlobalSearch({ compact = false }: { compact?: boolean }) {
       desktop.removeEventListener("change", closeOnLayoutChange)
       window.removeEventListener("keydown", shortcut)
     }
-  }, [])
+  }, [openSearch, hasCustomTrigger])
 
   const available = kinds.filter(kind => allResults.some(result => result.kind === kind))
   const visible = filter ? allResults.filter(result => result.kind === filter) : allResults
@@ -275,7 +285,7 @@ export function GlobalSearch({ compact = false }: { compact?: boolean }) {
 
   return (
     <>
-      <button
+      {Trigger ? <Trigger openSearch={openSearch} /> : <button
         ref={triggerRef}
         type="button"
         aria-label="全体検索を開く"
@@ -284,11 +294,7 @@ export function GlobalSearch({ compact = false }: { compact?: boolean }) {
         className={compact
           ? "grid h-11 w-11 place-items-center rounded-full text-text-secondary hover:bg-hover focus-visible:ring-2 focus-visible:ring-brand"
           : "glass-track flex h-9 w-full max-w-2xl items-center gap-2 px-3 text-sm text-text-secondary transition-colors hover:text-brand-light focus-visible:ring-2 focus-visible:ring-brand"}
-        onClick={() => {
-          dialogRef.current?.showModal()
-          fitSearchToViewport(dialogRef.current)
-          inputRef.current?.focus()
-        }}
+        onClick={openSearch}
       >
         <Search aria-hidden className={compact ? "h-5 w-5" : "h-4 w-4 shrink-0"} />
         {!compact && (
@@ -297,7 +303,7 @@ export function GlobalSearch({ compact = false }: { compact?: boolean }) {
             <kbd aria-hidden className="ml-auto rounded-md border border-white/10 px-1.5 py-0.5 font-sans text-xs">Ctrl / ⌘ K</kbd>
           </>
         )}
-      </button>
+      </button>}
 
       <dialog
         ref={dialogRef}

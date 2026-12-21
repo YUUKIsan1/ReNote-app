@@ -10,10 +10,11 @@ import { PROFILE_UPDATED_EVENT } from "@/lib/profile/events"
 
 type HeaderProfile = { avatarUrl: string; initials: string }
 
-export function HeaderProfileAvatar({ className }: { className?: string }) {
+export function useHeaderProfile(enabled = true) {
   const [profile, setProfile] = useState<HeaderProfile | null>(null)
 
   useEffect(() => {
+    if (!enabled) return
     let active = true
     function loadProfile(refresh = false) {
       fetchHeaderProfile({ refresh })
@@ -35,8 +36,14 @@ export function HeaderProfileAvatar({ className }: { className?: string }) {
       active = false
       window.removeEventListener(PROFILE_UPDATED_EVENT, onProfileUpdated)
     }
-  }, [])
+  }, [enabled])
 
+  return profile
+}
+
+export function HeaderProfileAvatar({ className, profile: shared }: { className?: string; profile?: HeaderProfile | null }) {
+  const own = useHeaderProfile(shared === undefined)
+  const profile = shared === undefined ? own : shared
   if (profile?.avatarUrl) {
     return <img alt="" className={className} src={profile.avatarUrl} />
   }
