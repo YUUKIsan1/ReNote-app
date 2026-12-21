@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { BOT_INSTRUCTION_LIMIT, appendInstruction, replaceInsertedText, referenceLine, instructionReferences, removeReference } from "./composer.ts"
+import { PROMPT_SHORTCUTS, BOT_INSTRUCTION_LIMIT, appendInstruction, replaceInsertedText, referenceLine, instructionReferences, removeReference } from "./composer.ts"
 
 test("prompt additions preserve the input and reject overflow instead of truncating", () => {
   assert.equal(BOT_INSTRUCTION_LIMIT, 1000)
@@ -33,4 +33,14 @@ test("reference removal does not delete unrelated instructions or edited free te
   assert.deepEqual(instructionReferences("参考資料：[不正](/documents/../12)"), [])
   const link = referenceLine({ id: "12", title: "資料" })
   assert.equal(removeReference(`説明文の中の${link}は残す。\n\n${link}`, "12"), `説明文の中の${link}は残す。`)
+})
+
+test("audience and exclusions insert editable plain text without truncating an existing prompt", () => {
+  for (const [label, text] of [["対象読者・狙い", "対象読者：\n狙い："], ["避けたいこと（NG）", "避けたいこと（NG）："]]) {
+    const shortcut = PROMPT_SHORTCUTS.find(item => item.label === label)
+    assert.equal(shortcut?.text, text)
+    const original = "あ".repeat(1000 - 2 - text.length)
+    assert.equal(appendInstruction(original, shortcut!.text), original + "\n\n" + text)
+    assert.equal(appendInstruction(original + "い", shortcut!.text), null)
+  }
 })

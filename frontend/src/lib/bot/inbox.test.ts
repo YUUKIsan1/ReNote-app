@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { acceptedBody, inboxArrivalLabel, inboxView, redoBody, reviewErrorMessage, reviewNoteLength, reviewNoteValid, reviewResultMessage, REVIEW_NOTE_MAX_CHARS, type BotInboxItem } from "./inbox.ts"
+import { appendRedoNote, REDO_SHORTCUTS, acceptedBody, inboxArrivalLabel, inboxView, redoBody, reviewErrorMessage, reviewNoteLength, reviewNoteValid, reviewResultMessage, REVIEW_NOTE_MAX_CHARS, type BotInboxItem } from "./inbox.ts"
 
 const item = (id: string, completed_at: string, task: BotInboxItem["task"] = null): BotInboxItem => ({
   id, source_kind: "task", source_id: "1", source_href: "/tasks/1", source_title: "対象", result_href: "/documents/2",
@@ -43,4 +43,15 @@ test("result and error messages", () => {
   assert.match(reviewResultMessage({ ...base, decision: "redo", task_update: null, reply: { id: "b", request_mode: "overnight", due_at: null } }), /朝までに/)
   assert.match(reviewErrorMessage("review_exists"), /確認済み/)
   assert.match(reviewErrorMessage(undefined), /再試行/)
+})
+
+test("redo suggestions preserve prose, avoid duplicates and count the separator and Unicode characters", () => {
+  for (const text of REDO_SHORTCUTS) {
+    assert.equal(appendRedoNote("", text), text)
+    assert.equal(appendRedoNote("手入力、" + text, text), "手入力、" + text)
+    assert.equal(appendRedoNote("手入力\n", text), "手入力\n" + text)
+    const exact = "📘".repeat(500 - reviewNoteLength(text) - 1)
+    assert.equal(appendRedoNote(exact, text), exact + "、" + text)
+    assert.equal(appendRedoNote(exact + "字", text), null)
+  }
 })

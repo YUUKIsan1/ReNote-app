@@ -2,6 +2,8 @@ export const BOT_INSTRUCTION_LIMIT = 1000
 export type InstructionReference = { id: string; title: string }
 
 export const PROMPT_SHORTCUTS = [
+  { label: "対象読者・狙い", text: "対象読者：\n狙い：" },
+  { label: "避けたいこと（NG）", text: "避けたいこと（NG）：" },
   { label: "誤字・ファクトチェック", text: "誤字や表記の揺れを直し、事実関係を確認してください。" },
   { label: "競合調査・論点整理", text: "競合を調査し、論点と次のアクションを整理してください。" },
 ] as const

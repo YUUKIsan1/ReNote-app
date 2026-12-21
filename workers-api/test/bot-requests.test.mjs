@@ -163,3 +163,30 @@ test("received completed requests expose results, pending keeps its original sha
     }
   }
 });
+
+test("reply IDs are received-only, with snapshot shrinking and cursor based on the last returned row", async () => {
+  const session = { kind: "bot", userId: "7", connectionId: crypto.randomUUID(), scopes: ["bot_requests:create"] };
+  const rows = [1, 2].map(n => ({ id: crypto.randomUUID(), cursor_at: String(n), instruction: "全文",
+    source_snapshot: '"'.repeat(16_384), reply_to_request_id: crypto.randomUUID(), reply_to_result_id: "123" }));
+  const client = { async query(text, params) {
+    if (text.includes("pg_attribute")) return { rows: [{ ready: true }] };
+    if (text.includes("requester_connection_id=")) assert.doesNotMatch(text, /reply_to_result_id/);
+    else assert.match(text, /parent\.state='completed'/);
+    return { rows: params[4] ? rows.slice(1) : rows };
+  } };
+  const read = (cursor, sent = false) => queryBotRequests(client, session, {
+    view: sent ? "completed" : "pending", direction: sent ? "sent" : "received", limit: 20,
+  }, cursor, { conversations: true, delegation: true });
+  const first = await read(null);
+  assert.equal(first.has_more, true);
+  assert.deepEqual(first.last, { id: rows[0].id, at: "1" });
+  const second = await read(first.last);
+  assert.equal(second.has_more, false);
+  for (const [index, page] of [first, second].entries()) {
+    assert.equal(page.items[0].id, rows[index].id);
+    assert.equal(page.items[0].reply_to_result_id, "123");
+    assert.equal(page.items[0].source_snapshot_truncated, true);
+    assert.ok(Buffer.byteLength(JSON.stringify({ content: [{ text: JSON.stringify({ items: page.items, next_cursor: "a".repeat(512) }) }] })) < 65536);
+  }
+  assert.equal(Object.hasOwn((await read(null, true)).items[0], "reply_to_result_id"), false);
+});

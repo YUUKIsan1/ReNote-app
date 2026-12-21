@@ -1278,6 +1278,8 @@ test("conversation deadlines, replies, redaction and immutable metadata use real
  const bot=await useBotConnection(f.client,token,["bot_requests:read"],(actor,db)=>queryBotRequests(db,actor,{view:"pending",limit:10},null,{conversations:true}));
  assert.equal(bot.items[0].conversation_id,root.id);
  assert.equal(bot.items[0].reply_to_request_id,root.id);
+ assert.equal(bot.items[0].reply_to_result_id,f.documentId);
+ assert.doesNotMatch(JSON.stringify(bot),/返信の本文/);
 });
 
 test("invalid deadlines and missing immediate notification create no request", {skip:!authzDbUrl()}, async t=>{
@@ -1490,4 +1492,51 @@ test("received completed results stay connection-scoped and redact missing or fo
   assert.equal((await readDraft()).result_id, null);
   await f.admin("DELETE FROM documents WHERE id=$1", [draft.id]);
   assert.equal((await readDraft()).result_id, null);
+});
+
+test("reply results require a live owned document and the original grant, even if the parent disappears", {skip: !authzDbUrl()}, async t => {
+  const f = await fixture(t);
+  const token = await tokenFor(f);
+  const create = async patch => createBrowserBotRequest(f.client, f.session,
+    await f.input({ request_mode: "immediate", ...patch }), { conversations: true, canNotify: () => true });
+  const read = async () => (await useBotConnection(f.client, token, ["bot_requests:read"], (actor, db) =>
+    queryBotRequests(db, actor, { view: "pending", limit: 1 }, null, { conversations: true }))).items[0];
+  const root = await create({});
+  assert.equal((await read()).reply_to_result_id, null);
+  await f.admin(`UPDATE bot_requests SET state='completed', completed_at=clock_timestamp(), result_id=$2,
+    result_status='draft',result_version='v1' WHERE id=$1`, [root.id, f.documentId]);
+  await create({ reply_to_request_id: root.id });
+  assert.equal((await read()).reply_to_result_id, f.documentId);
+
+  const other = await f.user("reply_other");
+  await f.client.query("RESET ROLE");
+  const project = await seedProject(f.client, other.id);
+  await f.client.query(`SET ROLE ${f.role}`);
+  await f.admin("UPDATE documents SET project_id=$1 WHERE id=$2", [project, f.documentId]);
+  assert.equal((await read()).reply_to_result_id, null);
+  await f.admin("UPDATE documents SET user_id=$1 WHERE id=$2", [other.id, f.documentId]);
+  assert.equal((await read()).reply_to_result_id, null);
+  await f.admin("UPDATE documents SET user_id=$1, project_id=NULL WHERE id=$2", [f.userId, f.documentId]);
+  assert.equal((await read()).reply_to_result_id, f.documentId);
+  await f.admin("DELETE FROM bot_requests WHERE id=$1", [root.id]);
+  assert.equal((await read()).reply_to_result_id, null);
+
+  // Mimic a stale reference without disabling constraints or changing policies.
+  const second = crypto.randomUUID();
+  await f.admin(`INSERT INTO bot_connections(id,user_id,supabase_subject,client_id,provider_grant_id,scopes,expires_at)
+    VALUES($1,$2,$3,'other',$4,$5::text[],clock_timestamp()+interval '1 hour')`,
+    [second, f.userId, f.subject, crypto.randomUUID(), ALL]);
+  const replace = async connection => f.admin(`INSERT INTO bot_requests(
+    id,user_id,supabase_subject,connection_id,client_operation_id,fingerprint,source_kind,source_task_id,
+    project_id,source_version,operation,instruction,write_request_id,state,completed_at,result_id,result_status,result_version)
+    VALUES($1,$2,$3,$4,gen_random_uuid(),$5,'task',$6,$7,'v1','create_document_draft','sample',
+    gen_random_uuid(),'completed',clock_timestamp(),$8,'draft','v1')`,
+    [root.id,f.userId,f.subject,connection,"ab".repeat(32),f.taskId,f.projectId,f.documentId]);
+  await replace(second);
+  assert.equal((await read()).reply_to_result_id, null);
+  await f.admin("DELETE FROM bot_requests WHERE id=$1", [root.id]);
+  await replace(f.connectionId);
+  assert.equal((await read()).reply_to_result_id, f.documentId);
+  await f.admin("DELETE FROM documents WHERE id=$1", [f.documentId]);
+  assert.equal((await read()).reply_to_result_id, null);
 });

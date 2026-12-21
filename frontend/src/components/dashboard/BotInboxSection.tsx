@@ -6,7 +6,7 @@ import { CircleAlert, CircleCheck, Inbox, X } from "lucide-react"
 import { ApiException, apiFetchForOwner, readBrowserSessionUserId } from "@/lib/api/client"
 import { BOT_BUTTON } from "@/lib/bot/contracts"
 import {
-  acceptedBody, inboxArrivalLabel, inboxView, redoBody, reviewErrorMessage, reviewNoteLength,
+  acceptedBody, appendRedoNote, REDO_SHORTCUTS, inboxArrivalLabel, inboxView, redoBody, reviewErrorMessage, reviewNoteLength,
   reviewNoteValid, reviewResultMessage, REVIEW_NOTE_MAX_CHARS, INBOX_VISIBLE, UNDO_MS,
   type BotInbox, type BotInboxItem, type BotReviewResponse,
 } from "@/lib/bot/inbox"
@@ -232,11 +232,26 @@ function RedoSheet({ item, onClose, onSubmit }: { item: BotInboxItem; onClose: (
   const [error, setError] = useState<string | null>(null)
   const length = reviewNoteLength(note)
   return <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40" onClick={busy ? undefined : onClose}>
-    <div role="dialog" aria-modal="true" aria-labelledby={titleId} className="w-full max-w-[560px] rounded-t-2xl border border-border-default bg-card p-4 pb-8 shadow-xl" onClick={event => event.stopPropagation()}>
+    <div role="dialog" aria-modal="true" aria-labelledby={titleId} className="max-h-[90dvh] w-full max-w-[560px] overflow-y-auto overscroll-contain rounded-t-2xl border border-border-default bg-card p-4 pb-8 shadow-xl" onClick={event => event.stopPropagation()}>
       <h2 id={titleId} className="text-base font-semibold text-text-primary">やり直しを頼む</h2>
       <p className="mt-1 truncate text-xs text-text-secondary">{item.result_title ?? "結果のドキュメント"}・{item.bot_name}</p>
       <label htmlFor={noteId} className="mt-3 block text-sm text-text-primary">一言（必須）</label>
-      <textarea id={noteId} value={note} onChange={event => setNote(event.target.value)} rows={3} autoFocus disabled={busy}
+      <div role="group" aria-label="修正の候補" className="mt-2 flex flex-wrap gap-2">
+        {REDO_SHORTCUTS.map(text => (
+          <button key={text} type="button" disabled={busy || note.includes(text)}
+            className="min-h-11 rounded-full border border-border-default bg-card px-3 py-2 text-xs text-text-secondary hover:bg-hover focus-visible:outline-2 focus-visible:outline-brand disabled:opacity-50"
+            onClick={() => {
+              const next = appendRedoNote(note, text)
+              if (next === null) {
+                setError(`追加すると${REVIEW_NOTE_MAX_CHARS}文字を超えます。一言を短くしてから追加してください。`)
+                return
+              }
+              setNote(next)
+              setError(null)
+            }}>{text}</button>
+        ))}
+      </div>
+      <textarea id={noteId} value={note} onChange={event => { setNote(event.target.value); setError(null) }} rows={3} disabled={busy}
         className="mt-1 w-full rounded-lg border border-border-default bg-transparent p-3 text-base text-text-primary focus-visible:outline-2 focus-visible:outline-brand"
         placeholder="例：もっと短く、冒頭を強く" aria-describedby={`${noteId}-count`} />
       <p id={`${noteId}-count`} className={`mt-1 text-right text-xs ${length > REVIEW_NOTE_MAX_CHARS ? "text-status-failed" : "text-text-muted"}`}>{length}/{REVIEW_NOTE_MAX_CHARS}</p>
