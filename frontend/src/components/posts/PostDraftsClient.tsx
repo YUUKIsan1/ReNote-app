@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useEffect, useState } from "react"
 import { Clock, Pencil, Sparkles, Trash2, Presentation, FileText } from "lucide-react"
@@ -183,13 +184,13 @@ function PostCard({
           編集
         </Link>
         <button
+          aria-busy={deleting}
           className="action-danger"
           disabled={deleting}
           onClick={onDelete}
           type="button"
         >
-          <Trash2 className="h-3.5 w-3.5" />
-          削除
+          <ActionLabel busy={deleting} pendingText="削除中…" icon={<Trash2 className="h-3.5 w-3.5" />}>削除</ActionLabel>
         </button>
       </div>
     </div>

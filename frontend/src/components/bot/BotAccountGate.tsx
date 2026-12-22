@@ -1,4 +1,5 @@
 "use client"
+import { ActionLabel, RetryLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useEffect, useState, type ReactNode } from "react"
 import { createSupabaseBrowserClient } from "@/lib/supabase/client"
@@ -115,7 +116,7 @@ function VerifiedAccount({ owner, confirmAccount, children }: {
               <button type="button" className="action-secondary" onClick={() => {
                 setError(false)
                 setAttempt(value => value + 1)
-              }}>再試行</button>
+              }}><RetryLabel /></button>
             </div>
           ) : (
             <p role="status" className="text-sm text-text-secondary">接続するアカウントを確認しています…</p>
@@ -128,8 +129,8 @@ function VerifiedAccount({ owner, confirmAccount, children }: {
           <p className="text-sm leading-6 text-text-secondary">
             接続名を変えてもアカウントは変わりません。切り替え後は、接続元のアプリから新しく接続を始めてください。
           </p>
-          <button type="button" disabled={switching} className="action-secondary w-full" onClick={() => void switchAccount()}>
-            {switching ? "アカウントを切り替えています…" : "別のアカウントに切り替える"}
+          <button aria-busy={switching} type="button" disabled={switching} className="action-secondary w-full" onClick={() => void switchAccount()}>
+            <ActionLabel busy={switching} pendingText="切替中…">別のアカウントに切り替える</ActionLabel>
           </button>
           {switchError && <p role="alert" className="text-sm leading-6">アカウントを切り替えられませんでした。再試行してください。</p>}
         </section>

@@ -1,4 +1,5 @@
 'use client'
+import { RetryLabel } from "@/components/common/ActionFeedback"
 import {useCallback,useEffect,useState} from 'react'
 import {TaskDetailDialog} from '@/components/tasks/TaskDetailDialog'
 import {apiFetchForOwner} from '@/lib/api/client'
@@ -57,7 +58,7 @@ export function SheetRowLinksDialog({data,row,index,onApply,onClose,canSelect=tr
  return <TaskDetailDialog presentation="modal" size="compact" title="行の関連付け" onClose={onClose}><form className="space-y-4" onSubmit={e=>{e.preventDefault();apply(documentId,taskId)}}>
   <p className="text-sm leading-6 text-text-secondary">同じプロジェクトのドキュメントとタスクを1つずつ選びます。URL列として保存し、対象は変更しません。</p>
   {index.loading&&<p role="status" className="text-sm text-text-secondary">候補を確認しています…</p>}
-  {index.error&&<div role="alert" className="space-y-2 text-sm text-text-secondary"><p>候補を取得できません。接続を確認して再取得してください。</p><button className={SHEET_BUTTON} type="button" onClick={index.reload}>候補を再取得</button></div>}
+  {index.error&&<div role="alert" className="space-y-2 text-sm text-text-secondary"><p>候補を取得できません。接続を確認して再取得してください。</p><button className={SHEET_BUTTON} type="button" onClick={index.reload}><RetryLabel /></button></div>}
   {fields.map(field=><label key={field.kind} className="block text-sm text-text-secondary">{field.name}<select aria-label={`関連${field.name}`} className={`${SHEET_FIELD} mt-2`} disabled={index.loading||index.error} value={field.value} onChange={e=>field.set(e.target.value)}><option value="">紐付けなし</option>{field.value&&!field.items.some(i=>i.id===field.value)&&<option value={field.value}>無効な関連付け（選び直すか解除してください）</option>}{field.items.map(item=><option key={item.id} value={item.id}>{item.title}</option>)}</select></label>)}
   {(current.document||current.task)&&<button className="action-danger w-full" type="button" onClick={clear}>この行の関連付けを解除する</button>}
   {error&&<p role="alert" className="text-sm text-status-failed">{error}</p>}

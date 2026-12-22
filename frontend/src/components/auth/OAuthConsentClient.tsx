@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import { useState } from "react"
 import { Check, Inbox, LockKeyhole, ShieldCheck, UserRound } from "lucide-react"
 import { createSupabaseBrowserClient } from "@/lib/supabase/client"
@@ -180,20 +181,22 @@ export function OAuthConsentClient({ details, initialError }: OAuthConsentClient
         {details && (
           <div className="mt-8 flex flex-col gap-3 sm:flex-row-reverse">
             <button
+              aria-busy={decision === "approve"}
               className="action-primary flex-1"
               disabled={decision !== null}
               onClick={() => void submitDecision("approve")}
               type="button"
             >
-              {decision === "approve" ? "接続しています..." : "接続を許可する"}
+              <ActionLabel busy={decision === "approve"} pendingText="接続中…">接続を許可する</ActionLabel>
             </button>
             <button
+              aria-busy={decision === "deny"}
               className="action-secondary flex-1"
               disabled={decision !== null}
               onClick={() => void submitDecision("deny")}
               type="button"
             >
-              {decision === "deny" ? "戻っています..." : "許可しない"}
+              <ActionLabel busy={decision === "deny"} pendingText="処理中…">許可しない</ActionLabel>
             </button>
           </div>
         )}

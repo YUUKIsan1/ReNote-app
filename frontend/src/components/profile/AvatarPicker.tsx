@@ -3,7 +3,8 @@
 /* Supabase Storage returns a public URL from a runtime-configured domain. */
 /* eslint-disable @next/next/no-img-element */
 
-import { ImagePlus, Loader2, Trash2, UserRound } from "lucide-react"
+import { ActionLabel } from "@/components/common/ActionFeedback"
+import { ImagePlus, Trash2, UserRound } from "lucide-react"
 import { useId, useRef, useState } from "react"
 import { avatarUploadErrorMessage } from "@/lib/profile/avatar-upload"
 import { createSupabaseBrowserClient } from "@/lib/supabase/client"
@@ -95,11 +96,11 @@ export function AvatarPicker({
             type="file"
           />
           <label
-            className={`inline-flex h-10 items-center gap-2 rounded-lg border border-border-default bg-primary px-3 text-sm font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-within:outline-none focus-within:ring-2 focus-within:ring-brand/40 ${disabled || uploading ? "cursor-not-allowed opacity-50" : "cursor-pointer"}`}
+            aria-busy={uploading}
+            className={`action-secondary ${disabled || uploading ? "cursor-not-allowed opacity-50" : "cursor-pointer"}`}
             htmlFor={inputId}
           >
-            {uploading ? <Loader2 aria-hidden className="h-4 w-4 animate-spin" /> : <ImagePlus aria-hidden className="h-4 w-4" />}
-            {uploading ? "アップロード中…" : "写真を選ぶ"}
+            <ActionLabel busy={uploading} pendingText="送信中…" icon={<ImagePlus aria-hidden className="size-4" />}>写真を選ぶ</ActionLabel>
           </label>
           <p className="mt-1.5 text-xs text-text-muted">JPEG・PNG・WebP、5 MBまで</p>
         </div>

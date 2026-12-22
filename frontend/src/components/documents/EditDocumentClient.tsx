@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { DocumentSheetClient } from "@/components/sheets/DocumentSheetClient"
 import { useRouter } from "next/navigation"
@@ -220,7 +221,7 @@ function EditDocumentForm({ documentId, projectContextId, owner }: EditDocumentP
       {conflict && <p role="alert" className="my-4 rounded-lg border border-status-failed/30 bg-status-failed/10 p-4 text-sm text-status-failed">{error}</p>}
       {conflict && <section aria-label="保存競合の確認" className="my-4 space-y-4 rounded-lg border border-border-default bg-card p-4 text-sm">
         <p className="leading-6 text-text-secondary">最新と手元の内容を見比べて、下の編集欄を修正してください。確認後も、保存ボタンを押すまではサーバーの内容を変更しません。</p>
-        <button type="button" className="action-secondary" disabled={readingLatest || isOffline} onClick={() => void readLatest()}>{readingLatest ? "最新を確認しています…" : "最新をこの画面で確認"}</button>
+        <button aria-busy={readingLatest} type="button" className="action-secondary" disabled={readingLatest || isOffline} onClick={() => void readLatest()}><ActionLabel busy={readingLatest} pendingText="確認中…">最新をこの画面で確認</ActionLabel></button>
         {reviewError && <p role="alert" className="text-status-failed">{reviewError}</p>}
         {latestForReview && <div className="space-y-3">
           <h2 className="font-semibold text-text-primary">保存済みの最新の内容</h2>
@@ -284,13 +285,13 @@ function EditDocumentForm({ documentId, projectContextId, owner }: EditDocumentP
               </select>
             </label>
             <button
+              aria-busy={submitting}
               className="action-primary"
               disabled={submitting || isOffline || conflict}
               title={isOffline ? OFFLINE_ACTION_REASON : undefined}
               type="submit"
             >
-              <Check className="h-4 w-4" />
-              保存
+              <ActionLabel busy={submitting} pendingText="保存中…" icon={<Check className="h-4 w-4" />}>保存</ActionLabel>
             </button>
             {isOffline ? (
               <p className="w-full text-xs text-text-muted md:w-auto" role="status">{OFFLINE_ACTION_REASON}</p>

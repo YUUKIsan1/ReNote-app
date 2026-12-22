@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import { useCallback, useContext, useEffect, useId, useRef, useState, type ComponentProps } from "react"
 import { readOvernightNote } from "../../../../shared/bot-overnight.ts"
 import Link from "./BotRequestLink"
@@ -479,8 +480,8 @@ function BotRequestForm({ active = true, agentPicker, historyInList = false, ini
           {previewRevision !== sourceState.revision && <p role="status" className="text-sm leading-6 text-text-secondary">保存済みの内容を再確認しています…</p>}
           {sourceState.blockedReason && <p role="status" className="text-sm leading-6 text-text-secondary">{sourceState.blockedReason}</p>}
           {conversationUnavailable && <p role="alert" className="text-sm text-status-failed">往復の依頼は現在利用できません。履歴を再取得してください。</p>}
-          <button className="action-primary w-full" disabled={!sourceReady || pending || otherPending || !preview || !selected || instructionMissing || instructionTooLong || needsBinding || oversized || modeBlocked || conversationUnavailable || (Boolean(replyToRequestId) && connection?.id !== replyConnectionId)} type="submit">
-            <Bot aria-hidden className="h-5 w-5" />{pending ? (preview ? "保存しています" : "対象を確認しています…") : "この内容でBotに依頼する"}
+          <button aria-busy={pending} className="action-primary w-full" disabled={!sourceReady || pending || otherPending || !preview || !selected || instructionMissing || instructionTooLong || needsBinding || oversized || modeBlocked || conversationUnavailable || (Boolean(replyToRequestId) && connection?.id !== replyConnectionId)} type="submit">
+            <ActionLabel busy={pending} pendingText={preview ? "保存中…" : "確認中…"} icon={<Bot aria-hidden className="h-5 w-5" />}>この内容でBotに依頼する</ActionLabel>
           </button>
           <p className="text-center text-xs leading-5 text-text-secondary">{statusReissue ? "タスクのステータスを変更する依頼です。" : "新しい下書きを作る依頼です。結果は人が確認します。"}</p>
           <button className="action-secondary w-full" disabled={pending || otherPending} onClick={onClose} type="button">キャンセル</button>
@@ -556,7 +557,7 @@ export function BotRequestHistory({ owner, sourceKind, sourceId, revision, onBus
       )}
       {open && (
         <>
-        <button className="action-secondary" disabled={locked} onClick={() => { if (pending || refreshing) return; setError(null); setRefreshing(true); setRefreshRevision(current => current + 1) }} type="button">{refreshing ? "状態を確認しています…" : "状態を再確認"}</button>
+        <button aria-busy={refreshing} className="action-secondary" disabled={locked} onClick={() => { if (pending || refreshing) return; setError(null); setRefreshing(true); setRefreshRevision(current => current + 1) }} type="button"><ActionLabel busy={refreshing} pendingText="確認中…">状態を再確認</ActionLabel></button>
         <ul className="space-y-3">
           {items?.map(item => {
             const disconnected = requestDisconnected(item)
@@ -574,8 +575,8 @@ export function BotRequestHistory({ owner, sourceKind, sourceId, revision, onBus
                   {disconnected && reissuing !== item.id && reissued !== item.id && <button className="action-secondary" disabled={locked} type="button" onClick={() => setReissuing(item.id)}>出し直す</button>}
                   {item.result_href && <Link className="action-secondary" href={item.result_href}>結果を開く</Link>}
                   {requestIsOpen(item.state, item.expires_at) && (
-                    <button className="action-danger" disabled={locked} onClick={() => void cancel(item.id)} type="button">
-                      {pending === item.id ? "取り消しています" : "取り消す"}
+                    <button aria-busy={pending === item.id} className="action-danger" disabled={locked} onClick={() => void cancel(item.id)} type="button">
+                      <ActionLabel busy={pending === item.id} pendingText="取消中…">取り消す</ActionLabel>
                     </button>
                   )}
                   {/* Unwrap to restore manual wake retry; API/handler remains. */}

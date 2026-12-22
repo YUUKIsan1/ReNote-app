@@ -1,5 +1,7 @@
 "use client"
 
+import { LoadingRows } from "@/components/common/LoadingRows"
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import { useEffect, useState } from "react"
 import { Search, UserPlus, X } from "lucide-react"
 import { createFollow, searchFollowCandidates } from "@/lib/api/follows"
@@ -112,7 +114,7 @@ export function UserSearchDialog({ onClose, onFollowed }: UserSearchDialogProps)
                 @ユーザー名 または ユーザーID（rn_…）を2文字以上入力してください
               </p>
             ) : loading ? (
-              <p className="px-3 py-8 text-center text-sm text-text-muted">検索中...</p>
+              <LoadingRows label="検索中..." rows={2} className="px-3 py-8" />
             ) : results.length === 0 ? (
               <p className="px-3 py-8 text-center text-sm text-text-muted">
                 見つかりません。メールアドレスでは検索できません。
@@ -136,13 +138,13 @@ export function UserSearchDialog({ onClose, onFollowed }: UserSearchDialogProps)
                       </span>
                     </span>
                     <button
+                      aria-busy={busyPublicId !== null && busyPublicId === person.public_id}
                       className="action-primary action-compact"
                       disabled={!person.public_id || busyPublicId === person.public_id}
                       onClick={() => void followPerson(person)}
                       type="button"
                     >
-                      <UserPlus className="h-3.5 w-3.5" />
-                      {busyPublicId === person.public_id ? "処理中…" : "フォロー"}
+                      <ActionLabel busy={busyPublicId !== null && busyPublicId === person.public_id} pendingText="処理中…" icon={<UserPlus className="h-3.5 w-3.5" />}>フォロー</ActionLabel>
                     </button>
                   </div>
                 ))}

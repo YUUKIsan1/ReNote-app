@@ -1,7 +1,8 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import { useState } from "react"
-import { GripVertical, Loader2, Plus, Settings2, Trash2, X } from "lucide-react"
+import { GripVertical, Plus, Settings2, Trash2, X } from "lucide-react"
 import {
   createProjectStatusOption,
   deleteProjectStatusOption,
@@ -117,9 +118,8 @@ export function ProjectStatusSettings({ projectId }: { projectId: string }) {
             </div>
             <div className="mt-4 flex gap-2">
               <input className="h-11 min-w-0 flex-1 rounded-md border border-border-default bg-primary px-3 py-2 text-sm text-text-primary outline-none focus:border-brand/60 md:h-10" onChange={(event) => setDraftName(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") void addOption() }} placeholder="新しいステータス名" value={draftName} />
-              <button className="action-primary action-compact" disabled={!draftName.trim() || saving} onClick={() => void addOption()} type="button">
-                {saving ? <Loader2 aria-hidden className="h-4 w-4 animate-spin" /> : <Plus aria-hidden className="h-4 w-4" />}
-                追加
+              <button aria-busy={saving} className="action-primary action-compact" disabled={!draftName.trim() || saving} onClick={() => void addOption()} type="button">
+                <ActionLabel busy={saving} pendingText="追加中…" icon={<Plus aria-hidden className="h-4 w-4" />}>追加</ActionLabel>
               </button>
             </div>
             {error && <p className="mt-3 text-sm text-status-failed" role="alert">{error}</p>}

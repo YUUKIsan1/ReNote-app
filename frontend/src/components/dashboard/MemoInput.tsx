@@ -1,7 +1,8 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import { useState } from "react"
-import { ChevronDown, Loader2, Send } from "lucide-react"
+import { ChevronDown, Send } from "lucide-react"
 import { storeMemo } from "@/lib/api/dashboard"
 import { QueuedOfflineError } from "@/lib/pwa/outbox"
 
@@ -58,13 +59,13 @@ export function MemoInput({ compact }: Props) {
 
   const submitBtn = (
     <button
+      aria-busy={submitting}
       onClick={() => void handleSubmit()}
       disabled={!text.trim() || submitting}
       type="button"
       className="action-primary"
     >
-      {submitting ? <Loader2 aria-hidden className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-      {submitting ? "保存中..." : "メモを保存"}
+      <ActionLabel busy={submitting} pendingText="保存中…" icon={<Send className="h-4 w-4" />}>メモを保存</ActionLabel>
     </button>
   )
 

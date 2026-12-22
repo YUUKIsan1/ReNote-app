@@ -1,5 +1,7 @@
 "use client"
 
+import { LoadingRows } from "@/components/common/LoadingRows"
+import { RetryLabel } from "@/components/common/ActionFeedback"
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react"
 import { apiFetchForOwner } from "@/lib/api/client"
 import { conversationItems, type ConversationTurn } from "@/lib/bot/conversations"
@@ -64,7 +66,7 @@ export function BotConversationHistory({ listDetail = false, owner, rows, trunca
   const latestWake = knownWake(rows.find(row => row.id === latest?.id)?.wake_state)
   return <section aria-labelledby={titleId} className="space-y-3">
     {listDetail && openRoot && <button type="button" className="action-secondary" disabled={locked} onClick={() => { setOpenRoot(null); setReplying(false); setActionError(null) }}>履歴一覧に戻る</button>}
-    <div className="flex flex-wrap items-center justify-between gap-2"><h3 ref={detailTitle} tabIndex={-1} id={titleId} className="text-sm font-semibold text-text-primary">{listDetail ? openRoot ? "依頼・返信" : "履歴一覧" : "依頼の履歴"}</h3><button type="button" className="action-secondary" disabled={locked || loading || replying} onClick={() => { setActionError(null); onRefresh(); setRefresh(value => value + 1) }}>履歴を再取得</button></div>
+    <div className="flex flex-wrap items-center justify-between gap-2"><h3 ref={detailTitle} tabIndex={-1} id={titleId} className="text-sm font-semibold text-text-primary">{listDetail ? openRoot ? "依頼・返信" : "履歴一覧" : "依頼の履歴"}</h3><button type="button" className="action-secondary" disabled={locked || loading || replying} onClick={() => { setActionError(null); onRefresh(); setRefresh(value => value + 1) }}>{error || threadError ? <RetryLabel /> : "履歴を再取得"}</button></div>
     {error && <p role="alert" className="text-sm text-status-failed">{error}</p>}
     {showGuide && !listDetail && reachable.length > 0 && <BotRequestPendingGuide notificationAccepted={reachable.every(row => row.wake_state === "accepted")} />}
     {listDetail && openRoot && !displayed.length && <p role="status" className="text-sm text-text-secondary">この依頼は最新の一覧にありません。「履歴一覧に戻る」から確認してください。</p>}
@@ -82,7 +84,7 @@ export function BotConversationHistory({ listDetail = false, owner, rows, trunca
           </button>}
           {expanded && <div className="space-y-4 border-t border-border-default p-3" aria-busy={loading}>
             {listDetail && <Link className="action-secondary" href={item.source_href}>対象の{item.source_kind === "task" ? "タスク" : "ドキュメント"}を開く</Link>}
-            {loading && <p role="status" className="text-sm text-text-secondary">往復を確認しています…</p>}
+            {loading && <LoadingRows label="往復を確認しています…" rows={1} />}
             {threadError && <p role="alert" className="text-sm text-status-failed">{threadError}</p>}
             {thread?.truncated && <p className="text-xs leading-5 text-text-muted">最新50件を表示しています。保持期間を過ぎた依頼は表示されません。</p>}
             <ol className="space-y-4">{thread?.requests.map(turn => <li key={turn.id} className="space-y-3">

@@ -1,9 +1,11 @@
 "use client"
 
+import { LoadingRows } from "@/components/common/LoadingRows"
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useEffect, useState } from "react"
 import { useRouter } from "next/navigation"
-import { Loader2, Users } from "lucide-react"
+import { Users } from "lucide-react"
 import { createLoginPath } from "@/lib/auth/redirects"
 import {
   fetchChannelInvitePreview,
@@ -70,10 +72,7 @@ export function ChannelInviteClient({ token }: { token: string }) {
 
       <section className="mt-8 rounded-2xl border border-border-default bg-card p-6">
         {!invite && !error && (
-          <div className="flex items-center gap-3 text-sm text-text-secondary">
-            <Loader2 className="h-4 w-4 animate-spin" />
-            招待情報を確認しています…
-          </div>
+          <LoadingRows label="招待情報を確認しています…" rows={1} className="p-3" />
         )}
 
         {invite && (
@@ -94,12 +93,13 @@ export function ChannelInviteClient({ token }: { token: string }) {
             <div className="mt-6">
               {signedIn ? (
                 <button
+                  aria-busy={joining}
                   className="action-primary w-full"
                   disabled={joining}
                   onClick={() => void join()}
                   type="button"
                 >
-                  {joining ? "参加しています…" : "このChannelに参加"}
+                  <ActionLabel busy={joining} pendingText="参加中…">このChannelに参加</ActionLabel>
                 </button>
               ) : (
                 <Link

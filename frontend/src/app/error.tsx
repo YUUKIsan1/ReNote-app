@@ -1,5 +1,6 @@
 "use client"
 
+import { RetryLabel } from "@/components/common/ActionFeedback"
 import { useEffect } from "react"
 import { AlertTriangle } from "lucide-react"
 import { ErrorReportLink } from "@/components/feedback/ErrorReportLink"
@@ -33,7 +34,7 @@ export default function Error({
           onClick={reset}
           type="button"
         >
-          再試行する
+          <RetryLabel />
         </button>
         <ErrorReportLink
           context={{

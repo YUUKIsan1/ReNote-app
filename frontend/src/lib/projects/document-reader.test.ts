@@ -93,7 +93,7 @@ test("paginates, preserves earlier items, retries a failed next page", async t =
   } })
   assert.match(f.container.textContent, /一覧を取得できません/)
   assert.doesNotMatch(f.container.textContent, /private failure|表示できるドキュメントがありません/)
-  fail = false; await f.click("一覧を再取得")
+  fail = false; await f.click("もう一度試す")
   assert.equal(f.container.querySelectorAll("li").length, 2)
 })
 
@@ -105,7 +105,7 @@ test("empty list and inaccessible Project are distinct; no Document fetch before
   assert.match(f.container.textContent, /プロジェクトを開けません/)
   assert.equal(f.state.calls.length, 1)
   f.state.respond = async path => path.startsWith("/api/v1/projects/") ? { project: { id: "41" } } : { documents: [] }
-  await f.click("再取得する")
+  await f.click("もう一度試す")
   assert.match(f.container.textContent, /表示できるドキュメントがありません/)
 })
 
@@ -135,7 +135,7 @@ test("retries detail and can open a Document outside the loaded list page", asyn
   const f = await fixture(t, s => { const original = s.respond; s.respond = path => path === "/api/v1/documents/99" ? Promise.reject(Error("private failure")) : original(path) })
   await f.navigate("99"); assert.match(f.container.textContent, /ドキュメントを読み込めません/)
   f.state.respond = async () => ({ document: doc("99") })
-  await f.click("本文を再取得")
+  await f.click("もう一度試す")
   assert.match(f.container.querySelector("article").textContent, /資料99/)
 })
 
@@ -194,7 +194,7 @@ for (const status of [403, 404]) {
     } })
     assert.match(f.container.textContent, /ドキュメント一覧はプロジェクトのオーナーのみ表示できます/)
     assert.doesNotMatch(f.container.textContent, /private failure|表示できるドキュメントがありません/)
-    assert.equal([...f.container.querySelectorAll("button")].some(b => b.textContent === "一覧を再取得"), false)
+    assert.equal([...f.container.querySelectorAll("button")].some(b => b.textContent === "もう一度試す"), false)
     assert.ok(f.container.querySelector('a[href="/projects?view=list"]'))
     assert.equal(f.state.calls.filter(c => c.path.startsWith("/api/v1/documents?")).length, 1)
   })

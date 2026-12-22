@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useCallback, useEffect, useId, useRef, useState } from "react"
 import { CircleAlert, CircleCheck, Inbox, X } from "lucide-react"
@@ -182,7 +183,7 @@ export function BotInboxSection({ initial, now }: { initial?: BotInbox; now?: nu
           </div>
         </li>)}
         {more > 0 && <li className="px-3 py-2">
-          <button type="button" className="action-secondary w-full" disabled={loadingMore || !owner} onClick={() => void showMore()} aria-label="ほかの結果を表示">{loadingMore ? "読み込み中…" : `ほか ${more} 件を表示`}</button>
+          <button aria-busy={loadingMore} type="button" className="action-secondary w-full" disabled={loadingMore || !owner} onClick={() => void showMore()} aria-label="ほかの結果を表示"><ActionLabel busy={loadingMore} pendingText="読み込み中…">{`ほか ${more} 件を表示`}</ActionLabel></button>
         </li>}
         {pageError && <li role="alert" className="px-3 py-2 text-sm text-status-failed">{pageError}</li>}
       </ul>
@@ -253,10 +254,10 @@ function RedoSheet({ item, onClose, onSubmit }: { item: BotInboxItem; onClose: (
       {error && <p role="alert" className="mt-1 text-sm text-status-failed">{error}</p>}
       <div className="mt-3 grid grid-cols-2 gap-2">
         <button type="button" className="action-secondary" onClick={onClose} disabled={busy}>やめる</button>
-        <button type="button" className="action-primary" disabled={busy || !reviewNoteValid(note)} onClick={() => {
+        <button aria-busy={busy} type="button" className="action-primary" disabled={busy || !reviewNoteValid(note)} onClick={() => {
           setBusy(true); setError(null)
           void onSubmit(note).catch(err => { setError(reviewErrorMessage(errorCode(err))); setBusy(false) })
-        }}>{busy ? "送信中…" : "やり直しを送る"}</button>
+        }}><ActionLabel busy={busy} pendingText="送信中…">やり直しを送る</ActionLabel></button>
       </div>
     </div>
   </div>

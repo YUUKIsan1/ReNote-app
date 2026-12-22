@@ -1,5 +1,7 @@
 "use client"
 
+import { LoadingRows } from "@/components/common/LoadingRows"
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { ArrowLeft, FileText, Presentation, Trash2 } from "lucide-react"
 import { SlidePreview } from "@/components/documents/SlidePreview"
@@ -64,9 +66,7 @@ export function PublicPostClient({ slug }: { slug: string }) {
 
   if (!data) {
     return (
-      <div className="mx-auto min-h-full w-full max-w-3xl px-4 py-10 text-sm text-text-muted sm:px-6">
-        投稿を読み込み中...
-      </div>
+      <LoadingRows label="投稿を読み込み中..." className="mx-auto max-w-3xl px-4 py-10 sm:px-6" />
     )
   }
 
@@ -142,13 +142,13 @@ export function PublicPostClient({ slug }: { slug: string }) {
             <div className="flex flex-wrap items-center gap-2">
               {canDelete ? (
                 <button
+                  aria-busy={deleting}
                   className="action-danger"
                   disabled={deleting}
                   onClick={() => void handleDelete()}
                   type="button"
                 >
-                  <Trash2 className="h-4 w-4" />
-                  削除
+                  <ActionLabel busy={deleting} pendingText="削除中…" icon={<Trash2 className="h-4 w-4" />}>削除</ActionLabel>
                 </button>
               ) : null}
               <FollowButton

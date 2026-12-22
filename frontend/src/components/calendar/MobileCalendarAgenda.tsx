@@ -1,5 +1,7 @@
 "use client"
 
+import { LoadingRows } from "@/components/common/LoadingRows"
+import { RetryLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useEffect, useState } from "react"
 import { ChevronLeft, ChevronRight } from "lucide-react"
@@ -206,13 +208,13 @@ export function MobileCalendarAgenda({
                 {heading}
               </h2>
               <p className="text-xs font-semibold text-text-muted">
-                {loading ? "読み込み中" : error && events.length === 0 ? "" : `${events.length}件`}
+                {loading ? "" : error && events.length === 0 ? "" : `${events.length}件`}
               </p>
             </div>
             {loading ? (
-              <p className="mt-3 text-sm text-text-muted">予定を読み込んでいます</p>
+              <LoadingRows label="予定を読み込んでいます" rows={2} className="mt-3" />
             ) : error && events.length === 0 ? (
-              // The error banner above (with 再読み込み) already explains the failure.
+              // The error banner above (with もう一度試す) already explains the failure.
               null
             ) : events.length === 0 ? (
               <p className="mt-3 text-sm leading-6 text-text-secondary">この日の予定はありません</p>
@@ -233,7 +235,7 @@ export function MobileCalendarAgenda({
                 その日のジャーナル
               </h2>
               {journalState === "loading" || journalState === "idle" ? (
-                <p className="mt-3 text-sm text-text-muted">ジャーナルを読み込んでいます</p>
+                <LoadingRows label="ジャーナルを読み込んでいます" rows={2} className="mt-3" />
               ) : journalState === "error" ? (
                 <div className="mt-3">
                   <p className="text-sm text-status-failed">ジャーナルを読み込めませんでした</p>
@@ -242,7 +244,7 @@ export function MobileCalendarAgenda({
                     onClick={onRetryJournal}
                     type="button"
                   >
-                    再読み込み
+                    <RetryLabel />
                   </button>
                 </div>
               ) : journalEntries.length === 0 ? (

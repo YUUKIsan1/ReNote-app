@@ -1,5 +1,6 @@
 "use client"
 
+import { RetryLabel } from "@/components/common/ActionFeedback"
 import { LabelMemos } from "./CalendarMemos"
 import Link from "next/link"
 import { CreateFab } from "@/components/dashboard/CreateFab"
@@ -338,7 +339,7 @@ function SidebarAgenda({
       <div className="mt-4 space-y-3">
         {loading ? (
           [0, 1, 2].map((item) => (
-            <div className="h-28 rounded-lg border border-border-default bg-card" key={item} />
+            <div className="h-28 rounded-lg border border-border-default bg-card motion-safe:animate-pulse" key={item} />
           ))
         ) : selectedEvents.length === 0 ? (
           <div className="rounded-lg border border-border-default bg-card p-5 text-sm leading-6 text-text-muted">
@@ -362,7 +363,7 @@ function SidebarAgenda({
         </p>
         <div className="mt-4 space-y-2">
           {loading ? (
-            <div className="h-20 rounded-lg border border-border-default bg-card" />
+            <div className="h-20 rounded-lg border border-border-default bg-card motion-safe:animate-pulse" />
           ) : upcomingEvents.length === 0 ? (
             <div className="rounded-lg border border-border-default bg-card p-4 text-sm text-text-muted">
               今後の予定はありません。
@@ -854,7 +855,7 @@ export function CalendarClient({ initialDate, projectId }: { initialDate?: strin
             }}
             type="button"
           >
-            再読み込み
+            <RetryLabel />
           </button>
         </div>
       )}
@@ -884,7 +885,7 @@ export function CalendarClient({ initialDate, projectId }: { initialDate?: strin
       >
         <div className="min-w-0">
           {loading ? (
-            <div className="h-[620px] rounded-lg border border-border-default bg-card" />
+            <div className="h-[620px] rounded-lg border border-border-default bg-card motion-safe:animate-pulse" />
           ) : view === "day" ? (
             <DayTimeline
               date={focusedDate}

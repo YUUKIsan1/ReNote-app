@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { useEffect, useMemo, useState } from "react"
@@ -165,7 +166,7 @@ export function ScheduleCreationScreen({ initialDate }: { initialDate?: string }
         </p>
       ) : null}
       {loading ? (
-        <div className="mt-5 h-48 rounded-lg border border-border-default bg-card" />
+        <div className="mt-5 h-48 rounded-lg border border-border-default bg-card motion-safe:animate-pulse" />
       ) : (
         <form
           className="mt-5 grid gap-5"
@@ -295,11 +296,12 @@ export function ScheduleCreationScreen({ initialDate }: { initialDate?: string }
             </div>
           </section>
           <button
+            aria-busy={saving}
             className="action-primary w-full"
             disabled={!canSave || saving}
             type="submit"
           >
-            {saving ? "作成中…" : "予定を作成"}
+            <ActionLabel busy={saving} pendingText="作成中…">予定を作成</ActionLabel>
           </button>
         </form>
       )}
@@ -393,7 +395,7 @@ export function MeetCreationScreen({ initialDate }: { initialDate?: string }) {
         </p>
       ) : null}
       {loading ? (
-        <div className="mt-5 h-48 rounded-lg border border-border-default bg-card" />
+        <div className="mt-5 h-48 rounded-lg border border-border-default bg-card motion-safe:animate-pulse" />
       ) : (
         <form
           className="mt-5 grid gap-5"
@@ -545,11 +547,12 @@ export function MeetCreationScreen({ initialDate }: { initialDate?: string }) {
               キャンセル
             </Link>
             <button
+              aria-busy={saving}
               className="action-primary"
               disabled={!canSave || saving}
               type="submit"
             >
-              {saving ? "送信中…" : "送信する"}
+              <ActionLabel busy={saving} pendingText="送信中…">送信する</ActionLabel>
             </button>
           </div>
         </form>

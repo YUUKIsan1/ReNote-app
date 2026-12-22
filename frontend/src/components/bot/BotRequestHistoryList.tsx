@@ -1,5 +1,7 @@
 "use client"
 
+import { LoadingRows } from "@/components/common/LoadingRows"
+import { RetryLabel } from "@/components/common/ActionFeedback"
 import { useEffect, useState } from "react"
 import { apiFetchForOwner } from "@/lib/api/client"
 import type { ConversationTurn } from "@/lib/bot/conversations"
@@ -32,9 +34,9 @@ export function BotRequestHistoryList({ owner, sourceReadiness, onBusyChange }: 
   const loaded = page.key === key
   const result = page.owner === owner ? page.result : null
   const refresh = () => setRevision(value => value + 1)
-  if (!loaded && !result) return <p role="status" className="text-sm text-text-secondary">履歴一覧を読み込んでいます…</p>
-  if (!result) return <div className="space-y-3"><p role="alert" className="text-sm text-text-primary">履歴一覧を取得できませんでした。</p><button type="button" className="action-secondary" onClick={refresh}>履歴を再取得</button></div>
-  if (!result.requests.length) return <div className="space-y-3"><h2 className="text-base font-semibold">履歴一覧</h2>{page.failed ? <p role="alert" className="text-sm text-text-primary">履歴一覧を取得できませんでした。再取得して確認してください。</p> : <p className="text-sm text-text-secondary">依頼の履歴はまだありません。「依頼する」からBotに依頼できます。</p>}<button disabled={!loaded} type="button" className="action-secondary" onClick={refresh}>履歴を再取得</button></div>
+  if (!loaded && !result) return <LoadingRows label="履歴一覧を読み込んでいます…" />
+  if (!result) return <div className="space-y-3"><p role="alert" className="text-sm text-text-primary">履歴一覧を取得できませんでした。</p><button type="button" className="action-secondary" onClick={refresh}><RetryLabel /></button></div>
+  if (!result.requests.length) return <div className="space-y-3"><h2 className="text-base font-semibold">履歴一覧</h2>{page.failed ? <p role="alert" className="text-sm text-text-primary">履歴一覧を取得できませんでした。再取得して確認してください。</p> : <p className="text-sm text-text-secondary">依頼の履歴はまだありません。「依頼する」からBotに依頼できます。</p>}<button disabled={!loaded} type="button" className="action-secondary" onClick={refresh}>{page.failed ? <RetryLabel /> : "履歴を再取得"}</button></div>
   return <div aria-busy={!loaded} className="space-y-3">
     {!loaded && <p role="status" className="text-sm text-text-secondary">履歴一覧を更新しています…</p>}
     <BotConversationHistory listDetail blocked={!loaded} owner={owner} rows={result.requests} truncated={result.truncated} error={page.failed ? "履歴一覧を取得できませんでした。再取得して確認してください。" : null} revision={revision} onRefresh={refresh} onBusyChange={onBusyChange} renderReply={(turn, done, busy, close) => {

@@ -1,5 +1,7 @@
 "use client"
 
+import { LoadingRows } from "@/components/common/LoadingRows"
+import { RetryLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { DocumentSheetClient } from "@/components/sheets/DocumentSheetClient"
 import { useSearchParams } from "next/navigation"
@@ -21,7 +23,7 @@ export function ProjectDocumentsClient({ projectId }: { projectId: string }) {
 function ProjectDocumentsContent() {
   const { project, projectId } = useProjectDetail()
   return <ProjectShell projectId={projectId} projectName={project?.name ?? ""} outcome={project?.outcome ?? ""} canManageInvite={project?.can_manage_invite} statusOptions={project?.status_options} metadataLoading={!project}>
-    {project ? <DocumentLibrary /> : <p role="status" className="text-sm text-text-muted">プロジェクトを読み込み中…</p>}
+    {project ? <DocumentLibrary /> : <LoadingRows label="プロジェクトを読み込み中…" />}
   </ProjectShell>
 }
 
@@ -73,8 +75,8 @@ function DocumentReader({ documentId, owner, projectId }: { documentId: string; 
     }).catch(() => { if (active) setFailed(true) })
     return () => { active = false }
   }, [documentId, owner, projectId, attempt])
-  if (failed) return <div role="alert" className="space-y-3"><p className="text-text-secondary">ドキュメントを読み込めません。削除済みか、アクセス権がない可能性があります。</p><button className={PROJECT_CONTROL} onClick={() => { setDocument(null); setFailed(false); setAttempt((n) => n + 1) }}>本文を再取得</button></div>
-  if (!document) return <p role="status" className="text-text-secondary">本文を読み込み中…</p>
+  if (failed) return <div role="alert" className="space-y-3"><p className="text-text-secondary">ドキュメントを読み込めません。削除済みか、アクセス権がない可能性があります。</p><button className={PROJECT_CONTROL} onClick={() => { setDocument(null); setFailed(false); setAttempt((n) => n + 1) }}><RetryLabel /></button></div>
+  if (!document) return <LoadingRows label="本文を読み込み中…" />
   return document.content_format === "sheet" ? <DocumentSheetClient documentId={documentId} projectId={projectId} owner={owner} embedded /> : <DocumentBody document={document} projectId={projectId} />
 }
 

@@ -1,4 +1,5 @@
 'use client'
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import {useEffect,useRef,useState} from 'react'
 import {TaskDetailDialog} from '@/components/tasks/TaskDetailDialog'
 import {createSupabaseBrowserClient} from '@/lib/supabase/client'
@@ -41,7 +42,7 @@ export function SheetShareDialog({owner,documentId,data,unsaved=false,onClose}:{
   {error&&<p role="alert" className="text-sm leading-6 text-status-failed">{error}</p>}
   {!prepared&&!error&&<p role="status" className="text-sm text-text-secondary">所有権を確認してCSVを準備しています…</p>}
   {prepared&&!prepared.canShare&&<p role="status" className="text-sm leading-6 text-text-secondary">この端末ではファイル共有を使えません。CSVをダウンロードし、Googleスプレッドシートや「ファイル」から開いてください。</p>}
-  {prepared?.canShare&&<button type="button" className={`${SHEET_PRIMARY_BUTTON} w-full`} disabled={offline||sending} onClick={share}>{sending?'共有しています…':'共有する'}</button>}
+  {prepared?.canShare&&<button aria-busy={sending} type="button" className={`${SHEET_PRIMARY_BUTTON} w-full`} disabled={offline||sending} onClick={share}><ActionLabel busy={sending} pendingText="共有中…">共有する</ActionLabel></button>}
   {prepared&&<button type="button" className={`${SHEET_BUTTON} w-full`} disabled={offline||sending} onClick={()=>{if(!invalid.current&&navigator.onLine){try{downloadSheetCsv(prepared.csv)}catch{setError('CSVを保存できませんでした。ブラウザーのダウンロード設定を確認してください。')}}}}>CSVをダウンロード</button>}
  </div></TaskDetailDialog>
 }

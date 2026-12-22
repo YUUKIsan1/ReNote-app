@@ -1,4 +1,6 @@
 "use client"
+import { LoadingRows } from "@/components/common/LoadingRows"
+import { ActionLabel, RetryLabel } from "@/components/common/ActionFeedback"
 import { useCallback, useEffect, useId, useRef, useState } from "react"
 import { ApiException, apiFetchForOwner } from "@/lib/api/client"
 import { createLoginPath } from "@/lib/auth/redirects"
@@ -377,9 +379,7 @@ export function BotPasskeysPanel({
         </p>
       </div>
       {loading && (
-        <p role="status" className="text-sm text-text-secondary">
-          パスキーの設定を確認しています…
-        </p>
+        <LoadingRows label="パスキーの設定を確認しています…" rows={1} />
       )}
       {notice && (
         <p role="status" className="text-sm leading-6">
@@ -411,7 +411,7 @@ export function BotPasskeysPanel({
           }}
           className="action-secondary"
         >
-          設定を再取得
+          {error ? <RetryLabel /> : "設定を再取得"}
         </button>
       )}
       {!loading && !data && (
@@ -425,7 +425,7 @@ export function BotPasskeysPanel({
           }}
           className="action-secondary"
         >
-          設定を再取得
+          <RetryLabel />
         </button>
       )}
       {data && !flow && (
@@ -468,16 +468,13 @@ export function BotPasskeysPanel({
           {supported ? (
             data.can_add && (
               <button
+                aria-busy={busy}
                 type="button"
                 disabled={busy}
                 onClick={start}
                 className="action-primary"
               >
-                {busy
-                  ? "準備しています…"
-                  : data.bootstrapped
-                    ? "パスキーを追加"
-                    : "パスキーを登録"}
+                <ActionLabel busy={busy} pendingText="準備中…">{data.bootstrapped ? "パスキーを追加" : "パスキーを登録"}</ActionLabel>
               </button>
             )
           ) : (
@@ -586,8 +583,8 @@ export function BotPasskeysPanel({
                 disabled={busy}
                 className="min-h-11 w-full rounded-lg border border-border-default bg-primary px-3 py-3 text-base tracking-widest focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
               />
-              <button type="submit" disabled={busy} className="action-primary">
-                {busy ? "コードを確認しています…" : "コードで確認"}
+              <button aria-busy={busy} type="submit" disabled={busy} className="action-primary">
+                <ActionLabel busy={busy} pendingText="確認中…">コードで確認</ActionLabel>
               </button>
               {flow.passwordFallback && (
                 <button
@@ -634,8 +631,8 @@ export function BotPasskeysPanel({
                 disabled={busy}
                 className="min-h-11 w-full rounded-lg border border-border-default bg-primary px-3 py-3 text-base focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
               />
-              <button type="submit" disabled={busy} className="action-primary">
-                {busy ? "パスワードを確認しています…" : "パスワードで確認"}
+              <button aria-busy={busy} type="submit" disabled={busy} className="action-primary">
+                <ActionLabel busy={busy} pendingText="確認中…">パスワードで確認</ActionLabel>
               </button>
             </form>
           )}
@@ -645,12 +642,13 @@ export function BotPasskeysPanel({
                 新しいパスキーの追加を、登録済みのパスキーで確認してください。
               </p>
               <button
+                aria-busy={busy}
                 type="button"
                 disabled={busy}
                 onClick={authorize}
                 className="action-primary"
               >
-                {busy ? "確認しています…" : "登録済みパスキーで確認"}
+                <ActionLabel busy={busy} pendingText="確認中…">登録済みパスキーで確認</ActionLabel>
               </button>
             </>
           )}
@@ -660,12 +658,13 @@ export function BotPasskeysPanel({
                 端末の案内に従ってパスキーを作成してください。この操作ではBotは接続されません。
               </p>
               <button
+                aria-busy={busy}
                 type="button"
                 disabled={busy}
                 onClick={register}
                 className="action-primary"
               >
-                {busy ? "登録しています…" : "新しいパスキーを登録"}
+                <ActionLabel busy={busy} pendingText="登録中…">新しいパスキーを登録</ActionLabel>
               </button>
             </>
           )}
@@ -678,12 +677,13 @@ export function BotPasskeysPanel({
                 既存のBot接続は解除されません。
               </p>
               <button
+                aria-busy={busy}
                 type="button"
                 disabled={busy}
                 onClick={remove}
                 className="action-danger"
               >
-                {busy ? "削除しています…" : "パスキーで確認して削除"}
+                <ActionLabel busy={busy} pendingText="削除中…">パスキーで確認して削除</ActionLabel>
               </button>
             </>
           )}

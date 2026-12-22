@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { FormEvent, KeyboardEvent, useEffect, useState } from "react"
@@ -354,20 +355,22 @@ export function EditPostClient({ postId }: { postId: string }) {
             </div>
           )}
           <button
+            aria-busy={saving}
             className="action-primary w-full"
             disabled={busy}
             type="submit"
           >
-            {saving ? "保存中…" : "保存する"}
+            <ActionLabel busy={saving} pendingText="保存中…">保存する</ActionLabel>
           </button>
           {publicationStatus !== "published" && (
             <button
+              aria-busy={publishing}
               className="action-primary w-full"
               disabled={busy}
               onClick={() => void handlePublish()}
               type="button"
             >
-              {publishing ? "公開中…" : "承認して公開"}
+              <ActionLabel busy={publishing} pendingText="公開中…">承認して公開</ActionLabel>
             </button>
           )}
           {publicationStatus === "published" && slug && (
@@ -380,21 +383,23 @@ export function EditPostClient({ postId }: { postId: string }) {
           )}
           {publicationStatus !== "published" && (
             <button
+              aria-busy={reverting}
               className="action-secondary w-full"
               disabled={busy}
               onClick={() => void handleRevertToDocument()}
               type="button"
             >
-              {reverting ? "ドキュメントに戻しています…" : "ドキュメントに戻す"}
+              <ActionLabel busy={reverting} pendingText="処理中…">ドキュメントに戻す</ActionLabel>
             </button>
           )}
           <button
+            aria-busy={deleting}
             className="action-danger w-full"
             disabled={busy}
             onClick={() => void handleDelete()}
             type="button"
           >
-            {deleting ? "削除中…" : "削除"}
+            <ActionLabel busy={deleting} pendingText="削除中…">削除</ActionLabel>
           </button>
         </div>
       </form>

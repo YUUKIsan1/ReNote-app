@@ -1,5 +1,6 @@
 "use client"
 
+import { RetryLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useEffect, useState } from "react"
 import { useSearchParams } from "next/navigation"
@@ -61,7 +62,7 @@ export function CrossInboxSection() {
           onClick={() => window.location.reload()}
           type="button"
         >
-          再読み込み
+          <RetryLabel />
         </button>
       </div>
     )

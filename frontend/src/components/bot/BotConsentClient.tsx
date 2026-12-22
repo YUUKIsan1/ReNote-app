@@ -1,4 +1,6 @@
 "use client"
+import { LoadingRows } from "@/components/common/LoadingRows"
+import { RetryLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { ApiException, apiFetchForOwner } from "@/lib/api/client"
@@ -252,7 +254,7 @@ export function ConsentForm({
           }}
           className="action-secondary mt-3"
         >
-          再試行
+          <RetryLabel />
         </button>
       )}
     </div>
@@ -274,9 +276,7 @@ export function ConsentForm({
             : "接続リクエストを確認"}
         </h1>
         {loading && (
-          <p role="status" className="mt-5 text-sm text-text-secondary">
-            接続元と権限を確認しています…
-          </p>
+          <LoadingRows label="接続元と権限を確認しています…" rows={1} className="mt-5" />
         )}
         {!details && errorNotice}
         {details && (
@@ -432,7 +432,7 @@ export function ConsentForm({
                       void loadPasskeys(new AbortController().signal)
                     }
                   >
-                    登録状態を再取得
+                    <RetryLabel />
                   </button>
                 </div>
               )}

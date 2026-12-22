@@ -133,6 +133,26 @@ a {
     min-width: min(6rem, 100%);
   }
 
+  .action-label {
+    @apply inline-grid min-w-0 max-w-full;
+
+    & > span {
+      @apply col-start-1 row-start-1 inline-flex items-center justify-center gap-1.5;
+    }
+
+    & > span[aria-hidden] {
+      visibility: hidden;
+    }
+
+    & > span[aria-hidden]::after {
+      content: attr(data-label);
+    }
+
+    & > span > svg {
+      @apply size-4 shrink-0;
+    }
+  }
+
   /* Menu rows share the same hierarchy, but align to the menu edge. */
   .action-menu, .action-menu-danger {
     @apply flex min-h-11 w-full items-center gap-2 rounded-md px-3 py-2 text-left text-sm font-medium text-text-primary hover:bg-hover disabled:opacity-50 md:min-h-10;
@@ -219,23 +239,6 @@ a {
   font-feature-settings: "palt" 1;
 }
 
-.app-loading-progress {
-  animation: app-loading-progress 1.25s ease-in-out infinite;
-  transform-origin: left center;
-}
-
-@keyframes app-loading-progress {
-  0% {
-    transform: translateX(-110%) scaleX(0.7);
-  }
-  50% {
-    transform: translateX(75%) scaleX(1.15);
-  }
-  100% {
-    transform: translateX(260%) scaleX(0.7);
-  }
-}
-
 @keyframes task-create-dock-in {
   from {
     opacity: 0;
@@ -279,11 +282,6 @@ html[data-splash-skip="1"] .app-splash {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .app-loading-progress {
-    animation: none;
-    transform: translateX(75%);
-  }
-
   .app-splash,
   .app-splash-exit {
     transition: none;

@@ -1,6 +1,7 @@
 "use client"
 
-import { Bell, Check, ChevronLeft, ChevronRight, Loader2, UserRound } from "lucide-react"
+import { ActionLabel } from "@/components/common/ActionFeedback"
+import { Bell, Check, ChevronLeft, ChevronRight, UserRound } from "lucide-react"
 import { useRouter } from "next/navigation"
 import { useEffect, useMemo, useState } from "react"
 import { ReNoteMark } from "@/components/layout/ReNoteMark"
@@ -191,13 +192,13 @@ function OnboardingDialog({
               </button>
             ) : (
               <button
+                aria-busy={saving}
                 className="action-primary"
                 disabled={saving}
                 onClick={() => void finish()}
                 type="button"
               >
-                {saving ? <Loader2 aria-hidden className="h-4 w-4 animate-spin" /> : <Check aria-hidden className="h-4 w-4" />}
-                {saving ? "はじめる準備中…" : "ReNoteをはじめる"}
+                <ActionLabel busy={saving} pendingText="準備中…" icon={<Check aria-hidden className="h-4 w-4" />}>ReNoteをはじめる</ActionLabel>
               </button>
             )}
           </footer>

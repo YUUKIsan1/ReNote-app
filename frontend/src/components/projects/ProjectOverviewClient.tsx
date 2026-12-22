@@ -1,5 +1,6 @@
 "use client"
 
+import { LoadingRows } from "@/components/common/LoadingRows"
 import Link from "next/link"
 import { useRef, useState } from "react"
 import { Pencil, FileText, ChevronRight } from "lucide-react"
@@ -24,7 +25,7 @@ function ProjectOverviewContent() {
       </section>
       <section className="space-y-3"><div className="flex items-center justify-between gap-2"><h2 className="text-base font-semibold text-text-primary">直近の対応タスク</h2><Link className={PROJECT_CONTROL} href={projectViewPath(projectId)}>すべて見る<ChevronRight aria-hidden className="h-4 w-4" /></Link></div><ProjectCollectionNotice collection={tasks} kind="tasks" />{nextTask ? <ProjectTaskRow task={nextTask} /> : !tasks.loading && !tasks.error ? <p className="rounded-lg border border-border-default bg-card p-4 text-sm text-text-secondary">未完了のタスクはありません。</p> : null}</section>
       <section className="space-y-3"><div className="flex items-center justify-between gap-2"><h2 className="text-base font-semibold text-text-primary">関連ドキュメント</h2><Link className={PROJECT_CONTROL} href={projectDocumentsPath(projectId)}>一覧<ChevronRight aria-hidden className="h-4 w-4" /></Link></div><ProjectCollectionNotice collection={documents} kind="documents" />{latest.map((document) => <Link key={document.id} className="flex min-h-11 items-center gap-3 rounded-lg border border-border-default bg-card p-4 text-sm text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand" href={projectDocumentsPath(projectId, document.id)}><FileText aria-hidden className="h-5 w-5 shrink-0 text-brand" /><span className="min-w-0 flex-1 break-words">{document.title || "無題のドキュメント"}</span><ChevronRight aria-hidden className="h-4 w-4 shrink-0 text-text-muted" /></Link>)}{!documents.loading && !documents.error && latest.length === 0 && <p className="rounded-lg border border-border-default bg-card p-4 text-sm text-text-secondary">関連するドキュメントはまだありません。</p>}</section>
-    </div> : <p role="status" className="text-sm text-text-muted">概要を読み込み中…</p>}
+    </div> : <LoadingRows label="概要を読み込み中…" rows={1} />}
   </ProjectShell>
 }
 

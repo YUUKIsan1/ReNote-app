@@ -1,5 +1,6 @@
 "use client"
 
+import { RetryLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useEffect, useState } from "react"
 import {
@@ -7,7 +8,6 @@ import {
   FileText,
   ListTodo,
   PlayCircle,
-  RotateCcw,
   StickyNote,
 } from "lucide-react"
 import { fetchHomeResume, type ResumeItem, type ResumeTarget } from "@/lib/api/home-resume"
@@ -154,8 +154,7 @@ export function ResumeCards() {
             onClick={handleRetry}
             type="button"
           >
-            <RotateCcw className="h-3.5 w-3.5" />
-            再試行
+            <RetryLabel />
           </button>
         </div>
       </section>

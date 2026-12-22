@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import { useState } from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
@@ -84,11 +85,12 @@ export function ProjectEmptyState() {
           {createError ? <p className="mt-3 text-sm text-status-failed">{createError}</p> : null}
 
           <button
+            aria-busy={creating}
             className="action-primary mt-5 w-full"
             disabled={creating || projectName.trim().length === 0}
             type="submit"
           >
-            {creating ? "作成中…" : "+ プロジェクトを作成"}
+            <ActionLabel busy={creating} pendingText="作成中…">+ プロジェクトを作成</ActionLabel>
           </button>
         </div>
       </form>

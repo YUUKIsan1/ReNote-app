@@ -3,6 +3,7 @@
 /* User-provided image URLs can be hosted on any HTTPS domain, so Next Image cannot use a fixed remote allowlist here. */
 /* eslint-disable @next/next/no-img-element */
 
+import { RetryLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { ChevronRight, FileText, MoreHorizontal, NotebookPen, Pencil } from "lucide-react"
 import { useCallback, useEffect, useMemo, useState } from "react"
@@ -242,7 +243,7 @@ export function MePageClient() {
           <div className="mt-3 rounded-xl border border-status-failed/30 bg-status-failed/10 px-4 py-4" role="alert">
             <p className="text-sm text-status-failed">Activityを読み込めませんでした</p>
             <button className="action-secondary mt-2" onClick={() => void Promise.all([loadJournal(), loadDocuments()])} type="button">
-              再試行
+              <RetryLabel />
             </button>
           </div>
         ) : activityOpen ? (
@@ -282,7 +283,7 @@ export function MePageClient() {
         </Link>
         {documentsLoadState === "error" ? (
           <button className="action-secondary mt-3" onClick={() => void loadDocuments()} type="button">
-            投稿を再読み込み
+            <RetryLabel />
           </button>
         ) : null}
         {documentsLoadState === "ready" && publishedPreview.length > 0 ? (
@@ -313,7 +314,7 @@ function MonthStat({ label, loadState, onRetry, value }: { label: string; loadSt
         <div aria-label={`${label}を読み込み中`} className="mx-auto h-6 w-10 animate-pulse rounded-md bg-primary" role="status" />
       ) : loadState === "error" ? (
         <button className="action-secondary" onClick={onRetry} type="button">
-          再取得
+          <RetryLabel />
         </button>
       ) : (
         <p className="text-lg font-bold text-text-primary">{value}</p>

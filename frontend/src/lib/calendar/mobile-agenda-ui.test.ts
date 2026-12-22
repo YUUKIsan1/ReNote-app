@@ -447,7 +447,7 @@ test("MobileCalendarSection shows the journal error and retries on 再読み込�
   await view.set()
   let journal = journalSection(view.container)
   assert.match(journal.textContent, /ジャーナルを読み込めませんでした/)
-  const retry = [...journal.querySelectorAll("button")].find((node) => node.textContent.trim() === "再読み込み")
+  const retry = [...journal.querySelectorAll("button")].find((node) => node.textContent.trim() === "もう一度試す")
   assert.ok(retry)
   const before = journalApi.calls.filter((call) => call[0] === "entries").length
   fail = false

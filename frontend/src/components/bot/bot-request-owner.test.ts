@@ -822,7 +822,7 @@ test("history refresh cannot strand a failed cancellation in its busy state", as
   try {
     await ui.click("依頼の履歴")
     await ui.click("取り消す")
-    assert.ok([...ui.container.querySelectorAll("button")].some(b => b.textContent === "取り消しています"))
+    assert.ok([...ui.container.querySelectorAll("button")].some(b => b.textContent === "取消中…"))
     const refresh = [...ui.container.querySelectorAll("button")].find(b => b.textContent === "状態を再確認")!
     assert.equal(refresh.disabled, true)
     const before = ui.calls.length

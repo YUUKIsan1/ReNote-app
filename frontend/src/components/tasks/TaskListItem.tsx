@@ -1,8 +1,9 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useEffect, useId, useRef, useState } from "react"
-import { ArrowRight, Clock3, FolderKanban, Loader2, MoreHorizontal, Pencil, TimerReset, Trash2 } from "lucide-react"
+import { ArrowRight, Clock3, FolderKanban, MoreHorizontal, Pencil, TimerReset, Trash2 } from "lucide-react"
 import { RevisionCountBadge, TaskStatusBadge, TaskStatusPicker } from "@/components/tasks/TaskStatusBadge"
 import { completedWeekdayLabel } from "@/lib/home/today-tasks"
 import type { ProjectStatusOption, Task } from "@/types/task"
@@ -314,6 +315,7 @@ export function TaskActionsMenu({
           {onDelete && (
             <div className="border-t border-border-default pt-1">
               <button
+                aria-busy={deleting}
                 className="action-menu-danger"
                 disabled={deleting}
                 onClick={() => {
@@ -323,8 +325,7 @@ export function TaskActionsMenu({
                 role="menuitem"
                 type="button"
               >
-                {deleting ? <Loader2 aria-hidden className="h-4 w-4 animate-spin" /> : <Trash2 aria-hidden className="h-4 w-4" />}
-                {deleting ? "削除中…" : "削除"}
+                <ActionLabel busy={deleting} pendingText="削除中…" icon={<Trash2 aria-hidden className="h-4 w-4" />}>削除</ActionLabel>
               </button>
             </div>
           )}

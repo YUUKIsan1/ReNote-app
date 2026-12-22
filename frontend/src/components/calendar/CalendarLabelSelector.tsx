@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import { CalendarSharing } from "./CalendarSharing"
 import { useState } from "react"
 import { Check, ChevronLeft, ChevronRight, Pencil, Plus, Trash2, X } from "lucide-react"
@@ -49,7 +50,8 @@ export function CalendarLabelSelector({
   const [editingId, setEditingId] = useState<string | null>(null)
   const [name, setName] = useState("")
   const [color, setColor] = useState<CalendarLabelColor>("indigo")
-  const [submitting, setSubmitting] = useState(false)
+  const [pendingAction, setPendingAction] = useState<"save" | "delete" | null>(null)
+  const submitting = pendingAction !== null
   const [actionError, setActionError] = useState<string | null>(null)
   const selectedList = lists.find((list) => list.id === selectedId) ?? null
   const editingList = lists.find((list) => list.id === editingId) ?? null
@@ -57,7 +59,7 @@ export function CalendarLabelSelector({
   async function createLabel() {
     const trimmed = name.trim()
     if (!trimmed || submitting) return
-    setSubmitting(true)
+    setPendingAction("save")
     setActionError(null)
     try {
       const list = await createCalendarList({ name: trimmed, color, visible: true })
@@ -69,13 +71,13 @@ export function CalendarLabelSelector({
     } catch (reason: unknown) {
       setActionError(reason instanceof Error ? reason.message : "予定ラベルを作成できませんでした")
     } finally {
-      setSubmitting(false)
+      setPendingAction(null)
     }
   }
 
   async function updateLabel() {
     if (!editingList || !name.trim() || submitting) return
-    setSubmitting(true)
+    setPendingAction("save")
     setActionError(null)
     try {
       const updated = await updateCalendarList(editingList.id, {
@@ -87,7 +89,7 @@ export function CalendarLabelSelector({
     } catch (reason: unknown) {
       setActionError(reason instanceof Error ? reason.message : "予定ラベルを更新できませんでした")
     } finally {
-      setSubmitting(false)
+      setPendingAction(null)
     }
   }
 
@@ -100,7 +102,7 @@ export function CalendarLabelSelector({
         : "既存の予定は削除されず、別のラベルへ移動します。",
     })
     if (!confirmed) return
-    setSubmitting(true)
+    setPendingAction("delete")
     setActionError(null)
     try {
       const replacement = await deleteCalendarList(editingList.id)
@@ -110,7 +112,7 @@ export function CalendarLabelSelector({
     } catch (reason: unknown) {
       setActionError(reason instanceof Error ? reason.message : "予定ラベルを削除できませんでした")
     } finally {
-      setSubmitting(false)
+      setPendingAction(null)
     }
   }
 
@@ -333,30 +335,25 @@ export function CalendarLabelSelector({
                   <div className="flex justify-between gap-2">
                     {mode === "edit" ? (
                       <button
+                        aria-busy={pendingAction === "delete"}
                         className="action-danger"
                         disabled={submitting}
                         onClick={() => void deleteLabel()}
                         type="button"
                       >
-                        <Trash2 aria-hidden className="h-4 w-4" />
-                        削除
+                        <ActionLabel busy={pendingAction === "delete"} pendingText="削除中…" icon={<Trash2 aria-hidden className="h-4 w-4" />}>削除</ActionLabel>
                       </button>
                     ) : (
                       <span />
                     )}
                     <button
+                      aria-busy={pendingAction === "save"}
                       className="action-primary"
                       disabled={!name.trim() || submitting}
                       onClick={() => void (mode === "create" ? createLabel() : updateLabel())}
                       type="button"
                     >
-                      {submitting
-                        ? mode === "create"
-                          ? "作成中…"
-                          : "保存中…"
-                        : mode === "create"
-                          ? "ラベルを作成"
-                          : "変更を保存"}
+                      <ActionLabel busy={pendingAction === "save"} pendingText={mode === "create" ? "作成中…" : "保存中…"}>{mode === "create" ? "ラベルを作成" : "変更を保存"}</ActionLabel>
                     </button>
                   </div>
                 </div>

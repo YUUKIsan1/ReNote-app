@@ -1,5 +1,7 @@
 "use client"
 
+import { LoadingRows } from "@/components/common/LoadingRows"
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { useEffect, useState } from "react"
@@ -65,13 +67,13 @@ export function CalendarInviteClient({ token }: { token: string }) {
             ) : (
               <>
                 <p>参加すると、このラベルに入れた予定は非公開でもお互いにタイトルと説明が見えます。編集できるのは自分が作った予定だけです。</p>
-                <button className="action-primary mt-5 w-full" disabled={joining} onClick={join} type="button">
-                  {joining ? "参加しています…" : "参加する"}
+                <button aria-busy={joining} className="action-primary mt-5 w-full" disabled={joining} onClick={join} type="button">
+                  <ActionLabel busy={joining} pendingText="参加中…">参加する</ActionLabel>
                 </button>
               </>
             )}
           </>
-        ) : !error && <p role="status">招待を確認しています…</p>}
+        ) : !error && <LoadingRows label="招待を確認しています…" rows={1} />}
         {error && (
           <>
             <p className="mt-3 text-status-failed" role="alert">{error}</p>

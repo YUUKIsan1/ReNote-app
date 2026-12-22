@@ -1,5 +1,7 @@
 "use client"
 
+import { LoadingRows } from "@/components/common/LoadingRows"
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { Check, Clock3, Flame, NotebookPen, Pause, Play, Square, StickyNote } from "lucide-react"
@@ -170,7 +172,7 @@ export function FocusTimerDialog({
         <div aria-hidden className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_42%,rgba(94,106,210,0.18),transparent_46%)]" />
         <div className="relative flex min-h-[560px] flex-col items-center justify-center px-4 py-8 sm:px-8">
           {loading ? (
-            <p className="text-sm text-text-muted">集中タイマーを読み込み中…</p>
+            <LoadingRows label="集中タイマーを読み込み中…" rows={1} />
           ) : session ? (
             <ActiveTimer
               clockToggleEnabled={Boolean(channel ?? session.channel)}
@@ -283,13 +285,13 @@ function FocusSetup({
       </label>
 
       <button
+        aria-busy={saving}
         className="action-primary mt-6 w-full"
         disabled={saving}
         onClick={onStart}
         type="button"
       >
-        <Play aria-hidden className="h-4 w-4" />
-        {saving ? "開始中…" : "Focusを開始"}
+        <ActionLabel busy={saving} pendingText="開始中…" icon={<Play aria-hidden className="h-4 w-4" />}>Focusを開始</ActionLabel>
       </button>
     </div>
   )

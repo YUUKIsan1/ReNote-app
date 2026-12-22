@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionSpinner } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { Heart, MessageCircle, Repeat2, Send, Trash2 } from "lucide-react"
 import { SlidePreview } from "@/components/documents/SlidePreview"
@@ -68,13 +69,14 @@ export function PublicPostFeedCard({
             </FeedAction>
             {onDelete ? (
               <button
+                aria-busy={deleting}
                 aria-label="この投稿を削除"
                 className="action-icon-danger ml-auto shrink-0"
                 disabled={deleting}
                 onClick={onDelete}
                 type="button"
               >
-                <Trash2 className="h-4 w-4" />
+                {deleting ? <ActionSpinner /> : <Trash2 className="h-4 w-4" />}
               </button>
             ) : null}
           </div>

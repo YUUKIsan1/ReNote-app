@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import { useId, useState } from "react"
 import { botMcpEndpoint } from "@/lib/bot/mcp-endpoint"
 import { grokConnectPromptUrl } from "@/lib/bot/grok-connect"
@@ -59,12 +60,13 @@ export function BotConnectGuide() {
             />
           </label>
           <button
+            aria-busy={copyState === "copying"}
             type="button"
             disabled={copyState === "copying"}
             onClick={() => void copyUrl()}
             className="action-secondary"
           >
-            {copyState === "copying" ? "コピーしています…" : "MCP URLをコピー"}
+            <ActionLabel busy={copyState === "copying"} pendingText="コピー中…">MCP URLをコピー</ActionLabel>
           </button>
           {copyState === "copied" && <p role="status" className="text-sm leading-6">MCP URLをコピーしました。接続先のアプリに貼り付けてください。</p>}
           {copyState === "error" && <p role="alert" className="text-sm leading-6">コピーできませんでした。上のURLを選択して手動でコピーしてください。</p>}

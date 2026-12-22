@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import { FormEvent, useState } from "react"
 import { LockKeyhole } from "lucide-react"
 import { validateNewPassword } from "@/lib/auth/password-reset"
@@ -100,12 +101,12 @@ export function UpdatePasswordForm({
       )}
 
       <button
+        aria-busy={loading}
         className="action-primary w-full"
         disabled={loading}
         type="submit"
       >
-        <LockKeyhole className="h-4 w-4" />
-        {loading ? "更新中..." : submitLabel}
+        <ActionLabel busy={loading} pendingText="更新中…" icon={<LockKeyhole className="h-4 w-4" />}>{submitLabel}</ActionLabel>
       </button>
     </form>
   )

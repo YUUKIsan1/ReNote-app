@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import { ActionGlass } from "@/components/glass/Glass"
 import { FormEvent, useEffect, useId, useRef, useState } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
@@ -235,14 +236,13 @@ export function NewTaskClient({
               </Drawer.Body>
               <Drawer.Footer className="shrink-0 border-t border-border-default bg-card p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
                 <button
+                  aria-busy={submitting}
                   data-glass-host=""
                   className="action-primary glass-action w-full"
                   disabled={submitting || !draftHydrated || !valid || !title.trim()}
                   type="submit"
                 >
-                  <ActionGlass />
-                  <Save aria-hidden className="h-4 w-4" />
-                  {submitting ? "追加中…" : "タスクを追加する"}
+                  <ActionGlass /><ActionLabel busy={submitting} pendingText="追加中…" icon={<Save aria-hidden className="h-4 w-4" />}>タスクを追加する</ActionLabel>
                 </button>
               </Drawer.Footer>
             </form>

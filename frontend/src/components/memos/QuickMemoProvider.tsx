@@ -1,7 +1,9 @@
 "use client"
 
+import { LoadingRows } from "@/components/common/LoadingRows"
+import { ActionLabel, RetryLabel } from "@/components/common/ActionFeedback"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
-import { ArrowLeft, Loader2, Search, X } from "lucide-react"
+import { ArrowLeft, Search, X } from "lucide-react"
 import { createMemo, deleteMemo, fetchMemos, type MemoRecord } from "@/lib/api/memos"
 import { listOutbox, QueuedOfflineError } from "@/lib/pwa/outbox"
 import { OUTBOX_FLUSHED_EVENT } from "@/lib/pwa/outbox-sync"
@@ -343,12 +345,13 @@ function QuickMemoDialog({ onClose, projectId, projectName, ownerId }: { onClose
                 キャンセル
               </button>
               <button
+                aria-busy={deleting}
                 className="action-danger"
                 disabled={deleting}
                 onClick={() => void handleDelete()}
                 type="button"
               >
-                {deleting ? "削除中..." : "削除する"}
+                <ActionLabel busy={deleting} pendingText="削除中…">削除する</ActionLabel>
               </button>
             </div>
           </div>
@@ -392,13 +395,13 @@ function QuickMemoDialog({ onClose, projectId, projectName, ownerId }: { onClose
             <div className="mt-3 flex items-center justify-between gap-3">
               <span className="text-xs text-text-muted">⌘/Ctrl + Enter で保存</span>
               <button
+                aria-busy={submitting}
                 className="action-primary"
                 disabled={!hasDraft || submitting}
                 onClick={() => void handleSave()}
                 type="button"
               >
-                {submitting ? <Loader2 aria-hidden className="h-4 w-4 animate-spin" /> : null}
-                {submitting ? "保存中..." : "保存する"}
+                <ActionLabel busy={submitting} pendingText="保存中…">保存する</ActionLabel>
               </button>
             </div>
 
@@ -414,7 +417,7 @@ function QuickMemoDialog({ onClose, projectId, projectName, ownerId }: { onClose
                 />
               </label>
               {!loaded ? (
-                <p className="mt-4 text-sm text-text-muted">メモを読み込み中…</p>
+                <LoadingRows label="メモを読み込み中…" className="mt-4" />
               ) : loadError ? (
                 <div className="mt-4 flex flex-wrap items-center gap-3">
                   <p className="text-sm text-status-failed">{loadError}</p>
@@ -423,7 +426,7 @@ function QuickMemoDialog({ onClose, projectId, projectName, ownerId }: { onClose
                     onClick={() => void loadMemos()}
                     type="button"
                   >
-                    再試行
+                    <RetryLabel />
                   </button>
                 </div>
               ) : visible.length === 0 ? (

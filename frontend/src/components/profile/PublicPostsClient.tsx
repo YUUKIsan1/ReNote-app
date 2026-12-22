@@ -1,9 +1,10 @@
 "use client"
 
+import { LoadingRows } from "@/components/common/LoadingRows"
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import {
   FileText,
-  LoaderCircle,
   Presentation,
 } from "lucide-react"
 import { useEffect, useState } from "react"
@@ -217,10 +218,7 @@ function PublicPostsResults({
 
   if (isLoading) {
     return (
-      <div className="flex min-h-40 items-center justify-center text-sm text-text-muted">
-        <LoaderCircle className="mr-2 h-4 w-4 animate-spin" />
-        公開投稿を読み込み中...
-      </div>
+      <LoadingRows label="公開投稿を読み込み中..." />
     )
   }
 
@@ -282,13 +280,13 @@ function PublicPostsResults({
           {loadMoreError && <p className="mb-2 text-sm text-text-secondary">{loadMoreError}</p>}
           {hasMore && (
             <button
+              aria-busy={isLoadingMore}
               className="action-secondary"
               disabled={isLoadingMore}
               onClick={loadMore}
               type="button"
             >
-              {isLoadingMore && <LoaderCircle className="h-4 w-4 animate-spin" />}
-              さらに見る
+              <ActionLabel busy={isLoadingMore} pendingText="読み込み中…">さらに見る</ActionLabel>
             </button>
           )}
         </div>

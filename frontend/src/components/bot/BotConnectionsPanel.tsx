@@ -1,4 +1,6 @@
 "use client"
+import { LoadingRows } from "@/components/common/LoadingRows"
+import { ActionLabel, RetryLabel } from "@/components/common/ActionFeedback"
 import { useCallback, useEffect, useState } from "react"
 import { ApiException, apiFetchForOwner } from "@/lib/api/client"
 import { useConfirmDialog } from "@/components/common/ConfirmDialogProvider"
@@ -147,9 +149,7 @@ export function Connections({ owner }: { owner: string }) {
         あなたが許可したBot接続です。解除後も、接続先が取得済みのデータは回収できません。解除前に始まった読み取りは完了する場合があります。
       </p>
       {loading && (
-        <p role="status" className="text-sm text-text-secondary">
-          Bot接続を確認しています…
-        </p>
+        <LoadingRows label="Bot接続を確認しています…" />
       )}
       {notice && (
         <p
@@ -175,7 +175,7 @@ export function Connections({ owner }: { owner: string }) {
             disabled={loading || Boolean(busy)}
             className="action-secondary mt-3"
           >
-            一覧を再取得
+            <RetryLabel />
           </button>
         </div>
       )}
@@ -239,13 +239,14 @@ export function Connections({ owner }: { owner: string }) {
             </details>
             {connection.status === "active" && (
               <button
+                aria-busy={busy === connection.id}
                 type="button"
                 disabled={Boolean(busy)}
                 onClick={() => void revoke(connection)}
-                aria-label={busy === connection.id ? "解除しています…" : `照合コード ${displayCode(connection)} の接続を解除`}
+                aria-label={busy === connection.id ? "解除中…" : `照合コード ${displayCode(connection)} の接続を解除`}
                 className="action-danger"
               >
-                {busy === connection.id ? "解除しています…" : "接続を解除"}
+                <ActionLabel busy={busy === connection.id} pendingText="解除中…">接続を解除</ActionLabel>
               </button>
             )}
           </article>

@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import { ActionGlass } from "@/components/glass/Glass"
 import Link from "next/link"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
@@ -592,14 +593,14 @@ function TaskRow({
         </p>
       </div>
       <button
+        aria-busy={completing}
         aria-label={`${task.title} を完了する`}
         className="action-primary shrink-0 action-compact"
         disabled={completing}
         onClick={onComplete}
         type="button"
       >
-        <Check aria-hidden className="h-3.5 w-3.5" />
-        {completing ? "完了中…" : "完了する"}
+        <ActionLabel busy={completing} pendingText="完了中…" icon={<Check aria-hidden className="h-3.5 w-3.5" />}>完了する</ActionLabel>
       </button>
     </div>
   )

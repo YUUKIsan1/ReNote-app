@@ -1,9 +1,10 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import { useState } from "react"
 import { Button } from "@heroui/react/button"
 import { Modal } from "@heroui/react/modal"
-import { Loader2, Settings2, Trash2 } from "lucide-react"
+import { Settings2, Trash2 } from "lucide-react"
 import { useConfirmDialog } from "@/components/common/ConfirmDialogProvider"
 import { ApiException } from "@/lib/api/client"
 import { deleteProject, updateProject } from "@/lib/api/projects"
@@ -137,12 +138,12 @@ export function ProjectSettings({
                 キャンセル
               </button>
               <button
+                aria-busy={saving}
                 className="action-primary"
                 disabled={saving || deleting || !name.trim() || name.trim() === savedName}
                 type="submit"
               >
-                {saving && <Loader2 aria-hidden className="h-4 w-4 animate-spin" />}
-                {saving ? "保存中…" : "名前を保存"}
+                <ActionLabel busy={saving} pendingText="保存中…">名前を保存</ActionLabel>
               </button>
             </div>
           </form>
@@ -156,13 +157,13 @@ export function ProjectSettings({
         </p>
 
         <Button
+          aria-busy={deleting}
           className="action-danger mt-3"
           isDisabled={saving || deleting}
           onPress={() => void requestDelete()}
           variant="ghost"
         >
-          {deleting ? <Loader2 aria-hidden className="h-4 w-4 animate-spin" /> : <Trash2 aria-hidden className="h-4 w-4" />}
-          {deleting ? "削除中…" : "プロジェクトを削除"}
+          <ActionLabel busy={deleting} pendingText="削除中…" icon={<Trash2 aria-hidden className="h-4 w-4" />}>プロジェクトを削除</ActionLabel>
         </Button>
       </div>
 

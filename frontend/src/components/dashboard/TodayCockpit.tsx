@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useState } from "react"
 import { Check, ChevronRight, Clock, Plus } from "lucide-react"
@@ -167,13 +168,13 @@ export function TodayCockpit({ tasks, onApproved }: Props) {
           </Link>
           {waiting.length > 0 && (
             <button
+              aria-busy={approvingAll}
               onClick={() => void handleApproveAll()}
               className="action-primary"
               disabled={approvingAll || approvingId !== null}
               type="button"
             >
-              <Check className="h-4 w-4" />
-              {approvingAll ? "承認中…" : "まとめて承認"}
+              <ActionLabel busy={approvingAll} pendingText="承認中…" icon={<Check className="h-4 w-4" />}>まとめて承認</ActionLabel>
             </button>
           )}
         </div>
@@ -238,13 +239,13 @@ function TaskRow({
       <div className="flex shrink-0 items-center gap-2">
         {actionable && (
           <button
+            aria-busy={Boolean(approving)}
             onClick={onApprove}
             className="action-primary action-compact"
             disabled={approving}
             type="button"
           >
-            <Check className="h-3 w-3" />
-            {approving ? "承認中…" : "承認する"}
+            <ActionLabel busy={Boolean(approving)} pendingText="承認中…" icon={<Check className="h-3 w-3" />}>承認する</ActionLabel>
           </button>
         )}
         <Link

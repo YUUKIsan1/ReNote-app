@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionSpinner } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useParams, useSearchParams } from "next/navigation"
 import { useEffect, useMemo, useState } from "react"
@@ -211,13 +212,14 @@ export function ChannelDetailClient() {
                 value={composerText}
               />
               <button
+                aria-busy={posting}
                 aria-label="一言を送る"
                 className="action-icon-primary shrink-0"
                 disabled={!composerText.trim() || posting}
                 onClick={() => void handlePost()}
                 type="button"
               >
-                <Send aria-hidden className="h-4 w-4" />
+                {posting ? <ActionSpinner /> : <Send aria-hidden className="h-4 w-4" />}
               </button>
             </div>
             <p className="mt-2 px-1 text-[11px] text-text-muted">⌘/Ctrl + Enter で送る</p>
@@ -360,13 +362,14 @@ function ChannelMembersPanel({
             </div>
             {channel.current_user_role === "owner" && membership.role !== "owner" && (
               <button
+                aria-busy={savingId === membership.user.id}
                 aria-label={`${membership.user.display_name ?? membership.user.username}を削除`}
                 className="action-icon-danger"
                 disabled={savingId === membership.user.id}
                 onClick={() => void removeMember(membership)}
                 type="button"
               >
-                <Trash2 aria-hidden className="h-3.5 w-3.5" />
+                {savingId === membership.user.id ? <ActionSpinner /> : <Trash2 aria-hidden className="h-3.5 w-3.5" />}
               </button>
             )}
           </div>

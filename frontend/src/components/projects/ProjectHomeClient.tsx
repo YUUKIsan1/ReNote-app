@@ -1,5 +1,6 @@
 "use client"
 
+import { RetryLabel } from "@/components/common/ActionFeedback"
 import { useSearchParams } from "next/navigation"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { ProjectListClient } from "@/components/projects/ProjectListClient"
@@ -87,7 +88,7 @@ export function ProjectHomeClient() {
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-status-failed/30 bg-status-failed/10 p-3 text-sm text-status-failed">
           <p>{error}</p>
           <button className="action-secondary" onClick={load} type="button">
-            再試行
+            <RetryLabel />
           </button>
         </div>
       </div>

@@ -1,5 +1,6 @@
 "use client"
 
+import { RetryLabel } from "@/components/common/ActionFeedback"
 import "./globals.css"
 import { useEffect } from "react"
 import { AlertTriangle, ExternalLink } from "lucide-react"
@@ -44,7 +45,7 @@ export default function GlobalError({
               onClick={reset}
               type="button"
             >
-              再試行する
+              <RetryLabel />
             </button>
             {reportHref && (
               <a

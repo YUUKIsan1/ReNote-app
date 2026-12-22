@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { useEffect, useState } from "react"
@@ -226,12 +227,13 @@ export default function MeEditPage() {
             キャンセル
           </Link>
           <button
+            aria-busy={saving}
             className="action-primary"
             disabled={!displayName.trim() || !username.trim() || pilotStatement.length > 80 || bio.length > 240 || saving}
             onClick={handleSave}
             type="button"
           >
-            {saving ? "保存中..." : "保存"}
+            <ActionLabel busy={saving} pendingText="保存中…">保存</ActionLabel>
           </button>
         </div>
       </section>

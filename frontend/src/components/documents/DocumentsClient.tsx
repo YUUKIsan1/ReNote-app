@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { Table2 } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
@@ -165,8 +166,8 @@ export function DocumentsClient({ embedded = false, projectId = "" }: { embedded
       {!loading && !error && nextCursor && (
         <div className="mt-4">
           {moreError && <p role="alert" className="mb-2 text-sm text-status-failed">{moreError}</p>}
-          <button type="button" disabled={loadingMore} onClick={() => void loadMore()} className="action-secondary">
-            {loadingMore ? "読み込み中…" : "さらに読み込む"}
+          <button aria-busy={loadingMore} type="button" disabled={loadingMore} onClick={() => void loadMore()} className="action-secondary">
+            <ActionLabel busy={loadingMore} pendingText="読み込み中…">さらに読み込む</ActionLabel>
           </button>
         </div>
       )}

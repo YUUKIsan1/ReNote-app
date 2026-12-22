@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { SheetCreateLink } from "@/components/sheets/SheetCreateLink"
 import { useRouter } from "next/navigation"
@@ -230,13 +231,13 @@ function NewDocumentForm({ initialProjectId = "", returnToProject = false, owner
               </select>
             </label>
             <button
+              aria-busy={submitting}
               className="action-primary"
               disabled={submitting || isOffline}
               title={isOffline ? OFFLINE_ACTION_REASON : undefined}
               type="submit"
             >
-              <Check className="h-4 w-4" />
-              作成する
+              <ActionLabel busy={submitting} pendingText="作成中…" icon={<Check className="h-4 w-4" />}>作成する</ActionLabel>
             </button>
             {isOffline ? (
               <p className="w-full text-xs text-text-muted md:w-auto" role="status">{OFFLINE_ACTION_REASON}</p>

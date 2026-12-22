@@ -1,5 +1,7 @@
 "use client"
 
+import { LoadingRows } from "@/components/common/LoadingRows"
+import { RetryLabel } from "@/components/common/ActionFeedback"
 import { useEffect, useState } from "react"
 import { Check, FileText, PlusCircle, X } from "lucide-react"
 import { apiFetchForOwner } from "@/lib/api/client"
@@ -48,7 +50,7 @@ export function BotReferencePicker({ owner, value, onChange, disabled, limit, co
     {open && <fieldset disabled={disabled} className="min-w-0 space-y-3 rounded-xl border border-border-default bg-card p-3">
       <legend className="px-1 text-sm font-medium text-text-primary">追加する資料</legend>
       <label className="grid gap-2 text-sm text-text-secondary">資料をタイトルで探す<input type="search" maxLength={200} value={query} onChange={event => setQuery(event.target.value)} className="min-h-11 w-full min-w-0 rounded-lg border border-border-default bg-primary px-3 text-base text-text-primary outline-none focus-visible:ring-2 focus-visible:ring-brand/40" /></label>
-      {page.key !== key ? <p role="status" className="text-sm text-text-secondary">資料を読み込んでいます…</p> : page.error ? <div role="alert" className="space-y-2"><p className="text-sm text-text-secondary">資料を取得できませんでした。</p><button className="action-secondary" type="button" onClick={() => setRetry(current => current + 1)}>資料を再取得する</button></div> : <div className="max-h-64 space-y-1 overflow-y-auto">
+      {page.key !== key ? <LoadingRows label="資料を読み込んでいます…" /> : page.error ? <div role="alert" className="space-y-2"><p className="text-sm text-text-secondary">資料を取得できませんでした。</p><button className="action-secondary" type="button" onClick={() => setRetry(current => current + 1)}><RetryLabel /></button></div> : <div className="max-h-64 space-y-1 overflow-y-auto">
         {page.items.filter(item => item.id !== sourceDocumentId).map(item => <label className="flex min-h-11 cursor-pointer items-center gap-3 rounded-lg px-2 py-2 text-sm text-text-primary hover:bg-hover" key={item.id}><input type="checkbox" className="h-4 w-4 shrink-0 accent-brand" checked={references.some(reference => reference.id === item.id)} onChange={event => choose(item, event.target.checked)} /><span className="min-w-0 break-words"><span className="block">{item.title}</span><span className="block text-xs leading-5 text-text-secondary">{item.project ? item.project.name?.trim() || "名称未設定のプロジェクト" : "プロジェクト未所属"}</span></span></label>)}
         {!page.items.some(item => item.id !== sourceDocumentId) && <p className="text-sm text-text-secondary">追加できる資料がありません。タイトルを変えて探せます。</p>}
       </div>}

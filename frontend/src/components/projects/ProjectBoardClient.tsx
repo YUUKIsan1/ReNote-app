@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from "react"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
@@ -607,12 +608,13 @@ export function ProjectBoardClient({ projectId }: { projectId: string }) {
                     閉じる
                   </button>
                   <button
+                    aria-busy={boardSettingsSaving}
                     className="action-primary"
                     disabled={boardSettingsSaving}
                     onClick={() => void handleBoardSettingsSave()}
                     type="button"
                   >
-                    保存
+                    <ActionLabel busy={boardSettingsSaving} pendingText="保存中…">保存</ActionLabel>
                   </button>
                 </div>
               </footer>

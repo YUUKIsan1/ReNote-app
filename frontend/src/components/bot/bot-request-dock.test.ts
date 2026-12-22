@@ -722,7 +722,7 @@ test("conversation retrieval errors offer a retry and never submit a request", a
     const card = [...ui.container.querySelectorAll("button")].find(b => b.textContent.includes("依頼・返信を見る"))!
     await act(async () => card.click())
     assert.match(ui.container.textContent ?? "", /履歴を取得できませんでした/)
-    await ui.click("履歴を再取得")
+    await ui.click("もう一度試す")
     assert.equal(ui.calls.filter(c => new URLSearchParams(c.search).has("conversation_id")).length, 2)
     assert.equal(ui.calls.some(c => c.method === "POST"), false)
   } finally { await ui.close() }
@@ -1487,7 +1487,7 @@ test("global history failure can be retried without submitting anything",async t
     await ui.click("履歴一覧")
     assert.match(ui.container.textContent??"",/履歴一覧を取得できませんでした/)
     const before=ui.calls.filter(c=>c.path==="/api/v1/bot/requests"&&!c.search).length
-    await ui.click("履歴を再取得")
+    await ui.click("もう一度試す")
     assert.equal(ui.calls.filter(c=>c.path==="/api/v1/bot/requests"&&!c.search).length,before+1)
     assert.equal(ui.calls.some(c=>c.method!=="GET"),false)
   }finally{await ui.close()}

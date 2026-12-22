@@ -1,5 +1,7 @@
 "use client"
 
+import { LoadingRows } from "@/components/common/LoadingRows"
+import { RetryLabel } from "@/components/common/ActionFeedback"
 import { useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import { ChevronDown, ChevronUp, MoreHorizontal, Plus, X } from "lucide-react"
@@ -102,7 +104,7 @@ export function HomePreviewBoard({
   }
 
   if (!loaded) {
-    return <p className="text-sm text-text-muted">ホームを読み込み中…</p>
+    return <LoadingRows label="ホームを読み込み中…" />
   }
 
   if (config.views.length === 0) {
@@ -169,7 +171,7 @@ export function HomePreviewBoard({
             onClick={() => persist(config)}
             type="button"
           >
-            再試行
+            <RetryLabel />
           </button>
         </div>
       )}
@@ -687,7 +689,7 @@ function HomeViewEditor({
             <div className="mb-3 flex items-center justify-between gap-3 text-sm text-status-failed">
               <p>{saveError}</p>
               <button className="action-secondary" onClick={onRetry} type="button">
-                再試行
+                <RetryLabel />
               </button>
             </div>
           )}

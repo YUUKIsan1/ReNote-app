@@ -1,5 +1,6 @@
 "use client"
 
+import { RetryLabel } from "@/components/common/ActionFeedback"
 import { useEffect, useMemo, useState } from "react"
 import {
   Bell,
@@ -269,7 +270,7 @@ export function JournalWeeklyReview({
             onClick={() => setReloadKey((key) => key + 1)}
             type="button"
           >
-            再読み込み
+            <RetryLabel />
           </button>
         </div>
       ) : (

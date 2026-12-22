@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useEffect, useMemo, useState } from "react"
 import { ArrowUpRight, RefreshCw, Search, UserPlus } from "lucide-react"
@@ -285,12 +286,13 @@ function RecommendationCard({
         {error && <p className="mt-1 text-xs text-status-failed">{error}</p>}
       </div>
       <button
+        aria-busy={busy}
         className="action-primary shrink-0 action-compact"
         disabled={busy || (!person.public_id && !person.username)}
         onClick={() => void follow()}
         type="button"
       >
-        {busy ? "処理中…" : "フォロー"}
+        <ActionLabel busy={busy} pendingText="処理中…">フォロー</ActionLabel>
       </button>
     </article>
   )
@@ -439,12 +441,13 @@ function PersonRow({
         <div className="flex items-center justify-end gap-2">
           {activeView === "following" && (
             <button
+              aria-busy={busy}
               className="action-danger action-compact"
               disabled={busy}
               onClick={() => onUnfollow(person)}
               type="button"
             >
-              {busy ? "処理中…" : "解除"}
+              <ActionLabel busy={busy} pendingText="解除中…">解除</ActionLabel>
             </button>
           )}
           <Link

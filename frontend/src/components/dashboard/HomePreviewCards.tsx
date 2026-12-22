@@ -1,5 +1,7 @@
 "use client"
 
+import { LoadingRows } from "@/components/common/LoadingRows"
+import { RetryLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { ArrowRight, Folder, Hash, MoreHorizontal, Play, TimerReset, X } from "lucide-react"
@@ -223,7 +225,7 @@ function TodayTasksPreview({
       </div>
 
       {!loaded ? (
-        <p className="mt-4 text-sm text-text-muted">タスクを読み込み中…</p>
+        <LoadingRows label="タスクを読み込み中…" className="mt-4" />
       ) : error ? (
         <p className="mt-4 text-sm text-status-failed">{error}</p>
       ) : visible.length === 0 ? (
@@ -416,7 +418,7 @@ function TodayTaskPicker({
             <div className="py-8 text-center" role="alert">
               <p className="text-sm text-status-failed">{error}</p>
               <button className="action-secondary mt-4" onClick={onRetry} type="button">
-                再試行
+                <RetryLabel />
               </button>
             </div>
           ) : tasks.length === 0 ? (
@@ -684,7 +686,7 @@ function SelectedProjectTasks({
   return (
     <>
       {!loaded ? (
-        <p className="mt-4 text-sm text-text-muted">タスクを読み込み中…</p>
+        <LoadingRows label="タスクを読み込み中…" className="mt-4" />
       ) : error ? (
         <p className="mt-4 text-sm text-status-failed">{error}</p>
       ) : visible.length === 0 ? (

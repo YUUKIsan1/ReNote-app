@@ -31,7 +31,10 @@ it("uses shared styles for save, cancel and destructive actions throughout the a
           const attribute = (name: string) => tag.attributes.properties.find(
             (p): p is ts.JsxAttribute => ts.isJsxAttribute(p) && p.name.getText(source) === name,
           )?.initializer?.getText(source) ?? ""
-          const label = node.children.filter(c => ts.isJsxText(c) || ts.isJsxExpression(c))
+          const label = node.children.flatMap(c =>
+            ts.isJsxElement(c) && c.openingElement.tagName.getText(source) === "ActionLabel"
+              ? [...c.children] : [c],
+          ).filter(c => ts.isJsxText(c) || ts.isJsxExpression(c))
             .map(c => c.getText(source)).join("") + attribute("aria-label")
           const classes = attribute("className")
           const required = /削除|破棄|退会する|取り消す|申し込みをキャンセル/.test(label)

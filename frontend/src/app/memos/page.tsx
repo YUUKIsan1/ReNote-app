@@ -1,7 +1,9 @@
 "use client"
 
+import { LoadingRows } from "@/components/common/LoadingRows"
+import { ActionLabel, RetryLabel } from "@/components/common/ActionFeedback"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { Loader2, Search, StickyNote } from "lucide-react"
+import { Search, StickyNote } from "lucide-react"
 import {
   createMemo,
   deleteMemo,
@@ -216,7 +218,7 @@ export default function MemosPage() {
             onClick={() => void loadMemos()}
             type="button"
           >
-            再試行
+            <RetryLabel />
           </button>
         </div>
       )}
@@ -245,13 +247,13 @@ export default function MemosPage() {
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
           <span className="text-xs text-text-muted">⌘/Ctrl + Enter で保存</span>
           <button
+            aria-busy={saving}
             className="action-primary"
             disabled={!draft.trim() || saving}
             onClick={() => void handleQuickMemoSubmit()}
             type="button"
           >
-            {saving && <Loader2 aria-hidden className="h-4 w-4 animate-spin" />}
-            {saving ? "保存中…" : "保存する"}
+            <ActionLabel busy={saving} pendingText="保存中…">保存する</ActionLabel>
           </button>
         </div>
       </section>
@@ -269,7 +271,7 @@ export default function MemosPage() {
         </label>
 
         {loading ? (
-          <p className="mt-6 text-center text-sm text-text-muted">メモを読み込み中…</p>
+          <LoadingRows label="メモを読み込み中…" className="mt-6" />
         ) : reading ? (
           <article className="mt-5">
             <button
@@ -284,12 +286,13 @@ export default function MemosPage() {
               {formatMemoTimestamp(reading.created_at)}
             </time>
             <button
+              aria-busy={deleting}
               className="action-danger mt-6"
               disabled={deleting}
               onClick={() => void handleDeleteReading()}
               type="button"
             >
-              {deleting ? "削除中..." : "このメモを削除"}
+              <ActionLabel busy={deleting} pendingText="削除中…">このメモを削除</ActionLabel>
             </button>
             {saveError && (
               <p className="mt-3 text-sm text-status-failed" role="alert">

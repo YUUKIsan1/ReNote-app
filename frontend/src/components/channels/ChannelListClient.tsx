@@ -1,5 +1,6 @@
 "use client"
 
+import { RetryLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useEffect, useMemo, useState } from "react"
 import { ChevronRight, Plus, Timer } from "lucide-react"
@@ -98,16 +99,17 @@ export function ChannelListClient() {
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-status-failed/30 bg-status-failed/10 p-4 text-sm text-status-failed">
           <p>{error}</p>
           <button className="action-secondary" onClick={load} type="button">
-            再試行
+            <RetryLabel />
           </button>
         </div>
       )}
 
       {screen === "loading" ? (
-        <div className="mt-6 space-y-3">
-          <div className="h-40 rounded-2xl bg-card" />
-          <div className="h-16 rounded-2xl bg-card" />
-          <div className="h-16 rounded-2xl bg-card" />
+        <div className="mt-6 space-y-3" role="status" aria-busy="true">
+          <span className="sr-only">チャンネルを読み込み中…</span>
+          <div className="h-40 rounded-2xl bg-card motion-safe:animate-pulse" />
+          <div className="h-16 rounded-2xl bg-card motion-safe:animate-pulse" />
+          <div className="h-16 rounded-2xl bg-card motion-safe:animate-pulse" />
         </div>
       ) : null}
 

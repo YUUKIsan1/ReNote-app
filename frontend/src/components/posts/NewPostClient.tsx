@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { FormEvent, KeyboardEvent, useEffect, useState } from "react"
@@ -300,19 +301,21 @@ export function NewPostClient({
             </div>
           )}
           <button
+            aria-busy={savingDraft}
             className="action-primary w-full"
             disabled={busy}
             type="submit"
           >
-            {savingDraft ? "保存中…" : "下書きを保存"}
+            <ActionLabel busy={savingDraft} pendingText="保存中…">下書きを保存</ActionLabel>
           </button>
           <button
+            aria-busy={publishing}
             className="action-primary w-full"
             disabled={busy}
             onClick={() => void handlePublish()}
             type="button"
           >
-            {publishing ? "公開中…" : "承認して公開"}
+            <ActionLabel busy={publishing} pendingText="公開中…">承認して公開</ActionLabel>
           </button>
         </div>
       </form>

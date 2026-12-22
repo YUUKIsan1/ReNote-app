@@ -1,7 +1,9 @@
 "use client"
 
+import { LoadingRows } from "@/components/common/LoadingRows"
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import { useEffect, useState } from "react"
-import { Loader2, RefreshCw, Unplug } from "lucide-react"
+import { RefreshCw, Unplug } from "lucide-react"
 import {
   connectNotion,
   disconnectNotion,
@@ -26,7 +28,8 @@ export function NotionIntegrationPanel() {
   const [databaseIdDraft, setDatabaseIdDraft] = useState("")
   const [syncEnabledDraft, setSyncEnabledDraft] = useState(false)
   const [loading, setLoading] = useState(true)
-  const [saving, setSaving] = useState(false)
+  const [pendingAction, setPendingAction] = useState<"token" | "oauth" | "settings" | "disconnect" | null>(null)
+  const saving = pendingAction !== null
   const [syncing, setSyncing] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -56,7 +59,7 @@ export function NotionIntegrationPanel() {
   }, [])
 
   const handleConnectWithToken = async () => {
-    setSaving(true)
+    setPendingAction("token")
     setError(null)
     setMessage(null)
 
@@ -74,12 +77,12 @@ export function NotionIntegrationPanel() {
       console.error("[settings] failed to connect notion", connectError)
       setError(notionErrorMessage(connectError, "Notion 接続に失敗しました"))
     } finally {
-      setSaving(false)
+      setPendingAction(null)
     }
   }
 
   const handleOAuthConnect = async () => {
-    setSaving(true)
+    setPendingAction("oauth")
     setError(null)
 
     try {
@@ -88,14 +91,14 @@ export function NotionIntegrationPanel() {
     } catch (oauthError: unknown) {
       console.error("[settings] failed to start notion oauth", oauthError)
       setError("Notion OAuth を開始できませんでした（env 未設定の場合は token 接続を使ってください）")
-      setSaving(false)
+      setPendingAction(null)
     }
   }
 
   const handleSaveSettings = async () => {
     if (!connection?.connected) return
 
-    setSaving(true)
+    setPendingAction("settings")
     setError(null)
     setMessage(null)
 
@@ -111,7 +114,7 @@ export function NotionIntegrationPanel() {
       console.error("[settings] failed to update notion connection", updateError)
       setError(notionErrorMessage(updateError, "Notion 設定の保存に失敗しました"))
     } finally {
-      setSaving(false)
+      setPendingAction(null)
     }
   }
 
@@ -138,7 +141,7 @@ export function NotionIntegrationPanel() {
   }
 
   const handleDisconnect = async () => {
-    setSaving(true)
+    setPendingAction("disconnect")
     setError(null)
     setMessage(null)
 
@@ -152,17 +155,14 @@ export function NotionIntegrationPanel() {
       console.error("[settings] failed to disconnect notion", disconnectError)
       setError("Notion 接続解除に失敗しました")
     } finally {
-      setSaving(false)
+      setPendingAction(null)
     }
   }
 
   if (loading) {
     return (
       <section className="scroll-mt-6 rounded-md border border-border-default bg-card p-4" id="settings-notion">
-        <div className="flex items-center gap-2 text-sm text-text-secondary">
-          <Loader2 aria-hidden className="h-4 w-4 animate-spin" />
-          Notion 接続状態を読み込み中...
-        </div>
+        <LoadingRows label="Notion 接続状態を読み込み中..." rows={1} className="p-2" />
       </section>
     )
   }
@@ -228,25 +228,23 @@ export function NotionIntegrationPanel() {
           <div className="flex flex-wrap gap-2">
             {tokenConnectionEnabled ? (
               <button
+                aria-busy={pendingAction === "token"}
                 className="action-primary"
                 disabled={saving || !accessTokenDraft.trim()}
                 onClick={() => void handleConnectWithToken()}
                 type="button"
               >
-                {saving ? <Loader2 aria-hidden className="h-3.5 w-3.5 animate-spin" /> : null}
-                Token で接続
+                <ActionLabel busy={pendingAction === "token"} pendingText="接続中…">Token で接続</ActionLabel>
               </button>
             ) : null}
             <button
+              aria-busy={pendingAction === "oauth"}
               className={tokenConnectionEnabled ? "action-secondary" : "action-primary"}
               disabled={saving}
               onClick={() => void handleOAuthConnect()}
               type="button"
             >
-              {!tokenConnectionEnabled && saving ? (
-                <Loader2 aria-hidden className="h-3.5 w-3.5 animate-spin" />
-              ) : null}
-              {tokenConnectionEnabled ? "OAuth で接続" : "Notionと接続"}
+              <ActionLabel busy={pendingAction === "oauth"} pendingText="接続中…">{tokenConnectionEnabled ? "OAuth で接続" : "Notionと接続"}</ActionLabel>
             </button>
           </div>
         </div>
@@ -289,34 +287,31 @@ export function NotionIntegrationPanel() {
           )}
           <div className="flex flex-wrap gap-2">
             <button
+              aria-busy={pendingAction === "settings"}
               className="action-primary"
               disabled={saving}
               onClick={() => void handleSaveSettings()}
               type="button"
             >
-              設定を保存
+              <ActionLabel busy={pendingAction === "settings"} pendingText="保存中…">設定を保存</ActionLabel>
             </button>
             <button
+              aria-busy={syncing}
               className="action-secondary"
               disabled={syncing || !syncEnabledDraft || !databaseIdDraft.trim()}
               onClick={() => void handleSyncNow()}
               type="button"
             >
-              {syncing ? (
-                <Loader2 aria-hidden className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <RefreshCw aria-hidden className="h-3.5 w-3.5" />
-              )}
-              今すぐ同期
+              <ActionLabel busy={syncing} pendingText="同期中…" icon={<RefreshCw aria-hidden className="h-3.5 w-3.5" />}>今すぐ同期</ActionLabel>
             </button>
             <button
+              aria-busy={pendingAction === "disconnect"}
               className="action-danger"
               disabled={saving}
               onClick={() => void handleDisconnect()}
               type="button"
             >
-              <Unplug aria-hidden className="h-3.5 w-3.5" />
-              接続解除
+              <ActionLabel busy={pendingAction === "disconnect"} pendingText="解除中…" icon={<Unplug aria-hidden className="h-3.5 w-3.5" />}>接続解除</ActionLabel>
             </button>
           </div>
         </div>

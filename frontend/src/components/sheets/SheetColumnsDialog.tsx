@@ -1,4 +1,5 @@
 'use client'
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import {useEffect,useRef,useState} from 'react'
 import {TaskDetailDialog} from '@/components/tasks/TaskDetailDialog'
 import {useConfirmDialog} from '@/components/common/ConfirmDialogProvider'
@@ -56,6 +57,6 @@ export function SheetColumnsDialog({data,onApply,onClose}:{data:SheetData;onAppl
    {column.role!=='title'&&<button className="action-danger" type="button" onClick={()=>void remove(column)}>この列を削除</button>}
   </fieldset>)}
   <button className={`${SHEET_BUTTON} w-full`} type="button" disabled={applying||columns.length>=SHEET_LIMITS.columns} onClick={()=>setColumns(old=>[...old,{id:crypto.randomUUID(),name:'新しい列',type:'text'}])}>＋ 列を追加</button>
-  <div className="flex gap-2"><button className={`${SHEET_BUTTON} flex-1`} type="button" disabled={applying} onClick={onClose}>キャンセル</button><button className="action-primary flex-1" type="button" disabled={applying} onClick={()=>void apply()}>列を保存</button></div>
+  <div className="flex gap-2"><button className={`${SHEET_BUTTON} flex-1`} type="button" disabled={applying} onClick={onClose}>キャンセル</button><button aria-busy={applying} className="action-primary flex-1" type="button" disabled={applying} onClick={()=>void apply()}><ActionLabel busy={applying} pendingText="保存中…">列を保存</ActionLabel></button></div>
  </div></TaskDetailDialog>
 }

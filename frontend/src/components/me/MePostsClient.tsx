@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionSpinner } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useEffect, useMemo, useState } from "react"
 import { ChevronRight, FileText, Presentation, Trash2 } from "lucide-react"
@@ -137,13 +138,14 @@ export function MePostsClient() {
                 <ChevronRight aria-hidden className="mt-1 h-4 w-4 text-text-muted" />
               </Link>
                 <button
+                  aria-busy={deletingId === document.id}
                   aria-label="この投稿を削除"
                   className="action-icon-danger shrink-0"
                   disabled={deletingId === document.id}
                   onClick={() => void handleDelete(document)}
                   type="button"
                 >
-                  <Trash2 className="h-4 w-4" />
+                  {deletingId === document.id ? <ActionSpinner /> : <Trash2 className="h-4 w-4" />}
                 </button>
               </div>
             )

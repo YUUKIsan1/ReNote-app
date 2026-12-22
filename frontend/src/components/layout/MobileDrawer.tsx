@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import { Button } from "@heroui/react/button"
 import { Drawer } from "@heroui/react/drawer"
 import { LogOut, Search } from "lucide-react"
@@ -200,13 +201,14 @@ function SignOut() {
           キャンセル
         </Button>
         <Button
+          aria-busy={isSigningOut}
           className="action-danger"
           fullWidth
           isDisabled={isSigningOut}
           onPress={() => void handleSignOut()}
           variant="danger"
         >
-          {isSigningOut ? "処理中..." : "ログアウト"}
+          <ActionLabel busy={isSigningOut} pendingText="処理中…">ログアウト</ActionLabel>
         </Button>
       </div>
     </div>

@@ -1,6 +1,7 @@
 "use client"
 
-import { AlertTriangle, Loader2, Trash2, X } from "lucide-react"
+import { ActionLabel } from "@/components/common/ActionFeedback"
+import { AlertTriangle, Trash2, X } from "lucide-react"
 import { useState } from "react"
 import { signOutAndRedirect } from "@/lib/auth/sign-out-client"
 import { deleteAccount } from "@/lib/api/me"
@@ -81,9 +82,8 @@ export function AccountWithdrawalSection() {
             {error && <p className="mt-3 text-sm text-status-failed" role="alert">{error}</p>}
             <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
               <button className="action-secondary" disabled={submitting} onClick={close} type="button">キャンセル</button>
-              <button className="action-danger" disabled={!canWithdraw} onClick={() => void withdraw()} type="button">
-                {submitting ? <Loader2 aria-hidden className="h-4 w-4 animate-spin" /> : <Trash2 aria-hidden className="h-4 w-4" />}
-                {submitting ? "退会処理中…" : "退会する"}
+              <button aria-busy={submitting} className="action-danger" disabled={!canWithdraw} onClick={() => void withdraw()} type="button">
+                <ActionLabel busy={submitting} pendingText="退会処理中…" icon={<Trash2 aria-hidden className="h-4 w-4" />}>退会する</ActionLabel>
               </button>
             </div>
           </section>

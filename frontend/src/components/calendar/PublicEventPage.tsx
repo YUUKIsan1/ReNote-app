@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionLabel, RetryLabel } from "@/components/common/ActionFeedback"
 import { useEffect, useState } from "react"
 import { ArrowUpRight, CalendarDays, Check, Download, MapPin, Video } from "lucide-react"
 import EventNotFound from "./EventNotFound"
@@ -125,12 +126,12 @@ function EventDetail({ event, slug, viewer }: { event: PublicEvent; slug: string
           {seat?.organizer ? <p className="py-3 font-semibold">あなたが主催するイベントです</p>
             : seat?.registered ? <>
               <p role="status" className="flex items-center justify-center gap-2 font-semibold text-brand"><Check size={20} />申し込み済み</p>
-              <button type="button" className="action-danger mt-2" disabled={busy} onClick={change}>申し込みをキャンセル</button>
-            </> : !seat && error ? <button type="button" onClick={() => { setError(""); setRevision(v => v + 1) }} className="action-secondary w-full">再読み込み</button>
+              <button aria-busy={busy} type="button" className="action-danger mt-2" disabled={busy} onClick={change}><ActionLabel busy={busy} pendingText="取消中…">申し込みをキャンセル</ActionLabel></button>
+            </> : !seat && error ? <button type="button" onClick={() => { setError(""); setRevision(v => v + 1) }} className="action-secondary w-full"><RetryLabel /></button>
             : viewer === undefined || (viewer && !seat) ? <button className="action-primary w-full" disabled>確認中…</button>
             : !viewer ? <a href={login} className="action-primary w-full">{disabled ? "ログインして申し込み状況を確認" : "ログインして申し込む"}</a>
-            : <button className="action-primary w-full" type="button" disabled={disabled || busy} onClick={change}>
-              {ended ? "イベントは終了しました" : remaining === 0 ? "満席" : busy ? "申し込み中…" : "申し込む"}
+            : <button aria-busy={busy} className="action-primary w-full" type="button" disabled={disabled || busy} onClick={change}>
+              <ActionLabel busy={busy} pendingText="申込中…">{ended ? "イベントは終了しました" : remaining === 0 ? "満席" : "申し込む"}</ActionLabel>
             </button>}
         </div>
       </footer>

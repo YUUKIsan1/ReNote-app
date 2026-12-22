@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import { EventRegistrationSettings } from "./EventRegistrationSettings"
 import { EventMemos } from "./CalendarMemos"
 import { useState } from "react"
@@ -174,12 +175,13 @@ function LabelPicker({
               キャンセル
             </button>
             <button
+              aria-busy={submitting}
               className="action-primary"
               disabled={!name.trim() || submitting}
               onClick={() => void handleCreate()}
               type="button"
             >
-              {submitting ? "作成中…" : "作成"}
+              <ActionLabel busy={submitting} pendingText="作成中…">作成</ActionLabel>
             </button>
           </div>
         </div>
@@ -345,12 +347,13 @@ export function EditEventPanel({
             キャンセル
           </button>
           <button
+            aria-busy={creating}
             className="action-primary"
             disabled={creating}
             onClick={onSubmit}
             type="button"
           >
-            保存
+            <ActionLabel busy={creating} pendingText="保存中…">保存</ActionLabel>
           </button>
         </div>
       </section>

@@ -1,5 +1,6 @@
 "use client"
 
+import { LoadingRows } from "@/components/common/LoadingRows"
 import { useEffect, useState, type ComponentType } from "react";
 import {
   isSettingsSectionLinkActive,
@@ -278,7 +279,7 @@ function ProjectsPanel() {
           <SectionLabel>最近</SectionLabel>
           <div className="space-y-1">
             {showLoading ? (
-              <p className="px-2.5 py-2 text-xs text-text-muted">読み込み中...</p>
+              <LoadingRows label="読み込み中..." rows={1} className="px-2.5 py-2" />
             ) : projects.length === 0 ? (
               <p className="px-2.5 py-2 text-xs text-text-muted">プロジェクトはありません</p>
             ) : (

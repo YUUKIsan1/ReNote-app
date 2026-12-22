@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import { useEffect, useState } from "react"
 import { usePathname } from "next/navigation"
 import { UserPlus, UserMinus } from "lucide-react"
@@ -83,6 +84,7 @@ export function FollowButton({
     return (
       <div>
         <button
+          aria-busy={busy}
           className="action-secondary"
           disabled={busy}
           onClick={async () => {
@@ -105,8 +107,7 @@ export function FollowButton({
           }}
           type="button"
         >
-          <UserMinus className="h-4 w-4" />
-          {busy ? "処理中…" : "フォロー中"}
+          <ActionLabel busy={busy} pendingText="処理中…" icon={<UserMinus className="h-4 w-4" />}>フォロー中</ActionLabel>
         </button>
         {error && <p className="mt-2 text-xs text-status-failed">{error}</p>}
       </div>
@@ -116,6 +117,7 @@ export function FollowButton({
   return (
     <div>
       <button
+        aria-busy={busy || relationLoading}
         className="action-primary"
         disabled={busy || relationLoading || (!publicId && !username)}
         onClick={() => {
@@ -140,8 +142,7 @@ export function FollowButton({
         }}
         type="button"
       >
-        <UserPlus className="h-4 w-4" />
-        {relationLoading ? "確認中…" : busy ? "処理中…" : "フォローする"}
+        <ActionLabel busy={busy || relationLoading} pendingText={relationLoading ? "確認中…" : "処理中…"} icon={<UserPlus className="h-4 w-4" />}>フォローする</ActionLabel>
       </button>
       {error && <p className="mt-2 text-xs text-status-failed">{error}</p>}
     </div>

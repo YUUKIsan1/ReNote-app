@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import { useState } from "react"
 import type { FormEvent } from "react"
 import { CHANNEL_COLORS, CHANNEL_COLOR_CLASSES, CHANNEL_COLOR_LABELS } from "@/lib/channel-colors"
@@ -132,11 +133,12 @@ export function ChannelForm({
 
       <div className="mt-auto pt-8">
         <button
+          aria-busy={submitting}
           className="action-primary w-full"
           disabled={!name.trim() || submitting}
           type="submit"
         >
-          {submitting ? "保存中…" : submitLabel}
+          <ActionLabel busy={submitting} pendingText="保存中…">{submitLabel}</ActionLabel>
         </button>
       </div>
     </form>

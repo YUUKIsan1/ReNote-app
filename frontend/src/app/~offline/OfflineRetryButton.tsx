@@ -1,5 +1,6 @@
 "use client"
 
+import { RetryLabel } from "@/components/common/ActionFeedback"
 export function OfflineRetryButton() {
   return (
     <button
@@ -7,7 +8,7 @@ export function OfflineRetryButton() {
       onClick={() => window.location.reload()}
       className="action-secondary"
     >
-      再読み込み
+      <RetryLabel />
     </button>
   )
 }
