@@ -11,9 +11,6 @@ import { publicEventPath } from "@/lib/api/api-routing"
 import { cancelSeat, fetchSeat, registerSeat, type PublicEvent, type Seat } from "@/lib/api/event-registration"
 import { eventTime, calendarFile, googleCalendarLink } from "@/lib/calendar/event-export"
 
-const primary = "flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-brand px-4 font-bold text-brand-foreground hover:bg-brand-hover focus-visible:ring-2 focus-visible:ring-brand disabled:opacity-60"
-const secondary = "flex min-h-12 items-center justify-center gap-2 rounded-xl border border-border-default bg-card px-3 text-sm font-semibold hover:bg-hover"
-
 function download(event: PublicEvent, slug: string) {
   const file = new Blob([calendarFile(event, slug)], { type: "text/calendar;charset=utf-8" })
   const link = document.createElement("a")
@@ -111,11 +108,11 @@ function EventDetail({ event, slug, viewer }: { event: PublicEvent; slug: string
           {remaining !== null && <span aria-live="polite" className="rounded-full bg-brand-muted px-3 py-1.5 font-semibold text-brand">{remaining === 0 ? "満席" : `残り ${remaining} 席`}</span>}
           <span className="flex min-w-0 items-center gap-1.5 text-text-secondary"><MapPin className="shrink-0" size={17} />{event.location || "場所未定"}</span>
         </div>
-        {seat?.online_url && <a className={secondary + " mt-6"} href={seat.online_url} target="_blank" rel="noreferrer"><Video size={18} />オンラインで参加する<ArrowUpRight size={16} /></a>}
+        {seat?.online_url && <a className="action-secondary mt-6" href={seat.online_url} target="_blank" rel="noreferrer"><Video size={18} />オンラインで参加する<ArrowUpRight size={16} /></a>}
         {seat?.registered && <section className="mt-6 grid gap-2">
           <h2 className="font-bold">カレンダーに追加</h2>
-          <a className={secondary} href={googleCalendarLink(event)} rel="noreferrer" target="_blank">Google カレンダーに追加<ArrowUpRight size={16} /></a>
-          <button className={secondary} type="button" onClick={() => download(event, slug)}><Download size={16} />.ics をダウンロード</button>
+          <a className="action-secondary" href={googleCalendarLink(event)} rel="noreferrer" target="_blank">Google カレンダーに追加<ArrowUpRight size={16} /></a>
+          <button className="action-secondary" type="button" onClick={() => download(event, slug)}><Download size={16} />.ics をダウンロード</button>
         </section>}
         {event.description && <section className="mt-7 border-t border-border-default pt-5">
           <h2 className="font-bold">イベントについて</h2>
@@ -128,11 +125,11 @@ function EventDetail({ event, slug, viewer }: { event: PublicEvent; slug: string
           {seat?.organizer ? <p className="py-3 font-semibold">あなたが主催するイベントです</p>
             : seat?.registered ? <>
               <p role="status" className="flex items-center justify-center gap-2 font-semibold text-brand"><Check size={20} />申し込み済み</p>
-              <button type="button" className="min-h-11 text-sm text-text-secondary underline" disabled={busy} onClick={change}>申し込みをキャンセル</button>
-            </> : !seat && error ? <button type="button" onClick={() => { setError(""); setRevision(v => v + 1) }} className={primary}>再読み込み</button>
-            : viewer === undefined || (viewer && !seat) ? <button className={primary} disabled>確認中…</button>
-            : !viewer ? <a href={login} className={primary}>{disabled ? "ログインして申し込み状況を確認" : "ログインして申し込む"}</a>
-            : <button className={primary} type="button" disabled={disabled || busy} onClick={change}>
+              <button type="button" className="action-danger mt-2" disabled={busy} onClick={change}>申し込みをキャンセル</button>
+            </> : !seat && error ? <button type="button" onClick={() => { setError(""); setRevision(v => v + 1) }} className="action-secondary w-full">再読み込み</button>
+            : viewer === undefined || (viewer && !seat) ? <button className="action-primary w-full" disabled>確認中…</button>
+            : !viewer ? <a href={login} className="action-primary w-full">{disabled ? "ログインして申し込み状況を確認" : "ログインして申し込む"}</a>
+            : <button className="action-primary w-full" type="button" disabled={disabled || busy} onClick={change}>
               {ended ? "イベントは終了しました" : remaining === 0 ? "満席" : busy ? "申し込み中…" : "申し込む"}
             </button>}
         </div>

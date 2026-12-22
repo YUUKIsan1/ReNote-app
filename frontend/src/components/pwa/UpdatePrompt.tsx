@@ -202,14 +202,14 @@ export function UpdatePrompt() {
             type="button"
             onClick={dismiss}
             ref={dismissButtonRef}
-            className="inline-flex h-9 items-center justify-center rounded-lg px-3 text-sm font-medium text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
+            className="action-secondary action-compact"
           >
             あとで
           </button>
           <button
             type="button"
             onClick={() => applyActions(controller.accept())}
-            className="inline-flex h-9 items-center justify-center rounded-lg bg-brand px-3 text-sm font-medium text-brand-foreground transition-colors hover:bg-brand-hover"
+            className="action-primary action-compact"
           >
             更新
           </button>

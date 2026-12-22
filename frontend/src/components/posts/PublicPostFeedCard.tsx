@@ -69,7 +69,7 @@ export function PublicPostFeedCard({
             {onDelete ? (
               <button
                 aria-label="この投稿を削除"
-                className="ml-auto inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md md:h-8 md:w-8 text-text-muted transition-colors hover:bg-status-failed/10 hover:text-status-failed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:opacity-50"
+                className="action-icon-danger ml-auto shrink-0"
                 disabled={deleting}
                 onClick={onDelete}
                 type="button"

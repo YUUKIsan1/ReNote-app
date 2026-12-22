@@ -177,7 +177,7 @@ export function PushNotificationSettings() {
               通知の状態を確認できませんでした。時間をおいて再度お試しください。
             </p>
             <button
-              className="inline-flex h-9 items-center rounded-md border border-border-default px-3 text-xs font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+              className="action-secondary"
               onClick={() => void refresh()}
               type="button"
             >
@@ -203,7 +203,7 @@ export function PushNotificationSettings() {
                     このブラウザで通知オン
                   </span>
                   <button
-                    className="inline-flex h-9 items-center gap-2 rounded-md border border-border-default px-3 text-xs font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary disabled:opacity-40"
+                    className="action-secondary"
                     disabled={busy}
                     onClick={() => void handleUnsubscribe()}
                     type="button"
@@ -212,7 +212,7 @@ export function PushNotificationSettings() {
                     通知をオフにする
                   </button>
                   <button
-                    className="inline-flex h-9 items-center rounded-md border border-border-default px-3 text-xs font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary disabled:opacity-40"
+                    className="action-secondary"
                     disabled={busy || !panel.serverConfigured}
                     onClick={() => void handleTest()}
                     type="button"
@@ -222,7 +222,7 @@ export function PushNotificationSettings() {
                 </>
               ) : (
                 <button
-                  className="inline-flex h-9 items-center gap-2 rounded-md bg-brand px-4 text-xs font-semibold text-brand-foreground transition-colors hover:bg-brand-hover disabled:opacity-40"
+                  className="action-primary"
                   disabled={busy || panel.permission === "denied"}
                   onClick={() => void handleSubscribe()}
                   type="button"

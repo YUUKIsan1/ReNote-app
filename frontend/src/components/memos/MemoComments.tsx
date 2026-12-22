@@ -102,7 +102,7 @@ export function MemoComments({ memoId }: { memoId: string }) {
         <div className="mt-3 flex items-center justify-between gap-3">
           <p className="text-xs text-text-muted">{body.length}/1000</p>
           <button
-            className="inline-flex h-11 items-center gap-2 rounded-lg bg-brand px-4 md:h-9 text-sm font-medium text-brand-foreground transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-40"
+            className="action-primary action-compact"
             disabled={!body.trim() || submitting}
             onClick={submitComment}
             type="button"

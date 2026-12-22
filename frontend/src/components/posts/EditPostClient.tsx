@@ -354,11 +354,7 @@ export function EditPostClient({ postId }: { postId: string }) {
             </div>
           )}
           <button
-            className={`h-12 w-full rounded-md text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:cursor-not-allowed disabled:opacity-50 ${
-              publicationStatus === "published"
-                ? "bg-brand text-brand-foreground hover:bg-brand-hover"
-                : "border border-border-default text-text-secondary hover:bg-hover hover:text-text-primary"
-            }`}
+            className="action-primary w-full"
             disabled={busy}
             type="submit"
           >
@@ -366,7 +362,7 @@ export function EditPostClient({ postId }: { postId: string }) {
           </button>
           {publicationStatus !== "published" && (
             <button
-              className="h-12 w-full rounded-md bg-brand text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:cursor-not-allowed disabled:opacity-50"
+              className="action-primary w-full"
               disabled={busy}
               onClick={() => void handlePublish()}
               type="button"
@@ -376,7 +372,7 @@ export function EditPostClient({ postId }: { postId: string }) {
           )}
           {publicationStatus === "published" && slug && (
             <Link
-              className="grid h-12 w-full place-items-center rounded-md border border-border-default text-sm font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+              className="action-secondary w-full"
               href={`/p/${slug}`}
             >
               公開ページ
@@ -384,7 +380,7 @@ export function EditPostClient({ postId }: { postId: string }) {
           )}
           {publicationStatus !== "published" && (
             <button
-              className="h-10 w-full text-sm font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:cursor-not-allowed disabled:opacity-50"
+              className="action-secondary w-full"
               disabled={busy}
               onClick={() => void handleRevertToDocument()}
               type="button"
@@ -393,7 +389,7 @@ export function EditPostClient({ postId }: { postId: string }) {
             </button>
           )}
           <button
-            className="h-10 w-full text-sm font-semibold text-status-failed transition-colors hover:bg-status-failed/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:cursor-not-allowed disabled:opacity-50"
+            className="action-danger w-full"
             disabled={busy}
             onClick={() => void handleDelete()}
             type="button"

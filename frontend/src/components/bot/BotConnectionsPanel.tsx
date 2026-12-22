@@ -4,7 +4,6 @@ import { ApiException, apiFetchForOwner } from "@/lib/api/client"
 import { useConfirmDialog } from "@/components/common/ConfirmDialogProvider"
 import { botConnectionDisplayCode } from "@/lib/bot/connection-labels"
 import {
-  BOT_BUTTON,
   BOT_SCOPE_LABELS,
   connectionExpiryPhase,
   type BotConnection,
@@ -142,7 +141,7 @@ export function Connections({ owner }: { owner: string }) {
     <section aria-busy={loading || Boolean(busy)} className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-base font-semibold text-text-primary">Bot接続</h2>
-        <a href="#bot-connect-guide" className={`${BOT_BUTTON} border border-border-default hover:bg-hover`}>接続の追加・再接続</a>
+        <a href="#bot-connect-guide" className="action-secondary">接続の追加・再接続</a>
       </div>
       <p className="text-sm leading-6 text-text-secondary">
         あなたが許可したBot接続です。解除後も、接続先が取得済みのデータは回収できません。解除前に始まった読み取りは完了する場合があります。
@@ -174,7 +173,7 @@ export function Connections({ owner }: { owner: string }) {
               void load()
             }}
             disabled={loading || Boolean(busy)}
-            className={`${BOT_BUTTON} mt-3 border border-border-default hover:bg-hover`}
+            className="action-secondary mt-3"
           >
             一覧を再取得
           </button>
@@ -208,7 +207,7 @@ export function Connections({ owner }: { owner: string }) {
                   <p className="text-sm leading-6 text-text-primary">
                     この接続の有効期限が切れました。Botアプリから接続し直してください。これまでの依頼は新しい接続へ移りません。新しい依頼では、依頼画面で使うBotを選んでください。
                   </p>
-                  <a href="#bot-connect-guide" className={`${BOT_BUTTON} border border-border-default hover:bg-hover`}>接続の手順を見る</a>
+                  <a href="#bot-connect-guide" className="action-secondary">接続の手順を見る</a>
                 </div>
               )}
               {expiry === "soon" && (
@@ -244,7 +243,7 @@ export function Connections({ owner }: { owner: string }) {
                 disabled={Boolean(busy)}
                 onClick={() => void revoke(connection)}
                 aria-label={busy === connection.id ? "解除しています…" : `照合コード ${displayCode(connection)} の接続を解除`}
-                className={`${BOT_BUTTON} border border-border-default hover:bg-hover`}
+                className="action-danger"
               >
                 {busy === connection.id ? "解除しています…" : "接続を解除"}
               </button>

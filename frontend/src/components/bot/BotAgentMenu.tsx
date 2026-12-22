@@ -24,7 +24,7 @@ export function BotAgentMenu({ control, choices, selectedId, disabled, onSelect 
     document.querySelector<HTMLButtonElement>(`button[aria-controls="${control.id}"]`)?.focus()
   }
   return <div id={control.id} hidden={!control.open} className="rounded-xl border border-brand/40 bg-card p-3" ref={menu}>
-    <div className="flex items-center justify-between gap-2"><p className="text-sm font-semibold text-text-primary">依頼するBotを選ぶ</p><button className="min-h-11 rounded-lg px-3 text-xs text-text-secondary hover:bg-hover focus-visible:outline-2 focus-visible:outline-brand" type="button" onClick={close}>選択を閉じる</button></div>
+    <div className="flex items-center justify-between gap-2"><p className="text-sm font-semibold text-text-primary">依頼するBotを選ぶ</p><button className="action-secondary" type="button" onClick={close}>選択を閉じる</button></div>
     <div role="listbox" aria-label="担当Botの候補" className="max-h-64 overflow-y-auto" onKeyDown={event => {
       if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); return }
       if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return

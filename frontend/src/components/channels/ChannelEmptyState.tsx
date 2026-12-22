@@ -9,7 +9,7 @@ export function ChannelEmptyState() {
         会話の場ではなく、目標を宣言して集中するための場所です。
       </p>
       <Link
-        className="mt-5 inline-flex h-11 items-center gap-1.5 rounded-2xl bg-brand px-4 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover"
+        className="action-primary mt-5"
         href="/channels/new"
       >
         <Plus className="h-4 w-4" />

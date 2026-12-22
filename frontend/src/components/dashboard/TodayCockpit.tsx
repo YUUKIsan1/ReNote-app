@@ -160,7 +160,7 @@ export function TodayCockpit({ tasks, onApproved }: Props) {
         <div className="flex items-center gap-3">
           <Link
             href="/tasks/new"
-            className="inline-flex items-center justify-center gap-2 rounded-lg border border-border-default px-4 py-2 text-sm font-medium text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
+            className="action-primary"
           >
             <Plus className="h-4 w-4" />
             作業を作成
@@ -168,7 +168,7 @@ export function TodayCockpit({ tasks, onApproved }: Props) {
           {waiting.length > 0 && (
             <button
               onClick={() => void handleApproveAll()}
-              className="inline-flex items-center justify-center gap-2 rounded-lg bg-brand px-4 py-2 text-sm font-medium text-brand-foreground transition-colors hover:bg-brand-hover cursor-pointer disabled:opacity-50"
+              className="action-primary"
               disabled={approvingAll || approvingId !== null}
               type="button"
             >
@@ -239,7 +239,7 @@ function TaskRow({
         {actionable && (
           <button
             onClick={onApprove}
-            className="inline-flex items-center justify-center gap-1 rounded-md bg-brand px-2.5 py-1 text-xs font-medium text-brand-foreground transition-colors hover:bg-brand-hover cursor-pointer disabled:opacity-50"
+            className="action-primary action-compact"
             disabled={approving}
             type="button"
           >
@@ -248,7 +248,7 @@ function TaskRow({
           </button>
         )}
         <Link
-          className="inline-flex items-center justify-center gap-0.5 rounded-md border border-border-default px-2.5 py-1 text-xs font-medium text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
+          className="action-secondary action-compact"
           href={`/tasks/${task.id}`}
         >
           詳細

@@ -132,7 +132,7 @@ export function ChannelForm({
 
       <div className="mt-auto pt-8">
         <button
-          className="inline-flex h-12 w-full items-center justify-center rounded-2xl bg-brand px-4 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-40"
+          className="action-primary w-full"
           disabled={!name.trim() || submitting}
           type="submit"
         >

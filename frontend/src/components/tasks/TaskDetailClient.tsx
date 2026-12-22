@@ -38,7 +38,6 @@ import { taskStatusSelectValue } from "@/lib/tasks/status-select"
 import { serializeTaskScheduledAt } from "@/lib/tasks/scheduled-at"
 import type { ProjectStatusOption, Task, TaskStatus } from "@/types/task"
 
-
 function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return "未設定"
 
@@ -74,7 +73,6 @@ function safeWorkReturnPath(value: string | null): string | null {
     return null
   }
 }
-
 
 type TaskDetailClientProps = {
   initialTask?: Task
@@ -476,7 +474,7 @@ function TaskDetailContent({
         <button
           data-glass-host=""
           aria-label="ステータスと期限を保存"
-          className="glass-action mt-3 h-11 w-full px-3 text-sm"
+          className="action-primary glass-action mt-3 w-full"
           disabled={submitting || (statusDirty && statusOptionsPending) || (!statusDirty && !scheduleDirty)}
           onClick={() => void saveStatusAndSchedule()}
           type="button"
@@ -531,7 +529,7 @@ function TaskDetailContent({
           </div>
           <div className={`flex shrink-0 items-center ${popup ? "col-start-2 row-start-1 gap-1" : "gap-2"}`}>
             <Link
-              className="inline-flex h-11 items-center gap-1.5 rounded-lg border border-border-default px-3 text-sm font-medium md:h-9 text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+              className="action-secondary action-compact"
               href={`/tasks/${task.id}/edit`}
             >
               <Pencil aria-hidden className="h-4 w-4" />
@@ -539,7 +537,7 @@ function TaskDetailContent({
             </Link>
             <button
               aria-label="タスクを削除"
-              className="grid h-11 w-11 place-items-center rounded-lg text-text-muted md:h-9 md:w-9 transition-colors hover:bg-status-failed/10 hover:text-status-failed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-status-failed/30 disabled:cursor-not-allowed disabled:opacity-60"
+              className="action-icon-danger"
               disabled={submitting}
               onClick={() => void handleDelete()}
               type="button"
@@ -666,7 +664,7 @@ function TaskDetailContent({
 
           <Property icon={Clock} label="目安">
             <div className="flex items-center gap-2"><input aria-label="目安（分）" aria-invalid={Boolean(metadataErrors.budget)} aria-describedby={metadataErrors.budget ? `${metadataErrorId}-budget` : undefined} className="h-11 min-w-0 w-full rounded-md border border-border-default bg-card px-3 text-base text-text-primary outline-none focus:border-brand/60 focus:ring-2 focus:ring-brand/20 disabled:opacity-60" disabled={submitting} inputMode="numeric" min={1} max={2_147_483_647} onChange={(event) => { metadataEdited.current.budget = true; setTimeBudgetMinutes(event.target.value); setBudgetSaved(false); setMetadataErrors(current => ({ ...current, budget: null })) }} step={1} type="number" value={timeBudgetMinutes} /><span className="shrink-0 text-sm text-text-secondary">分</span></div>
-            <button aria-label="目安を保存" className="mt-3 inline-flex h-11 w-full items-center justify-center gap-2 rounded-md border border-border-default bg-card px-3 text-sm font-medium text-text-secondary hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:cursor-not-allowed disabled:opacity-50" disabled={submitting || !budgetDirty} onClick={() => void saveTimeBudget()} type="button"><Save aria-hidden className="h-4 w-4" />保存する</button>
+            <button aria-label="目安を保存" className="action-primary mt-3 w-full" disabled={submitting || !budgetDirty} onClick={() => void saveTimeBudget()} type="button"><Save aria-hidden className="h-4 w-4" />保存する</button>
             {metadataErrors.budget && <p id={`${metadataErrorId}-budget`} className="mt-2 text-sm text-status-failed" role="alert">{metadataErrors.budget}</p>}
             <p className="mt-2 text-xs text-text-secondary" role="status">{budgetDirty ? "未保存の変更があります" : budgetSaved ? "目安を保存しました" : `${task.time_budget_minutes} 分`}</p>
           </Property>
@@ -688,7 +686,7 @@ function TaskDetailContent({
                 </span>
               ))}
               <button
-                className="relative inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-xs font-medium text-text-muted before:absolute before:-inset-2 before:content-[''] transition-colors hover:bg-hover hover:text-text-primary"
+                className="action-secondary action-compact"
                 onClick={() => setLabelEditorOpen((current) => !current)}
                 type="button"
               >
@@ -706,7 +704,7 @@ function TaskDetailContent({
                   placeholder="ラベル名"
                   value={labelText}
                 />
-                <button className="h-11 rounded-md bg-sidebar-active px-2.5 md:h-8 text-xs font-medium text-text-primary transition-colors hover:bg-hover disabled:cursor-not-allowed disabled:opacity-60" disabled={submitting || !labelText.trim()} type="submit">追加</button>
+                <button className="action-primary action-compact" disabled={submitting || !labelText.trim()} type="submit">追加</button>
               </form>
             )}
           </Property>

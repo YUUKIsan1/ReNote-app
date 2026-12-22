@@ -89,7 +89,7 @@ export function ProjectInviteClient({ token }: { token: string }) {
             <div className="mt-6">
               {signedIn ? (
                 <button
-                  className="inline-flex h-10 w-full items-center justify-center rounded-lg bg-brand text-sm font-medium text-brand-foreground transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-60"
+                  className="action-primary w-full"
                   disabled={joining}
                   onClick={() => void join()}
                   type="button"
@@ -98,7 +98,7 @@ export function ProjectInviteClient({ token }: { token: string }) {
                 </button>
               ) : (
                 <Link
-                  className="inline-flex h-10 w-full items-center justify-center rounded-lg bg-brand text-sm font-medium text-brand-foreground transition-colors hover:bg-brand-hover"
+                  className="action-primary w-full"
                   href={loginHref}
                 >
                   ログインして参加
@@ -114,7 +114,7 @@ export function ProjectInviteClient({ token }: { token: string }) {
               {error}
             </p>
             <Link
-              className="inline-flex h-10 w-full items-center justify-center rounded-lg border border-border-default text-sm font-medium text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
+              className="action-secondary w-full"
               href="/projects"
             >
               プロジェクト一覧へ

@@ -120,7 +120,7 @@ export function GoogleCalendarPanel({ dateKey }: Props) {
         <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
           <p className="text-sm text-status-failed" role="alert">{panelState.statusLabel}</p>
           <button
-            className="inline-flex h-8 items-center rounded-md border border-border-default px-3 text-xs font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+            className="action-secondary"
             onClick={retry}
             type="button"
           >
@@ -131,7 +131,7 @@ export function GoogleCalendarPanel({ dateKey }: Props) {
         <>
           <p className="mt-3 text-sm text-text-secondary">{panelState.statusLabel}</p>
           <button
-            className="mt-3 inline-flex h-9 items-center rounded-md bg-brand px-3 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:opacity-60"
+            className="action-primary mt-3"
             disabled={busy}
             onClick={() => void connect()}
             type="button"
@@ -152,7 +152,7 @@ export function GoogleCalendarPanel({ dateKey }: Props) {
             />
           </label>
           <button
-            className="mt-3 inline-flex h-9 items-center px-1 text-xs font-semibold text-text-muted transition-colors hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:opacity-60"
+            className="action-danger mt-3"
             disabled={busy}
             onClick={() => void disconnect()}
             type="button"
@@ -165,7 +165,7 @@ export function GoogleCalendarPanel({ dateKey }: Props) {
                 ReNote の予定を Google カレンダーに書き戻すには、新しい権限での再接続が必要です。
               </p>
               <button
-                className="mt-2 inline-flex h-8 items-center rounded-md border border-border-default px-3 text-xs font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:opacity-60"
+                className="action-secondary mt-2"
                 disabled={busy}
                 onClick={() => void connect()}
                 type="button"

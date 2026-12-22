@@ -142,7 +142,7 @@ export function PublicPostClient({ slug }: { slug: string }) {
             <div className="flex flex-wrap items-center gap-2">
               {canDelete ? (
                 <button
-                  className="inline-flex h-9 items-center gap-1.5 rounded-md border border-status-failed/40 px-3 text-sm font-semibold text-status-failed transition-colors hover:bg-status-failed/10 disabled:opacity-50"
+                  className="action-danger"
                   disabled={deleting}
                   onClick={() => void handleDelete()}
                   type="button"

@@ -172,7 +172,7 @@ export function TaskDetailDialog({
           <button
             ref={closeButtonRef}
             aria-label="閉じる"
-            className={`grid h-11 w-11 shrink-0 place-items-center ${taskModal ? "rounded-full bg-white/5" : "rounded-md"} text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 ${layer === "bot" ? "absolute left-2 sm:left-4" : "md:h-9 md:w-9"}`}
+            className={`action-icon shrink-0 ${layer === "bot" ? "absolute left-2 sm:left-4" : ""}`}
             disabled={saving}
             onClick={() => void requestClose()}
             type="button"

@@ -19,7 +19,7 @@ import type { DocumentItem } from "@/types/document"
 import type { ProjectDetail } from "@/types/project"
 import type { Task } from "@/types/task"
 
-export const PROJECT_CONTROL = "inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-lg border border-border-default px-3 text-sm font-medium text-text-primary hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+export const PROJECT_CONTROL = "action-secondary"
 export type ProjectCollection<T> = { items: T[]; loading: boolean; error: "access" | "temporary" | "created" | null }
 type ProjectData = {
   projectId: string; owner: string; collectionsEnabled: boolean; project: ProjectDetail | null; error: string | null

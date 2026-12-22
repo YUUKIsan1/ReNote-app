@@ -62,7 +62,7 @@ export function ChannelPicker({
         {allowCreate && (
           <Link
             href="/channels/new"
-            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border-default px-3 text-xs font-medium text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
+            className="action-secondary action-compact"
           >
             <Plus className="h-3.5 w-3.5" />
             新規
@@ -96,7 +96,7 @@ export function ChannelPicker({
             {allowCreate && (
               <Link
                 href="/channels/new"
-                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border-default px-3 text-xs font-medium text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
+                className="action-secondary action-compact"
               >
                 <Plus className="h-3.5 w-3.5" />
                 追加

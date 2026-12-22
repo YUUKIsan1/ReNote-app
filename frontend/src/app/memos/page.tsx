@@ -212,7 +212,7 @@ export default function MemosPage() {
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-md border border-status-failed/30 bg-status-failed/10 p-3 text-sm text-status-failed">
           <p>{loadError}</p>
           <button
-            className="inline-flex min-h-11 min-w-11 items-center justify-center font-semibold text-brand hover:underline md:min-h-0 md:min-w-0"
+            className="action-secondary"
             onClick={() => void loadMemos()}
             type="button"
           >
@@ -245,7 +245,7 @@ export default function MemosPage() {
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
           <span className="text-xs text-text-muted">⌘/Ctrl + Enter で保存</span>
           <button
-            className="inline-flex h-11 items-center gap-2 rounded-lg bg-brand px-4 md:h-10 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-50"
+            className="action-primary"
             disabled={!draft.trim() || saving}
             onClick={() => void handleQuickMemoSubmit()}
             type="button"
@@ -273,7 +273,7 @@ export default function MemosPage() {
         ) : reading ? (
           <article className="mt-5">
             <button
-              className="inline-flex min-h-11 min-w-11 items-center justify-center text-xs font-semibold text-text-secondary hover:text-text-primary md:min-h-0 md:min-w-0"
+              className="action-secondary"
               onClick={() => setReadingId(null)}
               type="button"
             >
@@ -284,7 +284,7 @@ export default function MemosPage() {
               {formatMemoTimestamp(reading.created_at)}
             </time>
             <button
-              className="mt-6 inline-flex min-h-11 min-w-11 items-center justify-center text-xs font-semibold text-status-failed hover:underline disabled:opacity-50 md:min-h-0 md:min-w-0"
+              className="action-danger mt-6"
               disabled={deleting}
               onClick={() => void handleDeleteReading()}
               type="button"

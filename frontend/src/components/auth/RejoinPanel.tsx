@@ -36,7 +36,7 @@ export function RejoinPanel({ nextPath }: { nextPath: string }) {
 
       <div className="grid gap-3">
         <button
-          className="inline-flex h-12 items-center justify-center rounded-xl bg-brand px-4 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:cursor-not-allowed disabled:opacity-60"
+          className="action-primary"
           disabled={pending}
           onClick={rejoin}
           type="button"
@@ -44,7 +44,7 @@ export function RejoinPanel({ nextPath }: { nextPath: string }) {
           アカウントを作り直す
         </button>
         <button
-          className="inline-flex h-12 items-center justify-center rounded-xl border border-border-default bg-card px-4 text-sm font-semibold text-text-secondary transition-colors hover:border-text-muted hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:cursor-not-allowed disabled:opacity-60"
+          className="action-secondary"
           disabled={pending}
           onClick={backToLogin}
           type="button"

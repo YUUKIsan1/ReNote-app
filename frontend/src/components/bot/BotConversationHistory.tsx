@@ -3,12 +3,10 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react"
 import { apiFetchForOwner } from "@/lib/api/client"
 import { conversationItems, type ConversationTurn } from "@/lib/bot/conversations"
-import { BOT_BUTTON } from "@/lib/bot/contracts"
 import { canRetryWake, knownWake, requestIsOpen, requestDisconnected, historyStateLabel, DISCONNECTED_GUIDE, REISSUED_NOTICE, wakeMessage } from "@/lib/bot/requests"
 import Link from "./BotRequestLink"
 import { BotRequestPendingGuide } from "./BotRequestPendingGuide"
 
-const secondary = `${BOT_BUTTON} border border-border-default text-text-secondary hover:bg-hover hover:text-text-primary`
 const dateLabel = (value: string) => new Date(value).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })
 type Thread = { requests: ConversationTurn[]; truncated: boolean }
 
@@ -65,8 +63,8 @@ export function BotConversationHistory({ listDetail = false, owner, rows, trunca
   const reachable = rows.filter(row => requestIsOpen(row.state, row.expires_at) && !requestDisconnected(row))
   const latestWake = knownWake(rows.find(row => row.id === latest?.id)?.wake_state)
   return <section aria-labelledby={titleId} className="space-y-3">
-    {listDetail && openRoot && <button type="button" className={secondary} disabled={locked} onClick={() => { setOpenRoot(null); setReplying(false); setActionError(null) }}>履歴一覧に戻る</button>}
-    <div className="flex flex-wrap items-center justify-between gap-2"><h3 ref={detailTitle} tabIndex={-1} id={titleId} className="text-sm font-semibold text-text-primary">{listDetail ? openRoot ? "依頼・返信" : "履歴一覧" : "依頼の履歴"}</h3><button type="button" className={secondary} disabled={locked || loading || replying} onClick={() => { setActionError(null); onRefresh(); setRefresh(value => value + 1) }}>履歴を再取得</button></div>
+    {listDetail && openRoot && <button type="button" className="action-secondary" disabled={locked} onClick={() => { setOpenRoot(null); setReplying(false); setActionError(null) }}>履歴一覧に戻る</button>}
+    <div className="flex flex-wrap items-center justify-between gap-2"><h3 ref={detailTitle} tabIndex={-1} id={titleId} className="text-sm font-semibold text-text-primary">{listDetail ? openRoot ? "依頼・返信" : "履歴一覧" : "依頼の履歴"}</h3><button type="button" className="action-secondary" disabled={locked || loading || replying} onClick={() => { setActionError(null); onRefresh(); setRefresh(value => value + 1) }}>履歴を再取得</button></div>
     {error && <p role="alert" className="text-sm text-status-failed">{error}</p>}
     {showGuide && !listDetail && reachable.length > 0 && <BotRequestPendingGuide notificationAccepted={reachable.every(row => row.wake_state === "accepted")} />}
     {listDetail && openRoot && !displayed.length && <p role="status" className="text-sm text-text-secondary">この依頼は最新の一覧にありません。「履歴一覧に戻る」から確認してください。</p>}
@@ -83,25 +81,25 @@ export function BotConversationHistory({ listDetail = false, owner, rows, trunca
             <span className="block text-xs text-brand">{expanded ? "往復を閉じる" : "依頼・返信を見る"}</span>
           </button>}
           {expanded && <div className="space-y-4 border-t border-border-default p-3" aria-busy={loading}>
-            {listDetail && <Link className={secondary} href={item.source_href}>対象の{item.source_kind === "task" ? "タスク" : "ドキュメント"}を開く</Link>}
+            {listDetail && <Link className="action-secondary" href={item.source_href}>対象の{item.source_kind === "task" ? "タスク" : "ドキュメント"}を開く</Link>}
             {loading && <p role="status" className="text-sm text-text-secondary">往復を確認しています…</p>}
             {threadError && <p role="alert" className="text-sm text-status-failed">{threadError}</p>}
             {thread?.truncated && <p className="text-xs leading-5 text-text-muted">最新50件を表示しています。保持期間を過ぎた依頼は表示されません。</p>}
             <ol className="space-y-4">{thread?.requests.map(turn => <li key={turn.id} className="space-y-3">
               <div className="rounded-lg border border-border-default p-3"><p className="text-xs font-semibold text-text-secondary">あなたの依頼 · {dateLabel(turn.created_at)}</p><p className="mt-2 whitespace-pre-wrap break-words text-sm leading-6 text-text-primary">{turn.instruction}</p>{turn.due_at && <p className="mt-2 text-xs text-text-muted">完了希望: {dateLabel(turn.due_at)}</p>}<p className="mt-2 text-xs text-text-secondary">{historyStateLabel(turn)}</p></div>
-              {turn.state === "completed" && <div className="ml-3 space-y-2 rounded-lg bg-hover p-3"><p className="text-xs font-semibold text-brand">Botからの返信</p>{turn.result_available === false ? <p className="text-sm text-text-secondary">返信先のドキュメントは削除されたか、表示できません。</p> : <>{turn.result_title && <p className="text-sm font-medium text-text-primary">{turn.result_title}</p>}{turn.result_text && <p className="whitespace-pre-wrap break-words text-sm leading-6 text-text-primary">{turn.result_text}</p>}{turn.result_text_truncated && <p className="text-xs text-text-muted">本文の一部です。全文は結果から確認できます。</p>}{turn.result_href && <Link className={secondary} href={turn.result_href}>結果を開く</Link>}</>}</div>}
+              {turn.state === "completed" && <div className="ml-3 space-y-2 rounded-lg bg-hover p-3"><p className="text-xs font-semibold text-brand">Botからの返信</p>{turn.result_available === false ? <p className="text-sm text-text-secondary">返信先のドキュメントは削除されたか、表示できません。</p> : <>{turn.result_title && <p className="text-sm font-medium text-text-primary">{turn.result_title}</p>}{turn.result_text && <p className="whitespace-pre-wrap break-words text-sm leading-6 text-text-primary">{turn.result_text}</p>}{turn.result_text_truncated && <p className="text-xs text-text-muted">本文の一部です。全文は結果から確認できます。</p>}{turn.result_href && <Link className="action-secondary" href={turn.result_href}>結果を開く</Link>}</>}</div>}
             </li>)}</ol>
             {latest && requestIsOpen(latest.state, latest.expires_at) && <div className="space-y-3">
               {disconnected && reissued === latest.id
                 ? <p role="status" className="text-sm text-text-primary">{REISSUED_NOTICE}</p>
                 : <p className="text-sm leading-6 text-text-secondary">{disconnected ? DISCONNECTED_GUIDE : "Botからの返信を待っています。「履歴を再取得」で状態を確認できます。"}</p>}
               <div className="flex flex-wrap gap-2">
-                {disconnected && reissued !== latest.id && !replying && <button type="button" className={secondary} disabled={locked || loading} onClick={() => setReplying(true)}>出し直す</button>}
-                <button type="button" className={secondary} disabled={locked || loading} onClick={() => void actOnRequest(latest.id, "cancel")}>依頼を取り消す</button>
-                {!disconnected && latestWake && canRetryWake(latestWake) && <button type="button" className={secondary} disabled={locked || loading} onClick={() => void actOnRequest(latest.id, "wake")}>通知を再送する</button>}
+                {disconnected && reissued !== latest.id && !replying && <button type="button" className="action-secondary" disabled={locked || loading} onClick={() => setReplying(true)}>出し直す</button>}
+                <button type="button" className="action-danger" disabled={locked || loading} onClick={() => void actOnRequest(latest.id, "cancel")}>依頼を取り消す</button>
+                {!disconnected && latestWake && canRetryWake(latestWake) && <button type="button" className="action-secondary" disabled={locked || loading} onClick={() => void actOnRequest(latest.id, "wake")}>通知を再送する</button>}
               </div>
             </div>}
-            {!legacy && latest?.state === "completed" && latest.operation === "create_document_draft" && !replying && <button type="button" className={`${BOT_BUTTON} w-full bg-brand text-brand-foreground hover:bg-brand-hover`} disabled={locked || loading} onClick={() => setReplying(true)}>続けて依頼する</button>}
+            {!legacy && latest?.state === "completed" && latest.operation === "create_document_draft" && !replying && <button type="button" className="action-primary w-full" disabled={locked || loading} onClick={() => setReplying(true)}>続けて依頼する</button>}
             {latest && replying && (disconnected || (!legacy && latest.state === "completed" && latest.operation === "create_document_draft")) &&
               renderReply(latest, () => {
                 if (disconnected) setReissued(latest.id)

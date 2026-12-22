@@ -106,7 +106,7 @@ export function AvatarPicker({
       </div>
       {avatarUrl && (
         <button
-          className="inline-flex h-8 w-fit items-center gap-1.5 rounded-md px-2 text-xs font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
+          className="action-danger w-fit"
           disabled={disabled || uploading}
           onClick={() => onChange("")}
           type="button"

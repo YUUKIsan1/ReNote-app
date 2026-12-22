@@ -7,8 +7,6 @@ import { createLoginPath } from "@/lib/auth/redirects"
 import { createSupabaseBrowserClient } from "@/lib/supabase/client"
 import { joinCalendarInvite, previewCalendarInvite, type CalendarInvitePreview } from "@/lib/api/calendar"
 
-const primary = "mt-5 flex min-h-12 w-full items-center justify-center rounded-lg bg-brand px-4 font-semibold text-brand-foreground hover:bg-brand-hover focus-visible:ring-2 focus-visible:ring-brand disabled:opacity-50"
-
 export function CalendarInviteClient({ token }: { token: string }) {
   const router = useRouter()
   const [invite, setInvite] = useState<CalendarInvitePreview | null>(null)
@@ -53,7 +51,7 @@ export function CalendarInviteClient({ token }: { token: string }) {
       <h1 className="text-2xl font-semibold text-text-primary">予定ラベルへの招待</h1>
       <section className="mt-5 rounded-xl border border-border-default bg-card p-5 text-sm leading-6 text-text-secondary">
         {guest ? (
-          <Link className={primary} href={createLoginPath(`/calendar-list-invites/${encodeURIComponent(token)}`)}>
+          <Link className="action-primary mt-5 w-full" href={createLoginPath(`/calendar-list-invites/${encodeURIComponent(token)}`)}>
             ログインして招待を確認
           </Link>
         ) : invite ? (
@@ -61,13 +59,13 @@ export function CalendarInviteClient({ token }: { token: string }) {
             <h2 className="break-words text-lg font-semibold text-text-primary">{invite.name}</h2>
             <p className="mb-4 break-all">@{invite.owner_name} の予定ラベル</p>
             {invite.already_member ? (
-              <Link className={primary} href="/calendar">カレンダーを開く</Link>
+              <Link className="action-primary mt-5 w-full" href="/calendar">カレンダーを開く</Link>
             ) : invite.full ? (
               <p>無料で共有できるのは2人までです</p>
             ) : (
               <>
                 <p>参加すると、このラベルに入れた予定は非公開でもお互いにタイトルと説明が見えます。編集できるのは自分が作った予定だけです。</p>
-                <button className={primary} disabled={joining} onClick={join} type="button">
+                <button className="action-primary mt-5 w-full" disabled={joining} onClick={join} type="button">
                   {joining ? "参加しています…" : "参加する"}
                 </button>
               </>

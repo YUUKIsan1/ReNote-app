@@ -18,7 +18,7 @@ export function ContactOptionsDialog() {
     <>
       <button
         aria-haspopup="dialog"
-        className="inline-flex h-10 items-center justify-center gap-2 rounded-md bg-brand px-4 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+        className="action-primary"
         onClick={() => setOpen(true)}
         type="button"
       >
@@ -39,7 +39,7 @@ export function ContactOptionsDialog() {
                     目的に合うGoogle Formを新しいタブで開きます。
                   </p>
                 </div>
-                <Button aria-label="閉じる" onPress={() => setOpen(false)} size="sm" variant="ghost">
+                <Button className="action-secondary" aria-label="閉じる" onPress={() => setOpen(false)} size="sm" variant="ghost">
                   閉じる
                 </Button>
               </Modal.Header>

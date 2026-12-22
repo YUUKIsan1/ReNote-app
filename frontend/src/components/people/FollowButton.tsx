@@ -67,7 +67,7 @@ export function FollowButton({
   if (!signedIn) {
     return (
       <button
-        className="inline-flex h-9 items-center gap-2 rounded-md bg-brand px-3 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover"
+        className="action-primary"
         onClick={() => openRegisterGate(guestRegisterReturnPath(pathname || `/u/${username}`))}
         type="button"
       >
@@ -83,7 +83,7 @@ export function FollowButton({
     return (
       <div>
         <button
-          className="inline-flex h-9 items-center gap-2 rounded-md border border-border-default px-3 text-sm font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary disabled:opacity-50"
+          className="action-secondary"
           disabled={busy}
           onClick={async () => {
             const followeeId = relation.followee_id
@@ -116,7 +116,7 @@ export function FollowButton({
   return (
     <div>
       <button
-        className="inline-flex h-9 items-center gap-2 rounded-md bg-brand px-3 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover disabled:opacity-50"
+        className="action-primary"
         disabled={busy || relationLoading || (!publicId && !username)}
         onClick={() => {
           setBusy(true)

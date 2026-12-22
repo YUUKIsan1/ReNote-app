@@ -44,7 +44,7 @@ export function GoogleLoginButton({ nextPath = "/dashboard" }: { nextPath?: stri
   return (
     <div className="space-y-3">
       <button
-        className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-brand px-4 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-60"
+        className="action-primary w-full"
         disabled={loading}
         onClick={signInWithGoogle}
         type="button"

@@ -145,7 +145,7 @@ export function HomePreviewBoard({
         </div>
         <button
           aria-label="ビューを追加"
-          className="grid h-11 w-11 md:h-9 md:w-9 shrink-0 place-items-center rounded-full bg-card text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
+          className="action-icon shrink-0"
           onClick={() => setCatalogOpen(true)}
           type="button"
         >
@@ -153,7 +153,7 @@ export function HomePreviewBoard({
         </button>
         <button
           aria-label="ホームを整理"
-          className="grid h-11 w-11 md:h-9 md:w-9 shrink-0 place-items-center rounded-full bg-card text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
+          className="action-icon shrink-0"
           onClick={() => setOrganizing(true)}
           type="button"
         >
@@ -165,7 +165,7 @@ export function HomePreviewBoard({
         <div className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-status-failed/30 bg-status-failed/10 px-3 py-2 text-sm text-status-failed">
           <p>{saveError}</p>
           <button
-            className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center text-xs font-semibold underline md:min-h-0 md:min-w-0"
+            className="action-secondary shrink-0"
             onClick={() => persist(config)}
             type="button"
           >
@@ -228,7 +228,7 @@ function EmptyHome({ onArrange }: { onArrange: () => void }) {
         今日使うビューを一つ置きます。ビューを外しても、タスクやプロジェクトは削除されません。
       </p>
       <button
-        className="mt-6 inline-flex h-11 items-center justify-center rounded-lg bg-brand px-5 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover"
+        className="action-primary mt-6"
         onClick={onArrange}
         type="button"
       >
@@ -309,7 +309,7 @@ function HomeViewCatalog({
           </div>
           <button
             aria-label="閉じる"
-            className="grid h-11 w-11 md:h-9 md:w-9 place-items-center rounded-lg text-text-muted transition-colors hover:bg-hover hover:text-text-primary"
+            className="action-icon"
             onClick={onClose}
             type="button"
           >
@@ -330,14 +330,14 @@ function HomeViewCatalog({
               </p>
               <div className="mt-6 flex justify-end gap-2">
                 <button
-                  className="inline-flex h-11 items-center md:h-10 rounded-lg border border-border-default px-4 text-sm font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
+                  className="action-secondary"
                   onClick={() => setSelected(null)}
                   type="button"
                 >
                   戻る
                 </button>
                 <button
-                  className="inline-flex h-11 items-center md:h-10 rounded-lg bg-brand px-4 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover"
+                  className="action-primary"
                   onClick={() => onAdd(definition.type)}
                   type="button"
                 >
@@ -412,14 +412,14 @@ function ProjectRequiredBody({ onBack, onClose }: { onBack: () => void; onClose:
       </p>
       <div className="mt-6 grid gap-2">
         <Link
-          className="inline-flex h-11 items-center justify-center rounded-lg bg-brand px-4 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover"
+          className="action-primary"
           href="/projects"
           onClick={onClose}
         >
           新しいプロジェクトをつくる
         </Link>
         <button
-          className="inline-flex h-11 items-center justify-center rounded-lg border border-border-default px-4 text-sm font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
+          className="action-secondary"
           onClick={onBack}
           type="button"
         >
@@ -470,7 +470,7 @@ function HomeOrganizeSheet({
           </div>
           <button
             aria-label="閉じる"
-            className="grid h-11 w-11 md:h-9 md:w-9 place-items-center rounded-lg text-text-muted transition-colors hover:bg-hover hover:text-text-primary"
+            className="action-icon"
             onClick={onClose}
             type="button"
           >
@@ -491,7 +491,7 @@ function HomeOrganizeSheet({
                   <p className="mt-0.5 text-xs text-text-muted">先頭固定</p>
                 </div>
                 <button
-                  className="inline-flex min-h-11 min-w-11 items-center justify-center text-xs font-semibold text-text-secondary hover:text-text-primary md:min-h-0 md:min-w-0"
+                  className="action-secondary action-compact"
                   onClick={() => onEdit(view.id, draft)}
                   type="button"
                 >
@@ -508,7 +508,7 @@ function HomeOrganizeSheet({
               <div className="flex flex-col gap-1">
                 <button
                   aria-label={`${view.label}を左へ`}
-                  className="grid h-11 w-11 md:h-8 md:w-8 place-items-center rounded-md text-text-secondary hover:bg-hover disabled:opacity-40"
+                  className="action-icon"
                   disabled={index === 0}
                   onClick={() => setDraft(moveHomeView(draft, view.id, -1))}
                   type="button"
@@ -517,7 +517,7 @@ function HomeOrganizeSheet({
                 </button>
                 <button
                   aria-label={`${view.label}を右へ`}
-                  className="grid h-11 w-11 md:h-8 md:w-8 place-items-center rounded-md text-text-secondary hover:bg-hover disabled:opacity-40"
+                  className="action-icon"
                   disabled={index === customViews.length - 1}
                   onClick={() => setDraft(moveHomeView(draft, view.id, 1))}
                   type="button"
@@ -530,7 +530,7 @@ function HomeOrganizeSheet({
                 <p className="mt-0.5 text-xs text-text-muted">{HOME_VIEW_CATALOG[view.type].title}</p>
               </div>
               <button
-                className="inline-flex min-h-11 min-w-11 items-center justify-center text-xs font-semibold text-text-secondary hover:text-text-primary md:min-h-0 md:min-w-0"
+                className="action-secondary action-compact"
                 onClick={() => onEdit(view.id, draft)}
                 type="button"
               >
@@ -541,14 +541,14 @@ function HomeOrganizeSheet({
         </div>
         <div className="flex justify-end gap-2 border-t border-border-default px-5 py-4">
           <button
-            className="inline-flex h-11 items-center md:h-10 rounded-lg border border-border-default px-4 text-sm font-semibold text-text-secondary hover:bg-hover hover:text-text-primary"
+            className="action-secondary"
             onClick={onClose}
             type="button"
           >
             取り消し
           </button>
           <button
-            className="inline-flex h-11 items-center md:h-10 rounded-lg bg-brand px-4 text-sm font-semibold text-brand-foreground hover:bg-brand-hover"
+            className="action-primary"
             onClick={() => onSave(draft)}
             type="button"
           >
@@ -613,7 +613,7 @@ function HomeViewEditor({
           </div>
           <button
             aria-label="閉じる"
-            className="grid h-11 w-11 md:h-8 md:w-8 place-items-center rounded-md text-text-muted transition-colors hover:bg-hover hover:text-text-primary"
+            className="action-icon"
             onClick={onClose}
             type="button"
           >
@@ -686,7 +686,7 @@ function HomeViewEditor({
           {saveError && (
             <div className="mb-3 flex items-center justify-between gap-3 text-sm text-status-failed">
               <p>{saveError}</p>
-              <button className="text-xs font-semibold underline" onClick={onRetry} type="button">
+              <button className="action-secondary" onClick={onRetry} type="button">
                 再試行
               </button>
             </div>
@@ -694,14 +694,14 @@ function HomeViewEditor({
           {confirmDelete ? (
             <div className="flex justify-end gap-2">
               <button
-                className="inline-flex h-11 items-center md:h-10 rounded-lg border border-border-default px-4 text-sm font-semibold text-text-secondary hover:bg-hover hover:text-text-primary"
+                className="action-secondary"
                 onClick={() => setConfirmDelete(false)}
                 type="button"
               >
                 取り消し
               </button>
               <button
-                className="inline-flex h-11 items-center md:h-10 rounded-lg border border-status-failed/30 px-4 text-sm font-semibold text-status-failed hover:bg-status-failed/10"
+                className="action-danger"
                 onClick={onDelete}
                 type="button"
               >
@@ -709,11 +709,11 @@ function HomeViewEditor({
               </button>
             </div>
           ) : (
-            <div className="flex items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 {canDelete && (
                   <button
-                    className="text-sm font-semibold text-status-failed hover:underline"
+                    className="action-danger"
                     onClick={() => setConfirmDelete(true)}
                     type="button"
                   >
@@ -721,16 +721,16 @@ function HomeViewEditor({
                   </button>
                 )}
               </div>
-              <div className="flex gap-2">
+              <div className="ml-auto flex gap-2">
                 <button
-                  className="inline-flex h-11 items-center md:h-10 rounded-lg border border-border-default px-4 text-sm font-semibold text-text-secondary hover:bg-hover hover:text-text-primary"
+                  className="action-secondary"
                   onClick={onClose}
                   type="button"
                 >
                   取り消し
                 </button>
                 <button
-                  className="inline-flex h-11 items-center md:h-10 rounded-lg bg-brand px-4 text-sm font-semibold text-brand-foreground hover:bg-brand-hover"
+                  className="action-primary"
                   onClick={() =>
                     onSave({
                       ...draft,

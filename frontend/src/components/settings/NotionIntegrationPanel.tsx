@@ -228,7 +228,7 @@ export function NotionIntegrationPanel() {
           <div className="flex flex-wrap gap-2">
             {tokenConnectionEnabled ? (
               <button
-                className="inline-flex h-9 items-center gap-2 rounded-md bg-brand px-3 text-xs font-semibold text-brand-foreground transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-60"
+                className="action-primary"
                 disabled={saving || !accessTokenDraft.trim()}
                 onClick={() => void handleConnectWithToken()}
                 type="button"
@@ -238,11 +238,7 @@ export function NotionIntegrationPanel() {
               </button>
             ) : null}
             <button
-              className={`inline-flex h-9 items-center gap-2 rounded-md px-3 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
-                tokenConnectionEnabled
-                  ? "border border-border-default text-text-secondary hover:bg-hover"
-                  : "bg-brand text-brand-foreground hover:bg-brand-hover"
-              }`}
+              className={tokenConnectionEnabled ? "action-secondary" : "action-primary"}
               disabled={saving}
               onClick={() => void handleOAuthConnect()}
               type="button"
@@ -293,7 +289,7 @@ export function NotionIntegrationPanel() {
           )}
           <div className="flex flex-wrap gap-2">
             <button
-              className="inline-flex h-9 items-center gap-2 rounded-md bg-brand px-3 text-xs font-semibold text-brand-foreground transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-60"
+              className="action-primary"
               disabled={saving}
               onClick={() => void handleSaveSettings()}
               type="button"
@@ -301,7 +297,7 @@ export function NotionIntegrationPanel() {
               設定を保存
             </button>
             <button
-              className="inline-flex h-9 items-center gap-2 rounded-md border border-border-default px-3 text-xs font-semibold text-text-secondary transition-colors hover:bg-hover disabled:cursor-not-allowed disabled:opacity-60"
+              className="action-secondary"
               disabled={syncing || !syncEnabledDraft || !databaseIdDraft.trim()}
               onClick={() => void handleSyncNow()}
               type="button"
@@ -314,7 +310,7 @@ export function NotionIntegrationPanel() {
               今すぐ同期
             </button>
             <button
-              className="inline-flex h-9 items-center gap-2 rounded-md border border-border-default px-3 text-xs font-semibold text-text-secondary transition-colors hover:bg-hover disabled:cursor-not-allowed disabled:opacity-60"
+              className="action-danger"
               disabled={saving}
               onClick={() => void handleDisconnect()}
               type="button"

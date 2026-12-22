@@ -556,7 +556,7 @@ export function ProjectBoardClient({ projectId }: { projectId: string }) {
                 </div>
                 <button
                   aria-label="閉じる"
-                  className="grid h-11 w-11 shrink-0 place-items-center rounded-md text-text-muted md:h-8 md:w-8 transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+                  className="action-icon shrink-0"
                   onClick={() => {
                     setDraftLaneLabels(laneLabels)
                     setBoardSettingsError(null)
@@ -596,7 +596,7 @@ export function ProjectBoardClient({ projectId }: { projectId: string }) {
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                   <button
-                    className="inline-flex h-11 items-center justify-center rounded-md px-3 md:h-9 text-sm font-medium text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+                    className="action-secondary"
                     onClick={() => {
                       setDraftLaneLabels(laneLabels)
                       setBoardSettingsError(null)
@@ -607,7 +607,7 @@ export function ProjectBoardClient({ projectId }: { projectId: string }) {
                     閉じる
                   </button>
                   <button
-                    className="inline-flex h-11 items-center justify-center rounded-md bg-sidebar-active px-3 md:h-9 text-sm font-semibold text-text-primary transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:cursor-not-allowed disabled:opacity-60"
+                    className="action-primary"
                     disabled={boardSettingsSaving}
                     onClick={() => void handleBoardSettingsSave()}
                     type="button"
@@ -676,7 +676,7 @@ function BoardQuickCreate({
       )}
       {error && <p className="mt-2 text-xs text-status-failed">{error}</p>}
       <button
-        className="mt-2 inline-flex h-11 w-full items-center justify-center gap-2 rounded-md bg-sidebar-active px-3 md:h-9 text-sm font-semibold text-text-primary transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:cursor-not-allowed disabled:opacity-60"
+        className="action-primary mt-2 w-full"
         disabled={disabled || !valid || title.trim().length === 0}
         type="submit"
       >

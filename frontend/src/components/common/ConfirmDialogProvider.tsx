@@ -86,10 +86,10 @@ export function ConfirmDialogProvider({ children }: { children: ReactNode }) {
                 <p className="text-sm leading-6 text-text-secondary">{pending?.description}</p>
               </AlertDialog.Body>
               <AlertDialog.Footer>
-                <Button onPress={() => settle(false)} variant="secondary">
+                <Button className="action-secondary" onPress={() => settle(false)} variant="secondary">
                   キャンセル
                 </Button>
-                <Button onPress={() => settle(true)} variant="danger">
+                <Button className="action-danger" onPress={() => settle(true)} variant="danger">
                   {pending?.confirmLabel ?? "削除する"}
                 </Button>
               </AlertDialog.Footer>

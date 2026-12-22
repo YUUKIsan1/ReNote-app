@@ -29,7 +29,7 @@ export default function Error({
       )}
       <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
         <button
-          className="inline-flex h-10 items-center justify-center rounded-md bg-brand px-4 text-sm font-semibold text-white transition-colors hover:bg-brand-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+          className="action-secondary"
           onClick={reset}
           type="button"
         >

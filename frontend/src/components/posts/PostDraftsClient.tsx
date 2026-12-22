@@ -176,14 +176,14 @@ function PostCard({
           <time>{formatDocumentTime(document.generated_at)}</time>
         </span>
         <Link
-          className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border-default px-2.5 font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
+          className="action-secondary action-compact"
           href={`/posts/${document.id}/edit`}
         >
           <Pencil className="h-3.5 w-3.5" />
           編集
         </Link>
         <button
-          className="inline-flex h-9 items-center gap-1.5 rounded-md border border-status-failed/40 px-2.5 font-semibold text-status-failed transition-colors hover:bg-status-failed/10 disabled:opacity-50"
+          className="action-danger"
           disabled={deleting}
           onClick={onDelete}
           type="button"

@@ -121,7 +121,7 @@ export function PeoplePageClient() {
           </p>
         </div>
         <button
-          className="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-lg bg-brand px-4 text-sm font-medium text-brand-foreground transition-colors hover:bg-brand-hover focus:outline-none focus:ring-2 focus:ring-brand/50"
+          className="action-primary shrink-0"
           onClick={() => setDialogOpen(true)}
           type="button"
         >
@@ -175,7 +175,7 @@ export function PeoplePageClient() {
             </label>
             <button
               aria-label="Peopleを更新"
-              className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-border-default md:h-9 md:w-9 text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus:outline-none focus:ring-2 focus:ring-brand/50 disabled:cursor-not-allowed disabled:opacity-40"
+              className="action-icon shrink-0"
               disabled={refreshing}
               onClick={() => {
                 setNotice(null)
@@ -285,7 +285,7 @@ function RecommendationCard({
         {error && <p className="mt-1 text-xs text-status-failed">{error}</p>}
       </div>
       <button
-        className="inline-flex h-11 shrink-0 items-center rounded-md bg-brand px-3 text-xs md:h-8 font-semibold text-brand-foreground transition-colors hover:bg-brand-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/50 disabled:cursor-not-allowed disabled:opacity-40"
+        className="action-primary shrink-0 action-compact"
         disabled={busy || (!person.public_id && !person.username)}
         onClick={() => void follow()}
         type="button"
@@ -439,7 +439,7 @@ function PersonRow({
         <div className="flex items-center justify-end gap-2">
           {activeView === "following" && (
             <button
-              className="inline-flex h-11 items-center justify-center rounded-lg px-3 text-xs font-medium md:h-8 text-text-secondary transition-colors hover:bg-hover hover:text-status-failed focus:outline-none focus:ring-2 focus:ring-brand/50 disabled:cursor-not-allowed disabled:opacity-40"
+              className="action-danger action-compact"
               disabled={busy}
               onClick={() => onUnfollow(person)}
               type="button"

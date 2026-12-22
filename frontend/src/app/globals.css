@@ -111,6 +111,78 @@ a {
   touch-action: manipulation;
 }
 
+/* Shared by native buttons, action links and HeroUI dialog buttons.
+   Keep width and placement with the parent. Long labels may wrap. */
+@layer components {
+  :is(.action-primary, .action-secondary, .action-danger, .action-icon, .action-icon-primary, .action-icon-danger) {
+    @apply inline-flex max-w-full items-center justify-center gap-2 rounded-lg border border-transparent text-center text-sm font-semibold leading-5 whitespace-normal transition-colors;
+    overflow-wrap: anywhere;
+    height: auto;
+
+    &:is(:disabled, [data-disabled="true"], [aria-disabled="true"]) {
+      @apply cursor-not-allowed opacity-50;
+    }
+
+    &:focus-visible {
+      @apply outline-2 outline-offset-2 outline-brand;
+    }
+  }
+
+  :is(.action-primary, .action-secondary, .action-danger) {
+    @apply min-h-12 px-3 py-2 md:min-h-10 md:py-1.5;
+    min-width: min(6rem, 100%);
+  }
+
+  /* Menu rows share the same hierarchy, but align to the menu edge. */
+  .action-menu, .action-menu-danger {
+    @apply flex min-h-11 w-full items-center gap-2 rounded-md px-3 py-2 text-left text-sm font-medium text-text-primary hover:bg-hover disabled:opacity-50 md:min-h-10;
+  }
+
+  .action-menu-danger {
+    @apply text-status-failed hover:bg-status-failed/10;
+  }
+
+  /* Narrow toolbars retain the same type size and touch height. */
+  .action-compact {
+    @apply min-w-11 px-2;
+  }
+
+  :is(.action-icon, .action-icon-primary, .action-icon-danger) {
+    @apply size-11 shrink-0 p-0 md:size-9;
+  }
+
+  .action-primary, .action-icon-primary {
+    @apply bg-brand text-brand-foreground;
+    --action-hover: var(--color-brand-hover);
+  }
+
+  .action-secondary {
+    @apply border-border-default bg-card text-text-secondary;
+    --action-hover: var(--color-hover);
+  }
+
+  .action-danger {
+    @apply border-status-failed/40 bg-status-failed/10 text-status-failed;
+    --action-hover: color-mix(in srgb, var(--color-status-failed) 18%, transparent);
+  }
+
+  .action-icon {
+    @apply bg-transparent text-text-secondary;
+    --action-hover: var(--color-hover);
+  }
+
+  .action-icon-danger {
+    @apply bg-transparent text-status-failed;
+    --action-hover: color-mix(in srgb, var(--color-status-failed) 10%, transparent);
+  }
+
+  @media (hover: hover) {
+    :is(.action-primary, .action-secondary, .action-danger, .action-icon, .action-icon-primary, .action-icon-danger):hover:not(:disabled, [data-disabled="true"], [aria-disabled="true"]) {
+      background-color: var(--action-hover);
+    }
+  }
+}
+
 /* iOS auto-zooms on focused controls below 16px and keeps the zoom across
    client-side navigations. Only controls explicitly styled small are raised
    to 16px — large inputs (e.g. document titles) and inherited sizes keep
@@ -290,19 +362,9 @@ html[data-splash-skip="1"] .app-splash {
 .glass-action {
   position: relative;
   isolation: isolate;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.5rem;
-  border-radius: 999px;
-  color: var(--color-brand-foreground);
-  font-weight: 600;
-  background-color: var(--color-brand);
   box-shadow: inset 0 1px 1px rgb(255 255 255 / 55%), inset 0 -1px 1px rgb(0 0 0 / 15%);
 }
-.glass-action:not(:disabled):hover { background-color: var(--color-brand-hover); }
-.glass-action:focus-visible { outline: 2px solid var(--color-brand); outline-offset: 3px; }
-.glass-action:disabled { cursor: not-allowed; opacity: 0.5; }
+
 
 .search-glass {
   top: max(0.75rem, env(safe-area-inset-top));

@@ -283,7 +283,7 @@ function FocusSetup({
       </label>
 
       <button
-        className="mt-6 inline-flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-brand px-4 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-50"
+        className="action-primary mt-6 w-full"
         disabled={saving}
         onClick={onStart}
         type="button"
@@ -309,8 +309,6 @@ function FocusCompleted({
   streak: number
 }) {
   const minutes = Math.max(1, Math.round(elapsedSeconds / 60))
-  const outlineButton =
-    "inline-flex h-11 w-full items-center justify-center gap-2 rounded-lg border border-border-default px-4 text-sm font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
 
   return (
     <div className="w-full max-w-lg text-center">
@@ -328,24 +326,24 @@ function FocusCompleted({
 
       <div className="mt-8 grid gap-2">
         <Link
-          className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-brand px-4 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover"
+          className="action-primary w-full"
           href="/journal"
           onClick={onClose}
         >
           <NotebookPen aria-hidden className="h-4 w-4" />
           今日のジャーナルを書く
         </Link>
-        <button className={outlineButton} onClick={onQuickMemo} type="button">
+        <button className="action-secondary w-full" onClick={onQuickMemo} type="button">
           <StickyNote aria-hidden className="h-4 w-4" />
           クイックメモを残す
         </button>
-        <button className={outlineButton} onClick={onRestart} type="button">
+        <button className="action-secondary w-full" onClick={onRestart} type="button">
           <Play aria-hidden className="h-4 w-4" />
           もう一度Focusする
         </button>
       </div>
       <button
-        className="mt-4 inline-flex h-9 items-center rounded-md px-3 text-sm text-text-muted transition-colors hover:bg-hover hover:text-text-primary"
+        className="action-secondary mt-4"
         onClick={onClose}
         type="button"
       >
@@ -475,7 +473,7 @@ function ActiveTimer({
       </div>
 
       <button
-        className="mt-6 inline-flex h-9 items-center gap-2 rounded-md px-3 text-sm text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
+        className="action-secondary mt-6"
         onClick={onQuickMemo}
         type="button"
       >

@@ -77,7 +77,7 @@ export function ShareAppLink() {
           </p>
         </div>
         <button
-          className="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-lg bg-brand px-4 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover"
+          className="action-secondary shrink-0"
           onClick={() => {
             void shareApp()
           }}

@@ -36,7 +36,7 @@ function ScheduleScreenHeader({ date }: { date: string }) {
     <header className="flex items-center gap-3 border-b border-border-default pb-5">
       <Link
         aria-label="カレンダーへ戻る"
-        className="grid h-10 w-10 shrink-0 place-items-center rounded-md border border-border-default text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+        className="action-icon shrink-0"
         href={`/calendar?date=${date}`}
       >
         <ChevronLeft aria-hidden className="h-4 w-4" />
@@ -61,7 +61,7 @@ function ScreenHeader({
     <header className="flex items-start gap-4 border-b border-border-default pb-5">
       <Link
         aria-label="カレンダーへ戻る"
-        className="grid h-10 w-10 shrink-0 place-items-center rounded-md border border-border-default text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+        className="action-icon shrink-0"
         href={`/calendar?date=${date}`}
       >
         <ChevronLeft aria-hidden className="h-4 w-4" />
@@ -295,7 +295,7 @@ export function ScheduleCreationScreen({ initialDate }: { initialDate?: string }
             </div>
           </section>
           <button
-            className="h-12 w-full rounded-md bg-brand text-sm font-semibold text-brand-foreground hover:bg-brand-hover disabled:opacity-50"
+            className="action-primary w-full"
             disabled={!canSave || saving}
             type="submit"
           >
@@ -495,7 +495,7 @@ export function MeetCreationScreen({ initialDate }: { initialDate?: string }) {
                     value={candidateInput}
                   />
                   <button
-                    className="h-10 rounded-md border border-border-default px-4 text-sm font-semibold text-text-secondary hover:bg-hover"
+                    className="action-secondary action-compact"
                     onClick={addCandidate}
                     type="button"
                   >
@@ -539,13 +539,13 @@ export function MeetCreationScreen({ initialDate }: { initialDate?: string }) {
           </section>
           <div className="flex justify-end gap-2">
             <Link
-              className="inline-flex h-10 items-center rounded-md px-4 text-sm font-semibold text-text-secondary hover:bg-hover"
+              className="action-secondary"
               href={`/calendar?date=${date}`}
             >
               キャンセル
             </Link>
             <button
-              className="h-10 rounded-md bg-brand px-5 text-sm font-semibold text-brand-foreground hover:bg-brand-hover disabled:opacity-50"
+              className="action-primary"
               disabled={!canSave || saving}
               type="submit"
             >

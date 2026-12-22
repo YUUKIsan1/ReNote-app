@@ -367,14 +367,14 @@ export function TodayHome() {
         </div>
         <div className="flex items-center gap-2">
           <Link
-            className="inline-flex h-11 items-center md:h-9 gap-1.5 rounded-md bg-brand px-3 text-sm font-semibold text-white transition-colors hover:bg-brand-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+            className="action-primary action-compact"
             href={`/calendar/events/new?date=${todayKey}`}
           >
             <CalendarPlus aria-hidden className="h-4 w-4" />
             予定を追加
           </Link>
           <Link
-            className="inline-flex h-11 items-center md:h-9 rounded-md border border-border-default px-3 text-sm font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+            className="action-secondary action-compact"
             href={`/calendar?date=${todayKey}`}
           >
             カレンダーで開く
@@ -478,7 +478,7 @@ export function TodayHome() {
               <p className="text-sm text-text-muted">今日の作業はまだありません。</p>
               <Link
                 data-glass-host=""
-                className="glass-action mt-4 h-11 px-5 text-sm"
+                className="action-primary glass-action mt-4"
                 href="/tasks/new"
               >
                 <ActionGlass />
@@ -593,7 +593,7 @@ function TaskRow({
       </div>
       <button
         aria-label={`${task.title} を完了する`}
-        className="inline-flex h-11 shrink-0 items-center gap-1 rounded-md bg-brand px-2.5 text-xs font-semibold text-white md:h-8 transition-colors hover:bg-brand-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:opacity-50"
+        className="action-primary shrink-0 action-compact"
         disabled={completing}
         onClick={onComplete}
         type="button"

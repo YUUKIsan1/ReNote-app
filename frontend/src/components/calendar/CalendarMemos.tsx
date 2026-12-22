@@ -8,7 +8,6 @@ import { deleteMemo, updateMemo } from "@/lib/api/memos"
 import type { CalendarEventItem, CalendarList } from "@/types/calendar"
 
 const stamp = new Intl.DateTimeFormat("ja-JP", { dateStyle: "short", timeStyle: "short" })
-const action = "min-h-11 rounded-md px-3 text-sm font-semibold hover:bg-hover focus-visible:ring-2 focus-visible:ring-brand disabled:opacity-50"
 
 function unavailable(error: unknown) {
   return error instanceof Error && "status" in error && (error.status === 404 || error.status === 503)
@@ -76,7 +75,7 @@ export function CalendarMemos({ kind, id }: CalendarMemoTarget) {
     <div className="min-w-0 text-sm text-text-secondary">
       {error && <p role="alert" className="text-status-failed">{error}</p>}
       {!notes && (error
-        ? <button type="button" className={action} onClick={() => { setError(""); setRevision(value => value + 1) }}>再読み込み</button>
+        ? <button type="button" className="action-secondary" onClick={() => { setError(""); setRevision(value => value + 1) }}>再読み込み</button>
         : <p role="status">読み込み中…</p>)}
       {notes && <>
         <p className="mb-2 text-xs leading-5 text-text-muted">
@@ -92,9 +91,9 @@ export function CalendarMemos({ kind, id }: CalendarMemoTarget) {
           rows={2}
           value={draft}
         />
-        <div className="mt-1 flex justify-end gap-1">
-          {editing && <button type="button" className={action} disabled={pending} onClick={reset}>キャンセル</button>}
-          <button type="button" className={`${action} text-brand`} disabled={pending || !draft.trim()} onClick={() => void save()}>
+        <div className="mt-3 flex flex-wrap justify-end gap-2">
+          {editing && <button type="button" className="action-secondary" disabled={pending} onClick={reset}>キャンセル</button>}
+          <button type="button" className="action-primary" disabled={pending || !draft.trim()} onClick={() => void save()}>
             {editing ? "変更を保存" : "メモを追加"}
           </button>
         </div>
@@ -107,13 +106,13 @@ export function CalendarMemos({ kind, id }: CalendarMemoTarget) {
                 <time dateTime={note.created_at}>{stamp.format(new Date(note.created_at))}</time>
               </div>
               <p className="mt-1 whitespace-pre-wrap leading-6 text-text-primary">{note.memo_text}</p>
-              {note.can_edit && <div className="flex justify-end">
-                <button type="button" className={action} disabled={pending || !!editing || !!draft} onClick={() => {
+              {note.can_edit && <div className="mt-2 flex flex-wrap justify-end gap-2">
+                <button type="button" className="action-secondary" disabled={pending || !!editing || !!draft} onClick={() => {
                   setEditing(note.id)
                   setDraft(note.memo_text)
                   editor.current?.focus()
                 }}>編集</button>
-                <button type="button" className={`${action} text-status-failed`} disabled={pending} onClick={() => void save(note.id)}>削除</button>
+                <button type="button" className="action-danger" disabled={pending} onClick={() => void save(note.id)}>削除</button>
               </div>}
             </li>
           ))}

@@ -188,7 +188,7 @@ function SignOut() {
       )}
       <div className="mt-3 grid grid-cols-2 gap-2">
         <Button
-          className="min-h-11 px-1 text-sm"
+          className="action-secondary"
           fullWidth
           isDisabled={isSigningOut}
           onPress={() => {
@@ -200,7 +200,7 @@ function SignOut() {
           キャンセル
         </Button>
         <Button
-          className="min-h-11 px-1 text-sm"
+          className="action-danger"
           fullWidth
           isDisabled={isSigningOut}
           onPress={() => void handleSignOut()}

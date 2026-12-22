@@ -62,7 +62,7 @@ export function ShareProfileLink({ username, className, compact = false }: Share
           {displayUrl}
         </code>
         <button
-          className="inline-flex h-9 shrink-0 items-center justify-center gap-2 rounded-lg border border-border-default px-3 text-sm font-medium text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
+          className="action-secondary shrink-0"
           onClick={() => {
             void copyLink()
           }}

@@ -44,7 +44,7 @@ export function SharedEventPanel({
             <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-text-muted">共有された予定</p>
             <h2 className="mt-2 text-lg font-semibold text-text-primary">{event.title}</h2>
           </div>
-          <button aria-label="閉じる" className="grid h-9 w-9 place-items-center rounded-md text-text-muted hover:bg-hover" onClick={onClose} type="button">
+          <button aria-label="閉じる" className="action-icon" onClick={onClose} type="button">
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -63,7 +63,7 @@ export function SharedEventPanel({
                 <li className="flex items-center justify-between gap-3" key={candidate}>
                   <span className="text-sm text-text-primary">{meetCandidateLabel(candidate)}</span>
                   {event.participant_response_status && onChooseSlot && <button
-                    className="inline-flex h-9 shrink-0 items-center gap-2 rounded-md bg-brand px-3 text-sm font-semibold text-white hover:bg-brand-hover disabled:opacity-50"
+                    className="action-primary shrink-0 action-compact"
                     disabled={creating}
                     onClick={() => onChooseSlot(candidate)}
                     type="button"
@@ -77,11 +77,11 @@ export function SharedEventPanel({
         )}
         <EventMemos event={event} />
         {event.participant_response_status && <div className="mt-5 flex justify-end gap-2">
-          <button className="inline-flex h-10 items-center gap-2 rounded-md border border-border-default px-4 text-sm font-semibold text-text-secondary hover:bg-hover disabled:opacity-50" disabled={creating || event.participant_response_status === "declined"} onClick={() => onRespond("declined")} type="button">
+          <button className="action-secondary" disabled={creating || event.participant_response_status === "declined"} onClick={() => onRespond("declined")} type="button">
             <X className="h-4 w-4" /> 辞退
           </button>
           {candidates.length === 0 && (
-            <button className="inline-flex h-10 items-center gap-2 rounded-md bg-brand px-4 text-sm font-semibold text-white hover:bg-brand-hover disabled:opacity-50" disabled={creating || event.participant_response_status === "accepted"} onClick={() => onRespond("accepted")} type="button">
+            <button className="action-primary" disabled={creating || event.participant_response_status === "accepted"} onClick={() => onRespond("accepted")} type="button">
               <Check className="h-4 w-4" /> 参加する
             </button>
           )}

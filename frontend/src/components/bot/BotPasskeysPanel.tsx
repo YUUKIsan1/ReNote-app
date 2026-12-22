@@ -3,7 +3,7 @@ import { useCallback, useEffect, useId, useRef, useState } from "react"
 import { ApiException, apiFetchForOwner } from "@/lib/api/client"
 import { createLoginPath } from "@/lib/auth/redirects"
 import { signOutAndRedirect } from "@/lib/auth/sign-out-client"
-import { BOT_BUTTON, isBotRequestId } from "@/lib/bot/contracts"
+import { isBotRequestId } from "@/lib/bot/contracts"
 import {
   createPasskey,
   getPasskey,
@@ -57,8 +57,6 @@ type Flow =
       last: boolean
       label: string
     }
-const secondary = `${BOT_BUTTON} border border-border-default hover:bg-hover`
-const primary = `${BOT_BUTTON} bg-brand text-brand-foreground hover:bg-brand-hover`
 export function BotPasskeysPanel({
   owner,
   returnRequest,
@@ -398,7 +396,7 @@ export function BotPasskeysPanel({
           type="button"
           disabled={busy}
           onClick={reloginToBots}
-          className={primary}
+          className="action-primary"
         >
           ログインし直す
         </button>
@@ -411,7 +409,7 @@ export function BotPasskeysPanel({
             setLoading(true)
             void run((signal) => load(signal))
           }}
-          className={secondary}
+          className="action-secondary"
         >
           設定を再取得
         </button>
@@ -425,7 +423,7 @@ export function BotPasskeysPanel({
             setError(null)
             void run((signal) => load(signal))
           }}
-          className={secondary}
+          className="action-secondary"
         >
           設定を再取得
         </button>
@@ -453,7 +451,7 @@ export function BotPasskeysPanel({
                     disabled={busy || !supported}
                     onClick={() => startRemove(key.id, `パスキー${index + 1}`)}
                     aria-label={`パスキー${index + 1}を削除`}
-                    className={secondary}
+                    className="action-danger"
                   >
                     削除
                   </button>
@@ -473,7 +471,7 @@ export function BotPasskeysPanel({
                 type="button"
                 disabled={busy}
                 onClick={start}
-                className={primary}
+                className="action-primary"
               >
                 {busy
                   ? "準備しています…"
@@ -563,7 +561,7 @@ export function BotPasskeysPanel({
                         flow.setup.mode === "enroll" &&
                         void copySetupKey(flow.setup.secret)
                       }
-                      className={secondary}
+                      className="action-secondary"
                     >
                       {copied ? "コピーしました" : "キーをコピー"}
                     </button>
@@ -588,7 +586,7 @@ export function BotPasskeysPanel({
                 disabled={busy}
                 className="min-h-11 w-full rounded-lg border border-border-default bg-primary px-3 py-3 text-base tracking-widest focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
               />
-              <button type="submit" disabled={busy} className={primary}>
+              <button type="submit" disabled={busy} className="action-primary">
                 {busy ? "コードを確認しています…" : "コードで確認"}
               </button>
               {flow.passwordFallback && (
@@ -603,7 +601,7 @@ export function BotPasskeysPanel({
                       startedAt: flow.startedAt,
                     })
                   }
-                  className={secondary}
+                  className="action-secondary"
                 >
                   パスワードで確認する
                 </button>
@@ -636,7 +634,7 @@ export function BotPasskeysPanel({
                 disabled={busy}
                 className="min-h-11 w-full rounded-lg border border-border-default bg-primary px-3 py-3 text-base focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
               />
-              <button type="submit" disabled={busy} className={primary}>
+              <button type="submit" disabled={busy} className="action-primary">
                 {busy ? "パスワードを確認しています…" : "パスワードで確認"}
               </button>
             </form>
@@ -650,7 +648,7 @@ export function BotPasskeysPanel({
                 type="button"
                 disabled={busy}
                 onClick={authorize}
-                className={primary}
+                className="action-primary"
               >
                 {busy ? "確認しています…" : "登録済みパスキーで確認"}
               </button>
@@ -665,7 +663,7 @@ export function BotPasskeysPanel({
                 type="button"
                 disabled={busy}
                 onClick={register}
-                className={primary}
+                className="action-primary"
               >
                 {busy ? "登録しています…" : "新しいパスキーを登録"}
               </button>
@@ -683,13 +681,13 @@ export function BotPasskeysPanel({
                 type="button"
                 disabled={busy}
                 onClick={remove}
-                className={secondary}
+                className="action-danger"
               >
                 {busy ? "削除しています…" : "パスキーで確認して削除"}
               </button>
             </>
           )}
-          <button type="button" onClick={cancel} className={secondary}>
+          <button type="button" onClick={cancel} className="action-secondary">
             設定を中止
           </button>
         </div>

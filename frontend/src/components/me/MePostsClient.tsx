@@ -138,7 +138,7 @@ export function MePostsClient() {
               </Link>
                 <button
                   aria-label="この投稿を削除"
-                  className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-status-failed/10 hover:text-status-failed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:opacity-50"
+                  className="action-icon-danger shrink-0"
                   disabled={deletingId === document.id}
                   onClick={() => void handleDelete(document)}
                   type="button"

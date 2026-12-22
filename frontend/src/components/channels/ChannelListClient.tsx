@@ -86,7 +86,7 @@ export function ChannelListClient() {
           <p className="mt-2 text-sm leading-6 text-text-muted">同じ目標の仲間と、今日の一歩に集中する</p>
         </div>
         <Link
-          className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-md bg-brand px-3 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+          className="action-primary shrink-0"
           href="/channels/new"
         >
           <Plus className="h-4 w-4" />
@@ -97,7 +97,7 @@ export function ChannelListClient() {
       {error && (
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-status-failed/30 bg-status-failed/10 p-4 text-sm text-status-failed">
           <p>{error}</p>
-          <button className="font-semibold text-brand hover:underline" onClick={load} type="button">
+          <button className="action-secondary" onClick={load} type="button">
             再試行
           </button>
         </div>
@@ -143,7 +143,7 @@ export function ChannelListClient() {
                 </div>
               </Link>
               <Link
-                className="mt-4 inline-flex h-11 w-full items-center justify-center gap-2 rounded-2xl bg-brand text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover"
+                className="action-primary mt-4 w-full"
                 href={`/channels/${featured.slug}/focus`}
               >
                 <Timer aria-hidden className="h-4 w-4" />

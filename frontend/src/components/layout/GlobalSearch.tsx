@@ -341,7 +341,7 @@ export function GlobalSearch({ compact = false, trigger: Trigger }: {
             <button
               aria-label="検索を閉じる"
               type="button"
-              className="h-11 shrink-0 rounded-full px-2 text-sm font-medium text-brand-light hover:bg-white/5"
+              className="action-secondary shrink-0 action-compact"
               onClick={() => dialogRef.current?.close()}
             >
               閉じる

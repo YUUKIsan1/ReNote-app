@@ -162,7 +162,7 @@ export function CalendarLabelSelector({
           <header className="sticky top-0 z-10 border-b border-border-default bg-card/95 backdrop-blur-xl">
             <div className="mx-auto grid h-14 w-full max-w-2xl grid-cols-[80px_1fr_80px] items-center px-4">
               <button
-                className="inline-flex h-10 items-center gap-1 justify-self-start rounded-md px-2 text-sm font-semibold text-text-secondary hover:bg-hover hover:text-text-primary"
+                className="action-secondary justify-self-start action-compact"
                 onClick={() => {
                   setSharingId(null)
                   setIsOpen(false)
@@ -176,7 +176,7 @@ export function CalendarLabelSelector({
               </button>
               <h2 className="text-center text-base font-semibold text-text-primary">予定ラベル</h2>
               <button
-                className="h-10 justify-self-end rounded-md px-3 text-sm font-semibold text-brand hover:bg-brand-muted"
+                className="action-secondary justify-self-end action-compact"
                 onClick={() => {
                   setSharingId(null)
                   setIsManaging((current) => !current)
@@ -220,7 +220,7 @@ export function CalendarLabelSelector({
                             <button
                               aria-expanded={sharingId === list.id}
                               aria-label={`${list.name}の共有設定`}
-                              className="min-h-11 shrink-0 rounded-md px-2 text-sm font-semibold text-brand hover:bg-brand-muted focus-visible:ring-2 focus-visible:ring-brand"
+                              className="action-secondary shrink-0 action-compact"
                               onClick={() => {
                                 setMode(null)
                                 setSharingId(sharingId === list.id ? null : list.id)
@@ -233,7 +233,7 @@ export function CalendarLabelSelector({
                           {isManaging && list.role !== "member" ? (
                             <button
                               aria-label={`${list.name}を編集`}
-                              className="grid h-9 w-9 place-items-center rounded-md text-text-muted hover:bg-hover hover:text-text-primary"
+                              className="action-icon"
                               onClick={() => openEdit(list)}
                               type="button"
                             >
@@ -263,7 +263,7 @@ export function CalendarLabelSelector({
 
             {allowCreate && (
               <button
-                className="mt-3 inline-flex h-12 w-full items-center justify-center gap-2 rounded-lg border border-dashed border-border-default text-sm font-semibold text-text-secondary transition-colors hover:border-brand/40 hover:bg-hover hover:text-text-primary"
+                className="action-secondary mt-3 w-full"
                 onClick={openCreate}
                 type="button"
               >
@@ -280,7 +280,7 @@ export function CalendarLabelSelector({
                   </h3>
                   <button
                     aria-label="入力を閉じる"
-                    className="grid h-8 w-8 place-items-center rounded-md text-text-muted hover:bg-hover hover:text-text-primary"
+                    className="action-icon"
                     onClick={() => setMode(null)}
                     type="button"
                   >
@@ -333,7 +333,7 @@ export function CalendarLabelSelector({
                   <div className="flex justify-between gap-2">
                     {mode === "edit" ? (
                       <button
-                        className="inline-flex h-10 items-center gap-2 rounded-md px-3 text-sm font-semibold text-status-failed transition-colors hover:bg-status-failed/10 disabled:opacity-50"
+                        className="action-danger"
                         disabled={submitting}
                         onClick={() => void deleteLabel()}
                         type="button"
@@ -345,7 +345,7 @@ export function CalendarLabelSelector({
                       <span />
                     )}
                     <button
-                      className="inline-flex h-10 items-center gap-2 rounded-md bg-brand px-4 text-sm font-semibold text-white transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-50"
+                      className="action-primary"
                       disabled={!name.trim() || submitting}
                       onClick={() => void (mode === "create" ? createLabel() : updateLabel())}
                       type="button"

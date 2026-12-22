@@ -29,10 +29,7 @@ export function ErrorReportLink({
 
   return (
     <a
-      className={
-        className ??
-        "inline-flex h-10 items-center justify-center gap-2 rounded-md border border-border-default px-4 text-sm font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
-      }
+      className={className ?? "action-secondary"}
       href={href}
       rel="noreferrer"
       target="_blank"

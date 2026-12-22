@@ -180,7 +180,7 @@ export function OAuthConsentClient({ details, initialError }: OAuthConsentClient
         {details && (
           <div className="mt-8 flex flex-col gap-3 sm:flex-row-reverse">
             <button
-              className="inline-flex h-10 flex-1 items-center justify-center rounded-lg bg-brand px-4 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/60 disabled:cursor-not-allowed disabled:opacity-60"
+              className="action-primary flex-1"
               disabled={decision !== null}
               onClick={() => void submitDecision("approve")}
               type="button"
@@ -188,7 +188,7 @@ export function OAuthConsentClient({ details, initialError }: OAuthConsentClient
               {decision === "approve" ? "接続しています..." : "接続を許可する"}
             </button>
             <button
-              className="inline-flex h-10 flex-1 items-center justify-center rounded-lg border border-border-default bg-card px-4 text-sm font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/60 disabled:cursor-not-allowed disabled:opacity-60"
+              className="action-secondary flex-1"
               disabled={decision !== null}
               onClick={() => void submitDecision("deny")}
               type="button"

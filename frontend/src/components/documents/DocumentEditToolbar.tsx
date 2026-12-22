@@ -242,7 +242,7 @@ export function DocumentEditToolbar({
           )
         })}
         <button
-          className="ml-auto inline-flex h-11 items-center justify-center gap-2 rounded-md bg-brand px-4 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-50"
+          className="action-primary ml-auto"
           aria-label={saveDisabled ? "保存（オフラインのため使えません）" : undefined}
           disabled={disabled || submitting || saveDisabled}
           type="submit"

@@ -126,7 +126,7 @@ export function MobileCalendarAgenda({
         <div className="flex min-w-0 items-center gap-1">
           <button
             aria-label={mode === "month" ? "前の月" : "前の週"}
-            className="grid h-11 w-11 shrink-0 place-items-center rounded-md text-text-secondary outline-none transition-colors hover:bg-hover hover:text-text-primary focus-visible:ring-2 focus-visible:ring-brand/40"
+            className="action-icon shrink-0"
             onClick={() => shift(-1)}
             type="button"
           >
@@ -137,7 +137,7 @@ export function MobileCalendarAgenda({
           </h2>
           <button
             aria-label={mode === "month" ? "次の月" : "次の週"}
-            className="grid h-11 w-11 shrink-0 place-items-center rounded-md text-text-secondary outline-none transition-colors hover:bg-hover hover:text-text-primary focus-visible:ring-2 focus-visible:ring-brand/40"
+            className="action-icon shrink-0"
             onClick={() => shift(1)}
             type="button"
           >
@@ -238,7 +238,7 @@ export function MobileCalendarAgenda({
                 <div className="mt-3">
                   <p className="text-sm text-status-failed">ジャーナルを読み込めませんでした</p>
                   <button
-                    className="mt-3 inline-flex h-11 items-center rounded-md border border-border-default px-3 text-sm font-semibold text-text-secondary outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-brand/40"
+                    className="action-secondary mt-3"
                     onClick={onRetryJournal}
                     type="button"
                   >

@@ -6,8 +6,6 @@ import { useConfirmDialog } from "@/components/common/ConfirmDialogProvider"
 import { getCalendarInvite, createCalendarInvite, revokeCalendarInvite, calendarMembers, removeCalendarMember, type CalendarMember } from "@/lib/api/calendar"
 import type { CalendarList } from "@/types/calendar"
 
-const secondary = "min-h-11 rounded-md px-3 text-sm font-semibold hover:bg-hover focus-visible:ring-2 focus-visible:ring-brand disabled:opacity-50"
-
 export function CalendarSharing({ list, onLeft, onChange }: {
   list: CalendarList
   onLeft: (replacement: CalendarList) => void
@@ -117,18 +115,18 @@ export function CalendarSharing({ list, onLeft, onChange }: {
               "リンクから1人が参加できます。このラベルの過去と今後の予定は、非公開でもタイトルと説明が相手に見えます。"}
           </p>
           {owner && !member && (
-            <button className={`${secondary} inline-flex items-center justify-center gap-2 bg-brand text-brand-foreground hover:bg-brand-hover`}
+            <button className="action-secondary"
               disabled={busy} onClick={() => run(copyLink)} type="button">
               <Copy aria-hidden className="h-4 w-4" />招待リンクをコピー
             </button>
           )}
           {owner && hasLink && (
-            <button className={`${secondary} border border-border-default`} disabled={busy} onClick={() => run(revoke)} type="button">
+            <button className="action-danger" disabled={busy} onClick={() => run(revoke)} type="button">
               招待リンクを無効にする
             </button>
           )}
           {member && (
-            <button className={`${secondary} text-status-failed`} disabled={busy} onClick={() => run(remove)} type="button">
+            <button className="action-danger" disabled={busy} onClick={() => run(remove)} type="button">
               {owner ? "メンバーを外す" : "退出"}
             </button>
           )}
@@ -136,7 +134,7 @@ export function CalendarSharing({ list, onLeft, onChange }: {
       ) : !error && <p role="status">共有状況を確認しています…</p>}
       {error && <div role="alert">
         <p className="text-status-failed">{error}</p>
-        <button className={secondary} onClick={() => { setError(""); setRevision(n => n + 1) }} type="button">再読み込み</button>
+        <button className="action-secondary" onClick={() => { setError(""); setRevision(n => n + 1) }} type="button">再読み込み</button>
       </div>}
       <p role="status" className="text-brand empty:hidden">{busy ? "処理中…" : notice}</p>
     </section>

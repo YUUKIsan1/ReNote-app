@@ -32,7 +32,7 @@ export function MobileHeader() {
       <div aria-hidden />
       {isGuest && (
         <button
-          className="inline-flex h-10 items-center justify-center justify-self-end rounded-lg bg-brand px-3 text-xs font-semibold text-white transition-colors hover:bg-brand-hover"
+          className="action-primary justify-self-end action-compact"
           onClick={() => openRegisterGate(guestRegisterReturnPath(pathname))}
           type="button"
         >

@@ -47,7 +47,7 @@ export function AccountWithdrawalSection() {
           </p>
         </div>
         <button
-          className="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-lg border border-status-failed/50 px-4 text-sm font-semibold text-status-failed transition-colors hover:bg-status-failed/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-status-failed/40"
+          className="action-danger shrink-0"
           onClick={() => setOpen(true)}
           type="button"
         >
@@ -61,7 +61,7 @@ export function AccountWithdrawalSection() {
           <section aria-describedby="account-withdrawal-description" aria-labelledby="account-withdrawal-title" aria-modal="true" className="w-full max-w-md rounded-2xl border border-border-default bg-card p-5 shadow-2xl sm:p-6" onClick={(event) => event.stopPropagation()} role="dialog">
             <div className="flex items-start justify-between gap-4">
               <span className="grid h-10 w-10 place-items-center rounded-xl bg-status-failed/10 text-status-failed"><AlertTriangle aria-hidden className="h-5 w-5" /></span>
-              <button aria-label="退会確認を閉じる" className="grid h-9 w-9 place-items-center rounded-lg text-text-muted transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40" disabled={submitting} onClick={close} type="button"><X aria-hidden className="h-4 w-4" /></button>
+              <button aria-label="退会確認を閉じる" className="action-icon" disabled={submitting} onClick={close} type="button"><X aria-hidden className="h-4 w-4" /></button>
             </div>
             <h3 className="mt-5 text-lg font-semibold text-text-primary" id="account-withdrawal-title">本当に退会しますか？</h3>
             <p className="mt-2 text-sm leading-6 text-text-secondary" id="account-withdrawal-description">
@@ -80,8 +80,8 @@ export function AccountWithdrawalSection() {
             </label>
             {error && <p className="mt-3 text-sm text-status-failed" role="alert">{error}</p>}
             <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-              <button className="inline-flex h-10 items-center justify-center rounded-lg px-4 text-sm font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40" disabled={submitting} onClick={close} type="button">キャンセル</button>
-              <button className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-status-failed px-4 text-sm font-semibold text-white transition-opacity disabled:cursor-not-allowed disabled:opacity-40" disabled={!canWithdraw} onClick={() => void withdraw()} type="button">
+              <button className="action-secondary" disabled={submitting} onClick={close} type="button">キャンセル</button>
+              <button className="action-danger" disabled={!canWithdraw} onClick={() => void withdraw()} type="button">
                 {submitting ? <Loader2 aria-hidden className="h-4 w-4 animate-spin" /> : <Trash2 aria-hidden className="h-4 w-4" />}
                 {submitting ? "退会処理中…" : "退会する"}
               </button>

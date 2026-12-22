@@ -168,7 +168,7 @@ function OnboardingDialog({
 
           <footer className="mt-8 flex items-center justify-between gap-3 border-t border-border-default pt-5">
             <button
-              className="inline-flex h-10 items-center gap-1.5 rounded-lg px-3 text-sm font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-0"
+              className="action-secondary"
               disabled={step === 0 || saving}
               onClick={() => {
                 setError(null)
@@ -181,7 +181,7 @@ function OnboardingDialog({
             </button>
             {step < STEPS.length - 1 ? (
               <button
-                className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-brand px-4 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-40"
+                className="action-primary"
                 disabled={!canContinue}
                 onClick={next}
                 type="button"
@@ -191,7 +191,7 @@ function OnboardingDialog({
               </button>
             ) : (
               <button
-                className="inline-flex h-10 items-center gap-2 rounded-lg bg-brand px-4 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-40"
+                className="action-primary"
                 disabled={saving}
                 onClick={() => void finish()}
                 type="button"

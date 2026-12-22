@@ -1,6 +1,5 @@
 "use client"
 
-
 import { useEffect, useState, type ComponentType } from "react";
 import {
   isSettingsSectionLinkActive,
@@ -831,7 +830,7 @@ export function TopBar() {
         </Link>
         <div className="flex min-w-0 flex-1 items-center justify-end gap-3 pl-6">
           <button
-            className="inline-flex h-8 shrink-0 items-center justify-center rounded-lg bg-brand px-3.5 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover"
+            className="action-primary shrink-0 action-compact"
             onClick={() => openRegisterGate(guestRegisterReturnPath(pathname))}
             type="button"
           >

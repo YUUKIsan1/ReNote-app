@@ -104,7 +104,7 @@ export function ProjectShell({ activeView, children, metadataLoading = false, on
           <ProjectDocumentCreate projectId={projectId} />
         ) : null}
       </div>
-      {detail?.error && <div role="alert" className="mt-4 space-y-2 text-sm text-status-failed"><p>{detail.error}</p><button className="min-h-11 rounded-lg border border-border-default px-3" onClick={detail.retry}>再取得する</button></div>}
+      {detail?.error && <div role="alert" className="mt-4 space-y-2 text-sm text-status-failed"><p>{detail.error}</p><button className="action-secondary" onClick={detail.retry}>再取得する</button></div>}
       <div className="mt-4">{children}</div>
       {detail?.project && <ProjectQuickMemoScope projectId={detail.projectId} projectName={detail.project.name} ownerId={detail.owner} />}
     </div>

@@ -282,7 +282,7 @@ function PublicPostsResults({
           {loadMoreError && <p className="mb-2 text-sm text-text-secondary">{loadMoreError}</p>}
           {hasMore && (
             <button
-              className="inline-flex h-9 items-center justify-center gap-2 rounded-md border border-border-default px-3 text-sm font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary disabled:cursor-wait disabled:opacity-60"
+              className="action-secondary"
               disabled={isLoadingMore}
               onClick={loadMore}
               type="button"

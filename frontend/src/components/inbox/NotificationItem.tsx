@@ -116,7 +116,7 @@ export function NotificationItem({ notification }: { notification: Notification 
                       ? markAsUnread(notification.id)
                       : markAsRead(notification.id),
                   )}
-                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-text-primary transition-colors hover:bg-hover"
+                  className="action-menu"
                 >
                   <RotateCcw aria-hidden="true" className="h-3.5 w-3.5 text-text-muted" />
                   {notification.is_read ? "未読に戻す" : "既読にする"}
@@ -125,7 +125,7 @@ export function NotificationItem({ notification }: { notification: Notification 
                   type="button"
                   role="menuitem"
                   onClick={stopAndClose(() => remove(notification.id))}
-                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-text-primary transition-colors hover:bg-hover"
+                  className="action-menu-danger"
                 >
                   <Trash2 aria-hidden="true" className="h-3.5 w-3.5 text-text-muted" />
                   削除する

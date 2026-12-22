@@ -1,5 +1,5 @@
 import Link from "next/link"
-import { BOT_BUTTON, isBotRequestId } from "@/lib/bot/contracts"
+import { isBotRequestId } from "@/lib/bot/contracts"
 import { ChannelScreenHeader } from "@/components/channels/ChannelScreenHeader"
 import { BotConnectionsPanel } from "@/components/bot/BotConnectionsPanel"
 export const dynamic = "force-dynamic"
@@ -29,7 +29,7 @@ export default async function BotSettingsPage({
         <Link
           href={`/oauth/bot/consent?request=${request}`}
           prefetch={false}
-          className={`${BOT_BUTTON} mt-6 w-full border border-border-default hover:bg-hover`}
+          className="action-secondary mt-6 w-full"
         >
           接続内容の確認に戻る
         </Link>

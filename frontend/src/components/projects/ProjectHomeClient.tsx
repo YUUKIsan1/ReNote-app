@@ -86,7 +86,7 @@ export function ProjectHomeClient() {
       <div className="mx-auto w-full max-w-[720px] px-4 py-6 sm:px-6 sm:py-8">
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-status-failed/30 bg-status-failed/10 p-3 text-sm text-status-failed">
           <p>{error}</p>
-          <button className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg px-3 font-semibold text-brand hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand" onClick={load} type="button">
+          <button className="action-secondary" onClick={load} type="button">
             再試行
           </button>
         </div>

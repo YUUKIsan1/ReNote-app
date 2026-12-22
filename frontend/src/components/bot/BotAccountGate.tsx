@@ -6,7 +6,6 @@ import { readFreshBrowserSessionUserId } from "@/lib/api/client"
 import { withTimeout } from "@/lib/async/with-timeout"
 import { createLoginPath } from "@/lib/auth/redirects"
 import { signOutAndRedirect } from "@/lib/auth/sign-out-client"
-import { BOT_BUTTON } from "@/lib/bot/contracts"
 
 export function BotAccountGate({
   children,
@@ -113,7 +112,7 @@ function VerifiedAccount({ owner, confirmAccount, children }: {
           ) : error ? (
             <div role="alert" className="space-y-3">
               <p className="text-sm leading-6">アカウントを確認できませんでした。再試行してください。</p>
-              <button type="button" className={`${BOT_BUTTON} border border-border-default hover:bg-hover`} onClick={() => {
+              <button type="button" className="action-secondary" onClick={() => {
                 setError(false)
                 setAttempt(value => value + 1)
               }}>再試行</button>
@@ -122,14 +121,14 @@ function VerifiedAccount({ owner, confirmAccount, children }: {
             <p role="status" className="text-sm text-text-secondary">接続するアカウントを確認しています…</p>
           )}
           {confirmAccount && email && !confirmed && !switching && (
-            <button type="button" className={`${BOT_BUTTON} w-full bg-brand text-brand-foreground hover:bg-brand-hover`} onClick={() => setConfirmed(true)}>
+            <button type="button" className="action-primary w-full" onClick={() => setConfirmed(true)}>
               このアカウントで続ける
             </button>
           )}
           <p className="text-sm leading-6 text-text-secondary">
             接続名を変えてもアカウントは変わりません。切り替え後は、接続元のアプリから新しく接続を始めてください。
           </p>
-          <button type="button" disabled={switching} className={`${BOT_BUTTON} w-full border border-border-default hover:bg-hover`} onClick={() => void switchAccount()}>
+          <button type="button" disabled={switching} className="action-secondary w-full" onClick={() => void switchAccount()}>
             {switching ? "アカウントを切り替えています…" : "別のアカウントに切り替える"}
           </button>
           {switchError && <p role="alert" className="text-sm leading-6">アカウントを切り替えられませんでした。再試行してください。</p>}

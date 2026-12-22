@@ -94,7 +94,7 @@ export function ProjectSettings({
           </div>
           {!editingName && (
             <button
-              className="inline-flex h-11 shrink-0 items-center rounded-lg border border-border-default px-3 text-sm font-medium text-text-secondary md:h-10 transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+              className="action-secondary shrink-0 action-compact"
               onClick={() => {
                 setName(savedName)
                 setEditingName(true)
@@ -126,7 +126,7 @@ export function ProjectSettings({
             </label>
             <div className="mt-3 flex flex-wrap justify-end gap-2">
               <button
-                className="inline-flex h-11 items-center rounded-lg border border-border-default px-4 text-sm font-medium text-text-secondary md:h-10 transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+                className="action-secondary"
                 disabled={saving || deleting}
                 onClick={() => {
                   setName(savedName)
@@ -137,7 +137,7 @@ export function ProjectSettings({
                 キャンセル
               </button>
               <button
-                className="inline-flex h-11 items-center gap-2 rounded-lg bg-brand px-4 text-sm font-semibold text-brand-foreground md:h-10 transition-colors hover:bg-brand-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:cursor-not-allowed disabled:opacity-50"
+                className="action-primary"
                 disabled={saving || deleting || !name.trim() || name.trim() === savedName}
                 type="submit"
               >
@@ -156,7 +156,7 @@ export function ProjectSettings({
         </p>
 
         <Button
-          className="mt-3 inline-flex h-11 items-center gap-2 rounded-lg border border-status-failed/40 px-4 text-sm font-medium text-status-failed md:h-10 transition-colors hover:bg-status-failed/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-status-failed/40"
+          className="action-danger mt-3"
           isDisabled={saving || deleting}
           onPress={() => void requestDelete()}
           variant="ghost"
@@ -179,7 +179,7 @@ export function ProjectSettings({
   return (
     <>
       <button
-        className="inline-flex h-11 items-center gap-2 rounded-md border border-border-default px-3 text-sm font-medium text-text-secondary md:h-9 transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+        className="action-secondary"
         onClick={() => {
           setName(savedName)
           setEditingName(false)
@@ -212,7 +212,7 @@ export function ProjectSettings({
                 </div>
                 <Button
                   aria-label="閉じる"
-                  className="h-11 md:h-9"
+                  className="action-secondary"
                   isDisabled={saving || deleting}
                   onPress={close}
                   size="sm"

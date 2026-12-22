@@ -5,7 +5,7 @@ export function OfflineRetryButton() {
     <button
       type="button"
       onClick={() => window.location.reload()}
-      className="inline-flex h-11 items-center justify-center rounded-lg bg-brand px-4 text-sm font-medium text-brand-foreground transition-colors hover:bg-brand-hover"
+      className="action-secondary"
     >
       再読み込み
     </button>

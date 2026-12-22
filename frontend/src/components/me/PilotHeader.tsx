@@ -59,14 +59,14 @@ export function PilotHeader({ data }: { data: MeData }) {
         <div className="flex flex-wrap items-center gap-2">
           <Link
             href={`/u/${username}`}
-            className="inline-flex h-9 items-center justify-center gap-2 rounded-lg border border-border-default px-3 text-sm font-medium text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
+            className="action-secondary"
           >
             <ExternalLink className="h-4 w-4" />
             公開プロフィール
           </Link>
           <Link
           href="/me/edit"
-          className="inline-flex h-9 items-center justify-center gap-2 rounded-lg border border-border-default px-3 text-sm font-medium text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
+          className="action-secondary"
         >
           <Pencil className="h-4 w-4" />
           編集

@@ -95,7 +95,7 @@ export function TodayTasksPage({ empty = false }: { empty?: boolean }) {
         <div className="py-8 text-center">
           <p className="text-sm text-text-secondary">今日の作業はありません。</p>
           <Link
-            className="mt-4 inline-flex h-10 items-center justify-center rounded-xl border border-border-default px-4 text-sm font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
+            className="action-secondary mt-4"
             href="/tasks/new"
           >
             作業を作成

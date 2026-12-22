@@ -68,7 +68,7 @@ function DescriptionEditor({
         {editing ? null : (
           <button
             aria-label="プロジェクトの説明を編集"
-            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-text-muted md:h-8 md:w-8 transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+            className="action-icon shrink-0"
             onClick={() => setEditing(true)}
             type="button"
           >

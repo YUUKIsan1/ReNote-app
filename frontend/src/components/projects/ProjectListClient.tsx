@@ -34,7 +34,7 @@ export function ProjectListClient({ initialProjects }: { initialProjects: Projec
         <h1 className="text-2xl font-semibold text-text-primary">プロジェクト</h1>
         <span aria-label={`${initialProjects.length}件`} className="rounded-lg bg-sidebar-active px-2 py-1 text-xs font-medium tabular-nums text-text-secondary">{initialProjects.length}</span>
       </div>
-      <Link className={`${CONTROL} shrink-0 bg-brand font-semibold text-brand-foreground hover:bg-brand-hover`} href="/projects?view=create"><Plus aria-hidden className="h-4 w-4" />新規作成</Link>
+      <Link className="action-primary shrink-0" href="/projects?view=create"><Plus aria-hidden className="h-4 w-4" />新規作成</Link>
     </header>
     <nav aria-label="プロジェクト一覧の表示" className="mt-4 flex w-fit gap-1 rounded-lg border border-border-default bg-card p-1">
       {[{ label: "リスト", href: "/projects?view=list", Icon: List, selected: !board }, { label: "ボード", href: "/projects?view=board", Icon: Columns2, selected: board }].map(({ label, href, Icon, selected }) => <Link aria-current={selected ? "page" : undefined} className={`${CONTROL} ${selected ? "bg-sidebar-active text-brand" : "text-text-secondary hover:bg-hover"}`} href={href} key={href}><Icon aria-hidden className="h-4 w-4" />{label}</Link>)}

@@ -221,12 +221,12 @@ export default function MeEditPage() {
         <div className="mt-6 flex justify-end gap-2">
           <Link
             href="/me"
-            className="inline-flex h-10 items-center rounded-lg border border-border-default px-4 text-sm font-medium text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
+            className="action-secondary"
           >
             キャンセル
           </Link>
           <button
-            className="inline-flex h-10 items-center rounded-lg bg-brand px-4 text-sm font-medium text-brand-foreground transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-40"
+            className="action-primary"
             disabled={!displayName.trim() || !username.trim() || pilotStatement.length > 80 || bio.length > 240 || saving}
             onClick={handleSave}
             type="button"

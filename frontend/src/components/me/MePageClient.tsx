@@ -199,7 +199,7 @@ export function MePageClient() {
               <p className="mt-1 truncate text-[13px] text-text-secondary">{handleLine}</p>
             </div>
             <Link
-              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg px-2 text-sm font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
+              className="action-secondary shrink-0 action-compact"
               href="/me/edit"
             >
               <Pencil aria-hidden className="h-3.5 w-3.5" />
@@ -241,7 +241,7 @@ export function MePageClient() {
         ) : activityLoadState === "error" ? (
           <div className="mt-3 rounded-xl border border-status-failed/30 bg-status-failed/10 px-4 py-4" role="alert">
             <p className="text-sm text-status-failed">Activityを読み込めませんでした</p>
-            <button className="mt-2 text-xs font-semibold text-brand hover:text-brand-hover" onClick={() => void Promise.all([loadJournal(), loadDocuments()])} type="button">
+            <button className="action-secondary mt-2" onClick={() => void Promise.all([loadJournal(), loadDocuments()])} type="button">
               再試行
             </button>
           </div>
@@ -281,7 +281,7 @@ export function MePageClient() {
           <ChevronRight aria-hidden className="h-4 w-4 text-text-muted" />
         </Link>
         {documentsLoadState === "error" ? (
-          <button className="mt-3 text-xs font-semibold text-brand hover:text-brand-hover" onClick={() => void loadDocuments()} type="button">
+          <button className="action-secondary mt-3" onClick={() => void loadDocuments()} type="button">
             投稿を再読み込み
           </button>
         ) : null}
@@ -312,7 +312,7 @@ function MonthStat({ label, loadState, onRetry, value }: { label: string; loadSt
       {loadState === "loading" ? (
         <div aria-label={`${label}を読み込み中`} className="mx-auto h-6 w-10 animate-pulse rounded-md bg-primary" role="status" />
       ) : loadState === "error" ? (
-        <button className="text-xs font-semibold text-brand hover:text-brand-hover" onClick={onRetry} type="button">
+        <button className="action-secondary" onClick={onRetry} type="button">
           再取得
         </button>
       ) : (

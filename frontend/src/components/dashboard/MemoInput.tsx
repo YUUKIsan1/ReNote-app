@@ -61,7 +61,7 @@ export function MemoInput({ compact }: Props) {
       onClick={() => void handleSubmit()}
       disabled={!text.trim() || submitting}
       type="button"
-      className="inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-xl bg-brand px-4 py-2 text-sm font-semibold text-[#0b0d0c] shadow-[0_8px_24px_rgba(130,213,170,0.12)] transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-40 md:min-h-10"
+      className="action-primary"
     >
       {submitting ? <Loader2 aria-hidden className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
       {submitting ? "保存中..." : "メモを保存"}

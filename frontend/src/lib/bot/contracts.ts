@@ -67,5 +67,3 @@ export function isBotRequestId(value: unknown): value is string {
     )
   )
 }
-export const BOT_BUTTON =
-  "inline-flex min-h-11 items-center justify-center rounded-lg px-4 py-3 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:cursor-not-allowed disabled:opacity-50"

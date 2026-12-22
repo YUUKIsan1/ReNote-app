@@ -8,7 +8,6 @@ import { fetchRegistrationSettings, saveRegistrationSettings, type RegistrationS
 import { ApiException } from "@/lib/api/client"
 
 const field = "h-11 w-full min-w-0 rounded-md border border-border-default bg-primary px-3 text-base text-text-primary focus:border-brand"
-const button = "inline-flex min-h-11 items-center justify-center gap-2 rounded-md border border-border-default px-3 font-semibold hover:bg-hover disabled:opacity-50"
 const stamp = new Intl.DateTimeFormat("ja-JP", { timeZone: "Asia/Tokyo", dateStyle: "short", timeStyle: "short" })
 
 export function EventRegistrationSettings({ id }: { id: string }) {
@@ -93,17 +92,17 @@ export function EventRegistrationSettings({ id }: { id: string }) {
           </label>
         </>}
         {!enabled && published && <p>公開を停止しても、これまでの申し込みは残ります。</p>}
-        {(enabled || published) && <button type="button" className={button} disabled={busy} onClick={save}>
+        {(enabled || published) && <button type="button" className={enabled ? "action-primary" : "action-danger"} disabled={busy} onClick={save}>
           {busy ? "保存中…" : !enabled ? "公開を停止する" : published ? "公開設定を保存" : "保存して公開する"}
         </button>}
         {published && <div className="flex flex-wrap gap-2">
-          <button type="button" className={button} onClick={copy}><Copy size={16} />公開URLをコピー</button>
-          <a href={path} target="_blank" rel="noreferrer" className={button}><Globe2 size={16} />公開ページ</a>
+          <button type="button" className="action-secondary" onClick={copy}><Copy size={16} />公開URLをコピー</button>
+          <a href={path} target="_blank" rel="noreferrer" className="action-secondary"><Globe2 size={16} />公開ページ</a>
         </div>}
         {saved.public_slug && <>
           <div className="flex items-center justify-between">
             <h3 className="font-semibold">参加者 {saved.attendees.length}{saved.capacity ? `/${saved.capacity}` : ""}人</h3>
-            <button type="button" disabled={busy} className={button} onClick={async () => {
+            <button type="button" disabled={busy} className="action-secondary" onClick={async () => {
               setBusy(true)
               try {
                 const { attendees } = await fetchRegistrationSettings(id)
@@ -125,7 +124,7 @@ export function EventRegistrationSettings({ id }: { id: string }) {
       </>}
       {message && <p role="status" className="text-brand">{message}</p>}
       {error && <p role="alert" className="text-status-failed">{error}</p>}
-      {!saved && error && <button type="button" className={button} onClick={() => { setError(""); setRevision(v => v + 1) }}>再読み込み</button>}
+      {!saved && error && <button type="button" className="action-secondary" onClick={() => { setError(""); setRevision(v => v + 1) }}>再読み込み</button>}
     </section>
   )
 }

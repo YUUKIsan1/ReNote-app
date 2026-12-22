@@ -114,13 +114,13 @@ export default async function LoginPage({
 
           <div className="mt-10 grid w-full gap-3">
             <Link
-              className="inline-flex h-12 items-center justify-center rounded-xl bg-brand px-4 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+              className="action-primary"
               href={modeHref("login")}
             >
               ログイン
             </Link>
             <Link
-              className="inline-flex h-12 items-center justify-center rounded-xl border border-border-default bg-card px-4 text-sm font-semibold text-text-secondary transition-colors hover:border-text-muted hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+              className="action-secondary"
               href={modeHref("signup")}
             >
               サインアップ

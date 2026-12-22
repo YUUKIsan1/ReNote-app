@@ -84,7 +84,7 @@ export function ProjectEmptyState() {
           {createError ? <p className="mt-3 text-sm text-status-failed">{createError}</p> : null}
 
           <button
-            className="mt-5 inline-flex h-12 w-full items-center justify-center rounded-lg bg-brand px-4 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-60"
+            className="action-primary mt-5 w-full"
             disabled={creating || projectName.trim().length === 0}
             type="submit"
           >

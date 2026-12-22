@@ -8,7 +8,7 @@ export function ProjectOverviewEmpty() {
       <h1 className="mt-3 text-base font-semibold text-text-primary">概要</h1>
       <p className="mt-2 text-sm text-text-secondary">作成されてません</p>
       <Link
-        className="mt-5 inline-flex h-10 items-center gap-2 rounded-md bg-brand px-4 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover"
+        className="action-primary mt-5"
         href="/projects?view=create"
       >
         <Plus className="h-4 w-4" />

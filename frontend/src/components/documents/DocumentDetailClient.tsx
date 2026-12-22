@@ -67,7 +67,7 @@ import { SlidePreview } from "@/components/documents/SlidePreview"
 import { useConfirmDialog } from "@/components/common/ConfirmDialogProvider"
 import { PageLoading } from "@/components/common/PageLoading"
 
-const menuActionClassName = "flex min-h-11 w-full items-center gap-2 rounded-md px-3 py-2 text-left text-sm font-medium text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:cursor-not-allowed disabled:opacity-50"
+const menuActionClassName = "action-menu"
 
 export function DocumentDetailClient({ documentId, projectId }: { documentId: string; projectId?: string }) {
   return <PrivateOwner>{owner => <OwnedDocumentDetail key={`${owner}:${documentId}`} owner={owner} documentId={documentId} projectId={projectId} />}</PrivateOwner>
@@ -421,9 +421,9 @@ function OwnedDocumentDetail({ documentId, projectId, owner }: { documentId: str
           {backLabel}
         </Link>
         <div className="flex min-w-0 flex-col items-start gap-2 sm:items-end">
-          <div className="flex w-full items-center justify-end gap-2">
+          <div className="flex w-full flex-wrap items-center justify-end gap-2">
             <Link
-              className={`inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-md px-4 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 ${isPostDocument ? "border border-border-default text-text-secondary hover:bg-hover hover:text-text-primary" : "bg-brand text-brand-foreground hover:bg-brand-hover"}`}
+              className="action-secondary action-compact shrink-0"
               href={editHref}
             >
               <Pencil aria-hidden className="h-4 w-4" />
@@ -431,7 +431,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner }: { documentId: str
             </Link>
             {isPostDocument && document.publication_status !== "published" && (
               <button
-                className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-md bg-brand px-3 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:cursor-not-allowed disabled:opacity-60"
+                className="action-primary shrink-0"
                 disabled={publishing || isOffline}
                 title={isOffline ? OFFLINE_ACTION_REASON : undefined}
                 onClick={() => void handlePublish()}
@@ -501,7 +501,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner }: { documentId: str
               )}
               <div className="mt-1 border-t border-border-default pt-1">
                 <button
-                  className="flex min-h-11 w-full items-center gap-2 rounded-md px-3 py-2 text-left text-sm font-medium text-status-failed transition-colors hover:bg-status-failed/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-status-failed/40 disabled:cursor-not-allowed disabled:opacity-50"
+                  className="action-menu-danger"
                   disabled={deleting || isOffline}
                   title={isOffline ? OFFLINE_ACTION_REASON : undefined}
                   onClick={handleDelete}
@@ -609,7 +609,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner }: { documentId: str
             </p>
             <div className="mt-3 flex flex-wrap gap-2">
               <button
-                className="inline-flex h-11 md:h-9 items-center justify-center gap-2 rounded-md bg-brand px-3 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-60"
+                className="action-primary action-compact"
                 disabled={shipping}
                 onClick={() => void handleShipOn(tokyoDateKey(new Date()))}
                 type="button"
@@ -619,7 +619,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner }: { documentId: str
               </button>
               {document.ship_on && (
                 <button
-                  className="inline-flex h-11 md:h-9 items-center justify-center rounded-md border border-border-default px-3 text-sm font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-60"
+                  className="action-secondary action-compact"
                   disabled={shipping}
                   onClick={() => void handleShipOn(null)}
                   type="button"
@@ -709,7 +709,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner }: { documentId: str
                 </p>
               ) : (
                 <button
-                  className="mt-4 inline-flex h-11 md:h-10 items-center gap-2 rounded-md bg-brand px-4 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-60"
+                  className="action-primary mt-4"
                   disabled={notionPushing}
                   onClick={() => void handlePushToNotion()}
                   type="button"
@@ -747,7 +747,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner }: { documentId: str
             </summary>
             <p className="mt-3 text-xs leading-6 text-text-secondary">保存済みの内容を書き出します。NotionにはPC・Web版の「設定 → インポート → Text &amp; Markdown」から取り込めます。</p>
             <button
-              className="mt-4 inline-flex h-11 md:h-9 items-center justify-center gap-2 rounded-md border border-border-default px-3 text-sm font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-60"
+              className="action-secondary mt-4"
               disabled={markdownLoading || isOffline}
               onClick={() => void handleMarkdownExport("preview")}
               type="button"
@@ -769,7 +769,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner }: { documentId: str
                 <p className="break-words text-xs font-semibold text-text-muted">{markdownExport.filename}</p>
                 <div className="mt-2 flex flex-wrap gap-2">
                   <button
-                    className="inline-flex h-11 md:h-8 items-center justify-center gap-2 rounded-md border border-border-default px-3 text-xs font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-60"
+                    className="action-secondary"
                     disabled={markdownLoading || isOffline}
                     onClick={() => void handleMarkdownExport("copy")}
                     type="button"
@@ -782,7 +782,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner }: { documentId: str
                     {markdownCopied ? "コピー済み" : "コピー"}
                   </button>
                   <button
-                    className="inline-flex h-11 md:h-8 items-center justify-center gap-2 rounded-md border border-border-default px-3 text-xs font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-60"
+                    className="action-secondary"
                     disabled={markdownLoading || isOffline}
                     onClick={() => void handleMarkdownExport("download")}
                     type="button"

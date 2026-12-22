@@ -210,7 +210,7 @@ function TaskEditor({
   const loadError = loadState === "failed" && (
     <div role="alert" className="rounded-lg border border-status-failed/30 bg-status-failed/10 p-5 text-sm text-status-failed">
       最新のタスクを読み込めませんでした。
-      <button type="button" className="min-h-11 px-2 underline" onClick={() => setLoadState("loading")}>
+      <button type="button" className="action-secondary" onClick={() => setLoadState("loading")}>
         再読み込み
       </button>
     </div>
@@ -418,7 +418,7 @@ function TaskEditor({
             承認状態や修正回数は、詳細画面の判断操作から更新します。
           </p>
           <button
-            className="inline-flex h-10 items-center justify-center gap-2 rounded-md bg-brand px-4 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-60"
+            className="action-primary"
             disabled={loadState !== "ready" || submitting || title.trim().length === 0}
             type="submit"
           >

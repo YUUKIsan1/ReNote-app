@@ -57,7 +57,7 @@ export function CrossInboxSection() {
       <div className="rounded-lg border border-border-default bg-card px-4 py-6 text-center">
         <p className="text-sm text-text-secondary">{error}</p>
         <button
-          className="mt-4 text-sm font-semibold text-brand transition-colors hover:text-brand-hover"
+          className="action-secondary mt-4"
           onClick={() => window.location.reload()}
           type="button"
         >
@@ -74,7 +74,7 @@ export function CrossInboxSection() {
       <div className="rounded-lg border border-border-default bg-card px-6 py-10 text-center">
         <p className="text-sm text-text-secondary">要判断のカードはありません</p>
         <Link
-          className="mt-4 inline-flex h-10 items-center gap-2 rounded-md bg-brand px-4 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover"
+          className="action-primary mt-4"
           href="/projects"
         >
           <Plus aria-hidden className="h-4 w-4" />

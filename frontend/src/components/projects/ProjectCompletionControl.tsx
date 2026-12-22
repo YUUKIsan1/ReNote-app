@@ -2,7 +2,7 @@
 
 import { useState } from "react"
 import { hasProjectCompletionState } from "@/lib/projects/overview-summary"
-import { PROJECT_CONTROL, useProjectDetail } from "./ProjectDetailProvider"
+import { useProjectDetail } from "./ProjectDetailProvider"
 
 export function ProjectCompletionControl() {
   const detail = useProjectDetail()
@@ -31,6 +31,6 @@ export function ProjectCompletionControl() {
 
   return <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
     {message && <p role={failed ? "alert" : "status"} className={`text-sm ${failed ? "text-status-failed" : "text-text-secondary"}`}>{message}</p>}
-    <button aria-busy={saving} className={`${PROJECT_CONTROL} shrink-0 ${completed ? "text-text-primary" : "border-brand bg-brand font-semibold text-brand-foreground hover:bg-brand-hover"}`} disabled={saving} onClick={() => void save()} type="button">{saving ? "保存中…" : completed ? "再開する" : "✓ 完了"}</button>
+    <button aria-busy={saving} className={completed ? "action-secondary shrink-0" : "action-primary shrink-0"} disabled={saving} onClick={() => void save()} type="button">{saving ? "保存中…" : completed ? "再開する" : "✓ 完了"}</button>
   </div>
 }

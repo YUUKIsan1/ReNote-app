@@ -238,7 +238,7 @@ function TodayTasksPreview({
           </p>
           {period === "today" && (
             <button
-              className="mt-5 inline-flex h-11 items-center justify-center rounded-xl bg-brand px-5 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover"
+              className="action-primary mt-5"
               onClick={openPicker}
               type="button"
             >
@@ -273,7 +273,7 @@ function TodayTasksPreview({
           <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
             {period === "today" && (
               <button
-                className="inline-flex min-h-11 min-w-11 items-center justify-center text-xs font-semibold text-text-secondary hover:text-text-primary md:min-h-0 md:min-w-0"
+                className="action-secondary action-compact"
                 onClick={openPicker}
                 type="button"
               >
@@ -400,7 +400,7 @@ function TodayTaskPicker({
           </div>
           <button
             aria-label="閉じる"
-            className="grid h-11 w-11 md:h-9 md:w-9 place-items-center rounded-lg text-text-muted hover:bg-hover hover:text-text-primary"
+            className="action-icon"
             onClick={onClose}
             type="button"
           >
@@ -415,7 +415,7 @@ function TodayTaskPicker({
           ) : error ? (
             <div className="py-8 text-center" role="alert">
               <p className="text-sm text-status-failed">{error}</p>
-              <button className="mt-4 inline-flex min-h-11 min-w-11 items-center justify-center text-sm font-semibold text-brand hover:text-brand-hover md:min-h-0 md:min-w-0" onClick={onRetry} type="button">
+              <button className="action-secondary mt-4" onClick={onRetry} type="button">
                 再試行
               </button>
             </div>
@@ -456,7 +456,7 @@ function TodayTaskPicker({
         </div>
         <div className="border-t border-border-default px-5 py-4">
           <button
-            className="inline-flex h-12 w-full items-center justify-center rounded-2xl bg-brand text-sm font-semibold text-brand-foreground hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-60"
+            className="action-primary w-full"
             disabled={loading || Boolean(error)}
             onClick={() => onSave(draft)}
             type="button"
@@ -508,7 +508,7 @@ function FocusPreview() {
             </h2>
           </div>
           <button
-            className="inline-flex h-11 shrink-0 md:h-9 items-center gap-1.5 rounded-lg bg-brand px-3 text-xs font-semibold text-brand-foreground transition-colors hover:bg-brand-hover"
+            className="action-primary shrink-0 action-compact"
             onClick={() => setShowTimer(true)}
             type="button"
           >
@@ -594,7 +594,7 @@ function ProjectPreview({
         </div>
         {selected && (
           <button
-            className="inline-flex min-h-11 min-w-11 items-center justify-center text-xs font-semibold text-text-secondary hover:text-text-primary md:min-h-0 md:min-w-0"
+            className="action-secondary action-compact"
             onClick={() => onPatchView({ ...view, selectedProjectId: null })}
             type="button"
           >
@@ -609,7 +609,7 @@ function ProjectPreview({
             選んだプロジェクトのタスクから始めるビューです。
           </p>
           <Link
-            className="mt-5 inline-flex h-11 items-center justify-center rounded-xl bg-brand px-5 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover"
+            className="action-primary mt-5"
             href="/projects"
           >
             新しいプロジェクトをつくる
@@ -738,7 +738,7 @@ function ChannelPreview() {
         <Hash aria-hidden className="h-5 w-5 text-brand" />
       </div>
       <Link
-        className="mt-4 inline-flex h-11 items-center justify-center rounded-xl bg-brand px-4 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover"
+        className="action-primary mt-4"
         href="/channels"
       >
         Channelを見る
@@ -761,19 +761,19 @@ function LearnPreview() {
       </div>
       <div className="mt-4 flex flex-wrap gap-2">
         <Link
-          className="inline-flex h-11 items-center md:h-10 justify-center rounded-lg border border-border-default px-3 text-sm font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
+          className="action-secondary action-compact"
           href="/journal"
         >
           ジャーナルを開く
         </Link>
         <Link
-          className="inline-flex h-11 items-center md:h-10 justify-center rounded-lg border border-border-default px-3 text-sm font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
+          className="action-secondary action-compact"
           href="/posts"
         >
           投稿
         </Link>
         <Link
-          className="inline-flex h-11 items-center md:h-10 justify-center rounded-lg border border-border-default px-3 text-sm font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
+          className="action-secondary action-compact"
           href="/posts/new"
         >
           投稿を作成

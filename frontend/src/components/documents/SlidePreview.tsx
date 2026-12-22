@@ -68,7 +68,7 @@ function SlideFrame({ embedUrl, openUrl }: { embedUrl: string; openUrl: string |
       <div className="mt-3 flex flex-wrap justify-end gap-2">
         {canFullscreen ? (
           <button
-            className="inline-flex h-11 items-center justify-center gap-1.5 rounded-md border border-border-default bg-card px-3 text-sm font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/50 md:h-9"
+            className="action-secondary"
             onClick={() => void frameBoxRef.current?.requestFullscreen?.().catch(() => undefined)}
             type="button"
           >
@@ -169,7 +169,7 @@ export function SlidePreview({ compact = false, url }: { compact?: boolean; url:
                   <Modal.Heading className="text-base font-semibold text-text-primary">
                     スライド（{info.providerLabel}）
                   </Modal.Heading>
-                  <Button aria-label="閉じる" className="min-h-11 md:min-h-0" onPress={() => setOpen(false)} size="sm" variant="ghost">
+                  <Button aria-label="閉じる" className="action-secondary" onPress={() => setOpen(false)} size="sm" variant="ghost">
                     閉じる
                   </Button>
                 </Modal.Header>

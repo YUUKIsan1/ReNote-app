@@ -12,7 +12,6 @@ import type { TaskStatus } from "@/types/task"
 import { BotRequestPendingGuide } from "./BotRequestPendingGuide"
 import { ApiException, apiFetchForOwner, readFreshBrowserSessionUserId } from "@/lib/api/client"
 import { createSupabaseBrowserClient } from "@/lib/supabase/client"
-import { BOT_BUTTON } from "@/lib/bot/contracts"
 import { botConnectionDisplayCode } from "@/lib/bot/connection-labels"
 import { draftConnections, preferredBotChoice, rememberBotChoice } from "@/lib/bot/connection-selection"
 import { DeferredBotRequestUi } from "./DeferredBotRequestUi"
@@ -36,7 +35,6 @@ function connectionFor(owner: string, preview: Preview, replyToRequestId?: strin
   const pinned = replyConnectionId ?? ""
   return draftConnections(preview).some(item => item.id === pinned) ? pinned : ""
 }
-const secondary = `${BOT_BUTTON} border border-border-default text-text-secondary hover:bg-hover hover:text-text-primary`
 
 function RequestSelect(props: ComponentProps<"select">) {
   return <div className="relative mt-2"><select {...props} className={`${field} appearance-none pr-10`} /><ChevronDown aria-hidden="true" className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-secondary" /></div>
@@ -108,7 +106,7 @@ export function BotRequestPanel({ sourceKind, sourceId, status, section: control
       </div>
       <div hidden={section !== "request"} className="space-y-3">
         {!open ? (
-          <button className={secondary} disabled={Boolean(blockedReason)} onClick={() => { if (blockedReason) return; setDraft(current => ({ ...current, generation: current.generation + 1 })); setOpen(true) }} type="button">Botに頼む</button>
+          <button className="action-secondary" disabled={Boolean(blockedReason)} onClick={() => { if (blockedReason) return; setDraft(current => ({ ...current, generation: current.generation + 1 })); setOpen(true) }} type="button">Botに頼む</button>
         ) : !owner ? (
           <p role="status" className="text-sm text-text-secondary">ログイン状態を確認しています…</p>
         ) : (
@@ -345,7 +343,7 @@ function BotRequestForm({ active = true, agentPicker, historyInList = false, ini
     <section aria-labelledby={titleId} className={embedded ? "space-y-4" : "rounded-lg border border-border-default bg-card p-4"}>
       {embedded ? <h2 id={titleId} className="sr-only">依頼内容</h2> : <div className="flex items-start justify-between gap-3">
         <h2 id={titleId} className="text-base font-semibold text-text-primary">{reissue ? "依頼を出し直す" : "Botに頼む"}</h2>
-        <button ref={opener} className={secondary} disabled={Boolean((replyToRequestId || reissue) && pending) || otherPending} onClick={onClose} type="button">閉じる</button>
+        <button ref={opener} className="action-secondary" disabled={Boolean((replyToRequestId || reissue) && pending) || otherPending} onClick={onClose} type="button">閉じる</button>
       </div>}
       {!embedded && <p className="mt-3 text-sm leading-6 text-text-secondary">依頼文と対象の保存済みの内容をBotへ渡します。公開・承認はしません。</p>}
       {!preview && pending && <p role="status" className="text-sm leading-6 text-text-secondary">対象とBot接続を確認しています…</p>}
@@ -362,9 +360,9 @@ function BotRequestForm({ active = true, agentPicker, historyInList = false, ini
             <p className="text-sm leading-6 text-text-secondary">{saved.wake === "unconfigured" ? "接続先のBotアプリで依頼の確認を頼んでください。" : saved.wake === "stopped" ? "接続の許可を確認してください。接続し直しても、元の依頼の宛先は自動では変わりません。" : "この項目の依頼履歴から結果を確認できます。"} Botが取得済みかは、まだ確認できません。</p>
           </div>
           <p className="text-sm text-text-secondary">依頼済み・状態: {requestStateLabel(saved.request.state, saved.request.expires_at)}</p>
-          {saved.request.result_href && <Link className={`${secondary} w-full sm:w-auto`} href={saved.request.result_href}>結果を開く</Link>}
+          {saved.request.result_href && <Link className="action-secondary w-full sm:w-auto" href={saved.request.result_href}>結果を開く</Link>}
           {canRetryWake(saved.wake) && (
-            <button className={`${BOT_BUTTON} w-full bg-brand text-brand-foreground hover:bg-brand-hover sm:w-auto`} onClick={() => void retryWake(saved.request.id)} type="button">起動を再送する</button>
+            <button className="action-secondary w-full sm:w-auto" onClick={() => void retryWake(saved.request.id)} type="button">起動を再送する</button>
           )}
           </DeferredBotRequestUi>
         </div>
@@ -378,7 +376,7 @@ function BotRequestForm({ active = true, agentPicker, historyInList = false, ini
             </div>
             <div className="mt-3 flex min-w-0 items-start justify-between gap-2">
               <h3 className="min-w-0 break-words text-lg font-semibold leading-7 text-text-primary">{preview ? preview.title_preview || "無題" : "対象を確認しています…"}</h3>
-              {onChangeSource && <button className="min-h-11 shrink-0 rounded-lg px-2 text-xs text-brand outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-brand/40" type="button" onClick={onChangeSource}>対象を変更</button>}
+              {onChangeSource && <button className="action-secondary shrink-0 action-compact" type="button" onClick={onChangeSource}>対象を変更</button>}
             </div>
             <div className="mt-3 flex min-w-0 items-center gap-3 border-t border-border-default pt-4">
               <span className="grid h-11 w-11 shrink-0 place-items-center rounded-lg border border-border-default bg-primary text-brand"><Bot aria-hidden className="h-5 w-5" /></span>
@@ -390,7 +388,7 @@ function BotRequestForm({ active = true, agentPicker, historyInList = false, ini
                       <p className="text-base font-semibold text-text-primary">未設定</p>
                       {preview.connections.length > 0 && <p className="text-xs text-text-secondary">{statusReissue ? "ステータスの変更権限が必要です。" : "下書きの作成権限が必要です。"}</p>}
                     </div>
-                    <Link className={secondary} href="/settings/bots" {...(sourceKind === "task" ? { target: "_blank", rel: "noopener noreferrer" } : {})}>接続設定</Link>
+                    <Link className="action-secondary" href="/settings/bots" {...(sourceKind === "task" ? { target: "_blank", rel: "noopener noreferrer" } : {})}>接続設定</Link>
                   </div>
                 ) : replyToRequestId ? <div>
                   <p className="text-xs text-text-secondary">{destinationLabel}</p>
@@ -446,7 +444,7 @@ function BotRequestForm({ active = true, agentPicker, historyInList = false, ini
                 {preview && !oversized && <Check aria-hidden className="h-4 w-4 shrink-0 text-brand" />}
               </div>
               <p className="mt-3 text-xs leading-6 text-text-secondary">{sourceKind === "document" ? "依頼文・タイトル・保存済み本文を渡します。未保存の編集内容は含みません。" : includesTaskBody ? "依頼文・タイトル・保存済みの目的・判断・問題・成果・説明を渡します。関連資料と未保存の編集内容は含みません。" : "依頼文・タイトルを渡します。タスクの説明文は含みません。"}</p>
-              {oversized && <div role="alert" className="mt-3 space-y-2"><p className="text-sm leading-6 text-text-primary">対象の内容が上限を超えています。対象を短く保存してから、内容を再取得してください。長い本文を切り捨てて送ることはありません。</p><button className={secondary} disabled={pending || otherPending} onClick={() => void load()} type="button">対象の内容を再取得</button></div>}
+              {oversized && <div role="alert" className="mt-3 space-y-2"><p className="text-sm leading-6 text-text-primary">対象の内容が上限を超えています。対象を短く保存してから、内容を再取得してください。長い本文を切り捨てて送ることはありません。</p><button className="action-secondary" disabled={pending || otherPending} onClick={() => void load()} type="button">対象の内容を再取得</button></div>}
             </div>
             <BotReferencePicker owner={owner} value={referenceText} disabled={pending || otherPending} limit={mode === "overnight" ? OVERNIGHT_NOTE_MAX_CHARS : BOT_INSTRUCTION_LIMIT} countCharacters={mode === "overnight" ? overnightNoteLength : undefined} onChange={changeReferenceText} sourceDocumentId={sourceKind === "document" ? sourceId : undefined} />
           </div>
@@ -481,11 +479,11 @@ function BotRequestForm({ active = true, agentPicker, historyInList = false, ini
           {previewRevision !== sourceState.revision && <p role="status" className="text-sm leading-6 text-text-secondary">保存済みの内容を再確認しています…</p>}
           {sourceState.blockedReason && <p role="status" className="text-sm leading-6 text-text-secondary">{sourceState.blockedReason}</p>}
           {conversationUnavailable && <p role="alert" className="text-sm text-status-failed">往復の依頼は現在利用できません。履歴を再取得してください。</p>}
-          <button className={`${BOT_BUTTON} min-h-12 w-full gap-2 bg-brand text-base text-brand-foreground hover:bg-brand-hover`} disabled={!sourceReady || pending || otherPending || !preview || !selected || instructionMissing || instructionTooLong || needsBinding || oversized || modeBlocked || conversationUnavailable || (Boolean(replyToRequestId) && connection?.id !== replyConnectionId)} type="submit">
+          <button className="action-primary w-full" disabled={!sourceReady || pending || otherPending || !preview || !selected || instructionMissing || instructionTooLong || needsBinding || oversized || modeBlocked || conversationUnavailable || (Boolean(replyToRequestId) && connection?.id !== replyConnectionId)} type="submit">
             <Bot aria-hidden className="h-5 w-5" />{pending ? (preview ? "保存しています" : "対象を確認しています…") : "この内容でBotに依頼する"}
           </button>
           <p className="text-center text-xs leading-5 text-text-secondary">{statusReissue ? "タスクのステータスを変更する依頼です。" : "新しい下書きを作る依頼です。結果は人が確認します。"}</p>
-          <button className="min-h-11 w-full rounded-lg text-sm text-text-secondary outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-brand/40 disabled:opacity-50" disabled={pending || otherPending} onClick={onClose} type="button">キャンセル</button>
+          <button className="action-secondary w-full" disabled={pending || otherPending} onClick={onClose} type="button">キャンセル</button>
         </form>
       )}
     </section>
@@ -552,13 +550,13 @@ export function BotRequestHistory({ owner, sourceKind, sourceId, revision, onBus
       {summary && <p className="text-sm leading-6 text-text-secondary">{summary}</p>}
       {showGuide && reachable.length > 0 && <BotRequestPendingGuide notificationAccepted={reachable.every(item => item.wake_state === "accepted")} />}
       {items && items.length > 0 && (
-        <button disabled={saving} aria-expanded={open} className={open ? `${BOT_BUTTON} border border-brand bg-hover text-text-primary` : secondary} onClick={() => setOpen(current => !current)} type="button">
+        <button disabled={saving} aria-expanded={open} className={open ? "action-secondary border-brand bg-hover" : "action-secondary"} onClick={() => setOpen(current => !current)} type="button">
           {open ? "履歴を閉じる" : "依頼の履歴"}
         </button>
       )}
       {open && (
         <>
-        <button className={secondary} disabled={locked} onClick={() => { if (pending || refreshing) return; setError(null); setRefreshing(true); setRefreshRevision(current => current + 1) }} type="button">{refreshing ? "状態を確認しています…" : "状態を再確認"}</button>
+        <button className="action-secondary" disabled={locked} onClick={() => { if (pending || refreshing) return; setError(null); setRefreshing(true); setRefreshRevision(current => current + 1) }} type="button">{refreshing ? "状態を確認しています…" : "状態を再確認"}</button>
         <ul className="space-y-3">
           {items?.map(item => {
             const disconnected = requestDisconnected(item)
@@ -573,16 +571,16 @@ export function BotRequestHistory({ owner, sourceKind, sourceId, revision, onBus
                 {disconnected && reissued !== item.id && <p className="mt-2 text-sm leading-6 text-text-secondary">{DISCONNECTED_GUIDE}</p>}
                 {disconnected && reissued === item.id && <p role="status" className="mt-2 text-sm text-text-primary">{REISSUED_NOTICE}</p>}
                 <div className="mt-3 flex flex-wrap gap-2">
-                  {disconnected && reissuing !== item.id && reissued !== item.id && <button className={secondary} disabled={locked} type="button" onClick={() => setReissuing(item.id)}>出し直す</button>}
-                  {item.result_href && <Link className={secondary} href={item.result_href}>結果を開く</Link>}
+                  {disconnected && reissuing !== item.id && reissued !== item.id && <button className="action-secondary" disabled={locked} type="button" onClick={() => setReissuing(item.id)}>出し直す</button>}
+                  {item.result_href && <Link className="action-secondary" href={item.result_href}>結果を開く</Link>}
                   {requestIsOpen(item.state, item.expires_at) && (
-                    <button className={secondary} disabled={locked} onClick={() => void cancel(item.id)} type="button">
+                    <button className="action-danger" disabled={locked} onClick={() => void cancel(item.id)} type="button">
                       {pending === item.id ? "取り消しています" : "取り消す"}
                     </button>
                   )}
                   {/* Unwrap to restore manual wake retry; API/handler remains. */}
                   <DeferredBotRequestUi>{requestIsOpen(item.state, item.expires_at) && wake && canRetryWake(wake) && (
-                    <button className={secondary} disabled={locked} onClick={() => void retry(item.id)} type="button">起動を再送する</button>
+                    <button className="action-secondary" disabled={locked} onClick={() => void retry(item.id)} type="button">起動を再送する</button>
                   )}</DeferredBotRequestUi>
                 </div>
                 {disconnected && reissuing === item.id && <ConversationReply owner={owner} sourceKind={sourceKind} sourceId={sourceId}
@@ -631,7 +629,6 @@ export function BotRequestHistory({ owner, sourceKind, sourceId, revision, onBus
     }
   }
 }
-
 
 export function ConversationReply({ owner, sourceKind, sourceId, turn, onSaved, onBusyChange, onClose }: {
   owner: string; sourceKind: SourceKind; sourceId: string; turn: ConversationTurn

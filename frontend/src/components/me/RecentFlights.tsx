@@ -21,7 +21,7 @@ export function RecentFlights({
         <p className="mt-3 text-sm text-text-muted">操縦記録はまだありません。最初のメモを書いてみましょう</p>
         <Link
           href="/memos"
-          className="mt-4 inline-flex h-9 items-center rounded-lg bg-brand px-4 text-sm font-medium text-brand-foreground hover:bg-brand-hover"
+          className="action-primary mt-4"
         >
           Quick memo
         </Link>
