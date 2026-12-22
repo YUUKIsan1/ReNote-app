@@ -817,9 +817,9 @@ test("revocation progress uses the same accessible name as the visible busy labe
   }
   try {
     await f.click("接続を解除")
-    const button = f.button("解除しています…")!
+    const button = f.button("解除中…")!
     assert.ok(button)
-    assert.equal(button.getAttribute("aria-label"), "解除しています…")
+    assert.equal(button.getAttribute("aria-label"), "解除中…")
     assert.equal(button.disabled, true)
     await act(async () => release())
     assert.match(f.container.textContent!, /接続を解除しました/)
@@ -891,7 +891,7 @@ test("pending clipboard permission disables repeat copies until the result is kn
   try {
     assert.equal(f.button("パスキーを登録"), undefined)
     await f.click("MCP URLをコピー")
-    assert.equal(f.button("コピーしています…")?.disabled, true)
+    assert.equal(f.button("コピー中…")?.disabled, true)
     assert.deepEqual(f.copied, [])
     await act(async () => release())
     assert.equal(f.button("MCP URLをコピー")?.disabled, false)

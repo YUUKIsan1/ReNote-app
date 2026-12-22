@@ -384,7 +384,7 @@ function FocusSetupScreen({
       {error ? <p className="mt-4 text-sm text-status-failed">{error}</p> : null}
 
       <button
-        className="mt-auto inline-flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-brand text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover disabled:opacity-40"
+        className="action-primary mt-auto w-full"
         disabled={saving}
         onClick={onStart}
         type="button"
@@ -475,7 +475,7 @@ function FocusSessionScreen({
         </Link>
         <button
           aria-label="集中のオプション"
-          className="grid h-10 w-10 place-items-center rounded-md text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
+          className="action-icon"
           onClick={onOpenMenu}
           type="button"
         >
@@ -541,7 +541,7 @@ function FocusSessionScreen({
         <p className="mt-2 text-sm text-text-secondary">{session.status === "paused" ? "再開" : "一時停止"}</p>
         {isOvertime ? (
           <button
-            className="mt-3 text-sm font-semibold text-brand"
+            className="action-secondary mt-3"
             disabled={saving}
             onClick={onStartBreak}
             type="button"
@@ -569,7 +569,7 @@ function FocusSessionScreen({
       {error ? <p className="mt-4 text-sm text-status-failed">{error}</p> : null}
 
       <button
-        className="mt-6 text-sm font-semibold text-text-secondary transition-colors hover:text-text-primary"
+        className="action-secondary mt-6"
         disabled={saving}
         onClick={onComplete}
         type="button"
@@ -582,7 +582,7 @@ function FocusSessionScreen({
           <section className="h-fit w-full max-w-xs rounded-2xl bg-card p-4">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-semibold text-text-primary">集中のオプション</h2>
-              <button aria-label="閉じる" className="grid h-8 w-8 place-items-center text-text-muted" onClick={onCloseMenu} type="button">
+              <button aria-label="閉じる" className="action-icon" onClick={onCloseMenu} type="button">
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -656,7 +656,7 @@ function BreakScreen({
       </p>
       {error ? <p className="mt-4 text-sm text-status-failed">{error}</p> : null}
       <button
-        className="mt-auto inline-flex h-12 w-full items-center justify-center rounded-2xl bg-brand text-sm font-semibold text-brand-foreground"
+        className="action-primary mt-auto w-full"
         onClick={onSkip}
         type="button"
       >

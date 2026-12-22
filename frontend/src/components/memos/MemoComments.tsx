@@ -1,5 +1,7 @@
 "use client"
 
+import { LoadingRows } from "@/components/common/LoadingRows"
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import { useEffect, useState } from "react"
 import { MessageSquare, Send } from "lucide-react"
 import { createMemoComment, fetchMemoComments } from "@/lib/api/memo-comments"
@@ -64,9 +66,7 @@ export function MemoComments({ memoId }: { memoId: string }) {
 
       <div className="mt-4 space-y-3">
         {loading ? (
-          <p className="rounded-lg border border-border-default bg-primary p-4 text-sm text-text-muted">
-            読み込み中...
-          </p>
+          <LoadingRows label="読み込み中..." rows={2} className="p-4" />
         ) : comments.length === 0 ? (
           <p className="rounded-lg border border-border-default bg-primary p-4 text-sm text-text-muted">
             まだコメントはありません
@@ -102,13 +102,13 @@ export function MemoComments({ memoId }: { memoId: string }) {
         <div className="mt-3 flex items-center justify-between gap-3">
           <p className="text-xs text-text-muted">{body.length}/1000</p>
           <button
-            className="inline-flex h-11 items-center gap-2 rounded-lg bg-brand px-4 md:h-9 text-sm font-medium text-brand-foreground transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-40"
+            aria-busy={submitting}
+            className="action-primary action-compact"
             disabled={!body.trim() || submitting}
             onClick={submitComment}
             type="button"
           >
-            <Send className="h-4 w-4" />
-            {submitting ? "投稿中..." : "投稿"}
+            <ActionLabel busy={submitting} pendingText="投稿中…" icon={<Send className="h-4 w-4" />}>投稿</ActionLabel>
           </button>
         </div>
       </div>

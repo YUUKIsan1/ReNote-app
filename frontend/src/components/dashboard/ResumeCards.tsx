@@ -1,5 +1,6 @@
 "use client"
 
+import { RetryLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useEffect, useState } from "react"
 import {
@@ -7,7 +8,6 @@ import {
   FileText,
   ListTodo,
   PlayCircle,
-  RotateCcw,
   StickyNote,
 } from "lucide-react"
 import { fetchHomeResume, type ResumeItem, type ResumeTarget } from "@/lib/api/home-resume"
@@ -150,12 +150,11 @@ export function ResumeCards() {
         <div className="app-surface flex items-center justify-between gap-3 rounded-2xl p-3 sm:p-4">
           <p className="text-sm text-text-muted">続きから始めるを読み込めませんでした</p>
           <button
-            className="inline-flex items-center gap-1.5 rounded-md border border-border-default px-2.5 py-1.5 text-xs text-text-secondary transition-colors hover:bg-hover/60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand"
+            className="action-secondary"
             onClick={handleRetry}
             type="button"
           >
-            <RotateCcw className="h-3.5 w-3.5" />
-            再試行
+            <RetryLabel />
           </button>
         </div>
       </section>
@@ -186,7 +185,7 @@ export function ResumeCards() {
         <div className="app-surface flex flex-col gap-3 rounded-2xl p-4 sm:flex-row sm:items-center sm:justify-between">
           <p className="text-sm text-text-secondary">{RESUME_EMPTY_MESSAGE}</p>
           <Link
-            className="inline-flex h-11 items-center justify-center rounded-lg bg-brand px-4 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 md:h-10"
+            className="action-primary"
             href={RESUME_EMPTY_ACTION_HREF}
           >
             {RESUME_EMPTY_ACTION_LABEL}

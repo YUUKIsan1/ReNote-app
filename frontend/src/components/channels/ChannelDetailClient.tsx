@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionSpinner } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useParams, useSearchParams } from "next/navigation"
 import { useEffect, useMemo, useState } from "react"
@@ -129,14 +130,14 @@ export function ChannelDetailClient() {
             {channel.current_user_role === "owner" && (
               <Link
                 aria-label="チャンネルを編集"
-                className="grid h-10 w-10 place-items-center rounded-md border border-border-default text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
+                className="action-icon"
                 href={`/channels/${channel.slug}/edit`}
               >
                 <Settings aria-hidden className="h-4 w-4" />
               </Link>
             )}
             <Link
-              className="inline-flex h-10 items-center gap-2 rounded-md bg-brand px-3 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover"
+              className="action-primary"
               href={`/channels/${channel.slug}/focus`}
             >
               <Timer aria-hidden className="h-4 w-4" />
@@ -211,13 +212,14 @@ export function ChannelDetailClient() {
                 value={composerText}
               />
               <button
+                aria-busy={posting}
                 aria-label="一言を送る"
-                className="grid h-11 w-11 shrink-0 place-items-center rounded-md bg-brand md:h-9 md:w-9 text-brand-foreground transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-40"
+                className="action-icon-primary shrink-0"
                 disabled={!composerText.trim() || posting}
                 onClick={() => void handlePost()}
                 type="button"
               >
-                <Send aria-hidden className="h-4 w-4" />
+                {posting ? <ActionSpinner /> : <Send aria-hidden className="h-4 w-4" />}
               </button>
             </div>
             <p className="mt-2 px-1 text-[11px] text-text-muted">⌘/Ctrl + Enter で送る</p>
@@ -360,13 +362,14 @@ function ChannelMembersPanel({
             </div>
             {channel.current_user_role === "owner" && membership.role !== "owner" && (
               <button
+                aria-busy={savingId === membership.user.id}
                 aria-label={`${membership.user.display_name ?? membership.user.username}を削除`}
-                className="grid h-11 w-11 place-items-center rounded-md text-text-muted transition-colors hover:bg-primary hover:text-status-failed md:h-7 md:w-7 disabled:opacity-40"
+                className="action-icon-danger"
                 disabled={savingId === membership.user.id}
                 onClick={() => void removeMember(membership)}
                 type="button"
               >
-                <Trash2 aria-hidden className="h-3.5 w-3.5" />
+                {savingId === membership.user.id ? <ActionSpinner /> : <Trash2 aria-hidden className="h-3.5 w-3.5" />}
               </button>
             )}
           </div>

@@ -177,7 +177,7 @@ test("the organizer sees the meeting link and no signup action", async t => {
 test("retrying a failed seat lookup works and a stopped event explains the 404", async t => {
   const { el, click, calls } = await mount(t, [new Error(), seat, new ApiException(404)])
   assert.match(el.textContent, /申し込み状況を取得できませんでした/)
-  await click("再読み込み")
+  await click("もう一度試す")
   await click("申し込む")
   assert.deepEqual(calls.map(c => c.method), ["GET", "GET", "POST"])
   assert.equal(el.querySelector("h1")?.textContent, "イベントが見つかりません")
@@ -194,7 +194,7 @@ test("organizer retries settings, publishes, copies, checks attendees and stops"
     { ...saved, attendees }, { ...saved, attendees, registration_enabled: false },
   ], { settings: true })
   assert.match(el.textContent, /公開設定を取得できませんでした/)
-  await click("再読み込み")
+  await click("もう一度試す")
   const toggle = () => act(async () => el.querySelector('input[type="checkbox"]')!.click())
   await toggle()
   await click("保存して公開する")

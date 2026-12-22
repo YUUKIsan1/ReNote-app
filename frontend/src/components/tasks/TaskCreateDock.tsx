@@ -54,7 +54,7 @@ export function TaskCreateDock() {
         </button>
         <button
           aria-label="下書きを破棄"
-          className="grid h-11 w-11 shrink-0 place-items-center rounded-lg text-text-muted md:h-9 md:w-9 transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+          className="action-icon-danger shrink-0"
           onClick={() => clearTaskCreateDraft(window.sessionStorage)}
           type="button"
         >

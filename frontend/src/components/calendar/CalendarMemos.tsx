@@ -1,5 +1,7 @@
 "use client"
 
+import { LoadingRows } from "@/components/common/LoadingRows"
+import { ActionLabel, RetryLabel } from "@/components/common/ActionFeedback"
 import { useEffect, useRef, useState } from "react"
 import { ChevronDown, NotebookPen } from "lucide-react"
 import { useConfirmDialog } from "@/components/common/ConfirmDialogProvider"
@@ -8,7 +10,6 @@ import { deleteMemo, updateMemo } from "@/lib/api/memos"
 import type { CalendarEventItem, CalendarList } from "@/types/calendar"
 
 const stamp = new Intl.DateTimeFormat("ja-JP", { dateStyle: "short", timeStyle: "short" })
-const action = "min-h-11 rounded-md px-3 text-sm font-semibold hover:bg-hover focus-visible:ring-2 focus-visible:ring-brand disabled:opacity-50"
 
 function unavailable(error: unknown) {
   return error instanceof Error && "status" in error && (error.status === 404 || error.status === 503)
@@ -20,7 +21,8 @@ export function CalendarMemos({ kind, id }: CalendarMemoTarget) {
   const editor = useRef<HTMLTextAreaElement>(null)
   const [draft, setDraft] = useState("")
   const [editing, setEditing] = useState<string | null>(null)
-  const [pending, setPending] = useState(false)
+  const [pendingAction, setPendingAction] = useState<string | null>(null)
+  const pending = pendingAction !== null
   const [error, setError] = useState("")
   const [revision, setRevision] = useState(0)
 
@@ -45,7 +47,7 @@ export function CalendarMemos({ kind, id }: CalendarMemoTarget) {
   async function save(removeId?: string) {
     if (pending || !notes) return
     if (removeId && !await confirm({ title: "このメモを削除しますか？", description: "削除すると元に戻せません。", confirmLabel: "削除する" })) return
-    setPending(true)
+    setPendingAction(removeId ?? "save")
     setError("")
     try {
       if (removeId) {
@@ -68,7 +70,7 @@ export function CalendarMemos({ kind, id }: CalendarMemoTarget) {
         setError("このメモは表示できません")
       } else setError(removeId ? "メモを削除できませんでした" : "メモを保存できませんでした")
     } finally {
-      setPending(false)
+      setPendingAction(null)
     }
   }
 
@@ -76,8 +78,8 @@ export function CalendarMemos({ kind, id }: CalendarMemoTarget) {
     <div className="min-w-0 text-sm text-text-secondary">
       {error && <p role="alert" className="text-status-failed">{error}</p>}
       {!notes && (error
-        ? <button type="button" className={action} onClick={() => { setError(""); setRevision(value => value + 1) }}>再読み込み</button>
-        : <p role="status">読み込み中…</p>)}
+        ? <button type="button" className="action-secondary" onClick={() => { setError(""); setRevision(value => value + 1) }}><RetryLabel /></button>
+        : <LoadingRows label="読み込み中…" rows={2} />)}
       {notes && <>
         <p className="mb-2 text-xs leading-5 text-text-muted">
           {kind === "lists" ? "この予定ラベルを共有する人が読めます。" : "予定の作成者、参加者、予定ラベルを共有する人が読めます。"}
@@ -92,10 +94,10 @@ export function CalendarMemos({ kind, id }: CalendarMemoTarget) {
           rows={2}
           value={draft}
         />
-        <div className="mt-1 flex justify-end gap-1">
-          {editing && <button type="button" className={action} disabled={pending} onClick={reset}>キャンセル</button>}
-          <button type="button" className={`${action} text-brand`} disabled={pending || !draft.trim()} onClick={() => void save()}>
-            {editing ? "変更を保存" : "メモを追加"}
+        <div className="mt-3 flex flex-wrap justify-end gap-2">
+          {editing && <button type="button" className="action-secondary" disabled={pending} onClick={reset}>キャンセル</button>}
+          <button aria-busy={pendingAction === "save"} type="button" className="action-primary" disabled={pending || !draft.trim()} onClick={() => void save()}>
+            <ActionLabel busy={pendingAction === "save"} pendingText={editing ? "保存中…" : "追加中…"}>{editing ? "変更を保存" : "メモを追加"}</ActionLabel>
           </button>
         </div>
         {notes.length === 0 && <p className="text-xs text-text-muted">まだメモはありません</p>}
@@ -107,13 +109,13 @@ export function CalendarMemos({ kind, id }: CalendarMemoTarget) {
                 <time dateTime={note.created_at}>{stamp.format(new Date(note.created_at))}</time>
               </div>
               <p className="mt-1 whitespace-pre-wrap leading-6 text-text-primary">{note.memo_text}</p>
-              {note.can_edit && <div className="flex justify-end">
-                <button type="button" className={action} disabled={pending || !!editing || !!draft} onClick={() => {
+              {note.can_edit && <div className="mt-2 flex flex-wrap justify-end gap-2">
+                <button type="button" className="action-secondary" disabled={pending || !!editing || !!draft} onClick={() => {
                   setEditing(note.id)
                   setDraft(note.memo_text)
                   editor.current?.focus()
                 }}>編集</button>
-                <button type="button" className={`${action} text-status-failed`} disabled={pending} onClick={() => void save(note.id)}>削除</button>
+                <button aria-busy={pendingAction === note.id} type="button" className="action-danger" disabled={pending} onClick={() => void save(note.id)}><ActionLabel busy={pendingAction === note.id} pendingText="削除中…">削除</ActionLabel></button>
               </div>}
             </li>
           ))}

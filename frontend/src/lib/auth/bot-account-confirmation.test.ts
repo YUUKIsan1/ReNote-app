@@ -102,7 +102,7 @@ test('identity failure or mismatched subject cannot render consent or load conne
       assert.equal(f.calls.length, 0);
       assert.doesNotMatch(f.container.textContent, /private fixture|qa-a@example\.com|パスキーで確認して接続/);
       assert.match(f.container.textContent, /アカウントを確認できませんでした/);
-      if (!mismatchedIdentity) { f.f.failIdentity = false; await f.click('再試行'); assert.match(f.container.textContent, /qa-a@example\.com/); }
+      if (!mismatchedIdentity) { f.f.failIdentity = false; await f.click('もう一度試す'); assert.match(f.container.textContent, /qa-a@example\.com/); }
     } finally { await f.close(); }
   }
 });

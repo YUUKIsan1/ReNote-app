@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionLabel, RetryLabel } from "@/components/common/ActionFeedback"
 import { useEffect, useState } from "react"
 import Link from "next/link"
 import { Copy, Globe2, RefreshCw } from "lucide-react"
@@ -8,7 +9,6 @@ import { fetchRegistrationSettings, saveRegistrationSettings, type RegistrationS
 import { ApiException } from "@/lib/api/client"
 
 const field = "h-11 w-full min-w-0 rounded-md border border-border-default bg-primary px-3 text-base text-text-primary focus:border-brand"
-const button = "inline-flex min-h-11 items-center justify-center gap-2 rounded-md border border-border-default px-3 font-semibold hover:bg-hover disabled:opacity-50"
 const stamp = new Intl.DateTimeFormat("ja-JP", { timeZone: "Asia/Tokyo", dateStyle: "short", timeStyle: "short" })
 
 export function EventRegistrationSettings({ id }: { id: string }) {
@@ -19,7 +19,8 @@ export function EventRegistrationSettings({ id }: { id: string }) {
   const [onlineUrl, setOnlineUrl] = useState("")
   const [message, setMessage] = useState("")
   const [error, setError] = useState("")
-  const [busy, setBusy] = useState(false)
+  const [pendingAction, setPendingAction] = useState<"save" | "refresh" | null>(null)
+  const busy = pendingAction !== null
   const [revision, setRevision] = useState(0)
 
   function populate(data: RegistrationSettings) {
@@ -47,7 +48,7 @@ export function EventRegistrationSettings({ id }: { id: string }) {
       setError("定員は1以上の整数で入力してください")
       return
     }
-    setBusy(true)
+    setPendingAction("save")
     try {
       populate(await saveRegistrationSettings(id, {
         registration_enabled: enabled, capacity: capacity ? Number(capacity) : null,
@@ -56,7 +57,7 @@ export function EventRegistrationSettings({ id }: { id: string }) {
       setMessage(enabled ? "公開設定を保存しました" : "公開と申し込みを停止しました")
     } catch (reason) {
       setError(reason instanceof ApiException && reason.status === 422 ? reason.message : "公開設定を保存できませんでした")
-    } finally { setBusy(false) }
+    } finally { setPendingAction(null) }
   }
 
   const published = saved?.registration_enabled && saved.public_slug
@@ -93,25 +94,25 @@ export function EventRegistrationSettings({ id }: { id: string }) {
           </label>
         </>}
         {!enabled && published && <p>公開を停止しても、これまでの申し込みは残ります。</p>}
-        {(enabled || published) && <button type="button" className={button} disabled={busy} onClick={save}>
-          {busy ? "保存中…" : !enabled ? "公開を停止する" : published ? "公開設定を保存" : "保存して公開する"}
+        {(enabled || published) && <button aria-busy={pendingAction === "save"} type="button" className={enabled ? "action-primary" : "action-danger"} disabled={busy} onClick={save}>
+          <ActionLabel busy={pendingAction === "save"} pendingText="保存中…">{!enabled ? "公開を停止する" : published ? "公開設定を保存" : "保存して公開する"}</ActionLabel>
         </button>}
         {published && <div className="flex flex-wrap gap-2">
-          <button type="button" className={button} onClick={copy}><Copy size={16} />公開URLをコピー</button>
-          <a href={path} target="_blank" rel="noreferrer" className={button}><Globe2 size={16} />公開ページ</a>
+          <button type="button" className="action-secondary" onClick={copy}><Copy size={16} />公開URLをコピー</button>
+          <a href={path} target="_blank" rel="noreferrer" className="action-secondary"><Globe2 size={16} />公開ページ</a>
         </div>}
         {saved.public_slug && <>
           <div className="flex items-center justify-between">
             <h3 className="font-semibold">参加者 {saved.attendees.length}{saved.capacity ? `/${saved.capacity}` : ""}人</h3>
-            <button type="button" disabled={busy} className={button} onClick={async () => {
-              setBusy(true)
+            <button aria-busy={pendingAction === "refresh"} type="button" disabled={busy} className="action-secondary" onClick={async () => {
+              setPendingAction("refresh")
               try {
                 const { attendees } = await fetchRegistrationSettings(id)
                 setSaved({ ...saved, attendees })
                 setError("")
               } catch { setError("参加者を取得できませんでした") }
-              finally { setBusy(false) }
-            }}><RefreshCw size={14} />更新</button>
+              finally { setPendingAction(null) }
+            }}><ActionLabel busy={pendingAction === "refresh"} pendingText="更新中…" icon={<RefreshCw size={14} />}>更新</ActionLabel></button>
           </div>
           <ul className="max-h-52 divide-y divide-border-default overflow-y-auto">
             {saved.attendees.map(person => <li key={person.username} className="grid gap-1 py-2">
@@ -125,7 +126,7 @@ export function EventRegistrationSettings({ id }: { id: string }) {
       </>}
       {message && <p role="status" className="text-brand">{message}</p>}
       {error && <p role="alert" className="text-status-failed">{error}</p>}
-      {!saved && error && <button type="button" className={button} onClick={() => { setError(""); setRevision(v => v + 1) }}>再読み込み</button>}
+      {!saved && error && <button type="button" className="action-secondary" onClick={() => { setError(""); setRevision(v => v + 1) }}><RetryLabel /></button>}
     </section>
   )
 }

@@ -1,5 +1,7 @@
 "use client"
 
+import { LoadingRows } from "@/components/common/LoadingRows"
+import { RetryLabel } from "@/components/common/ActionFeedback"
 import { Suspense, useCallback, useEffect, useId, useState, type ReactNode } from "react"
 import { usePathname, useSearchParams } from "next/navigation"
 import { Search, UserRound } from "lucide-react"
@@ -109,7 +111,7 @@ function OwnedDock({ owner, sourceReadiness, open, opening, fromTask, dialogId, 
           <label className="text-sm text-text-secondary">対象の種類<select className={`mt-2 ${field}`} value={kind} onChange={event => { setKind(event.target.value as "task" | "document"); setQuery(""); choose(null) }}><option value="task">タスク</option><option value="document">ドキュメント</option></select></label>
           <label className="text-sm text-text-secondary">対象をタイトルで探す<div className="relative mt-2"><Search aria-hidden className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted" /><input type="search" className={`${field} pl-10`} maxLength={200} value={query} onChange={event => setQuery(event.target.value)} placeholder="タイトルを入力" /></div></label>
         </div>
-        {!loaded || page.loading ? <p role="status" className="text-sm text-text-secondary">対象を読み込んでいます…</p> : page.error ? <div role="alert" className="space-y-2 text-sm text-text-primary"><p>対象を取得できませんでした。</p><button className="min-h-11 rounded-lg border border-border-default px-3" type="button" onClick={() => setRetry(value => value + 1)}>再取得する</button></div> : <>
+        {!loaded || page.loading ? <LoadingRows label="対象を読み込んでいます…" /> : page.error ? <div role="alert" className="space-y-2 text-sm text-text-primary"><p>対象を取得できませんでした。</p><button className="action-secondary" type="button" onClick={() => setRetry(value => value + 1)}><RetryLabel /></button></div> : <>
           <label className="block text-sm text-text-secondary">対象を選ぶ<select className={`mt-2 ${field}`} value="" onChange={event => choose(items.find(item => item.id === event.target.value) ?? null)}>
             <option value="">選んでください</option>
             {items.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}

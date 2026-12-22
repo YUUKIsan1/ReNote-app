@@ -1,5 +1,6 @@
 "use client"
 
+import { RetryLabel } from "@/components/common/ActionFeedback"
 import { LabelMemos } from "./CalendarMemos"
 import Link from "next/link"
 import { CreateFab } from "@/components/dashboard/CreateFab"
@@ -338,7 +339,7 @@ function SidebarAgenda({
       <div className="mt-4 space-y-3">
         {loading ? (
           [0, 1, 2].map((item) => (
-            <div className="h-28 rounded-lg border border-border-default bg-card" key={item} />
+            <div className="h-28 rounded-lg border border-border-default bg-card motion-safe:animate-pulse" key={item} />
           ))
         ) : selectedEvents.length === 0 ? (
           <div className="rounded-lg border border-border-default bg-card p-5 text-sm leading-6 text-text-muted">
@@ -362,7 +363,7 @@ function SidebarAgenda({
         </p>
         <div className="mt-4 space-y-2">
           {loading ? (
-            <div className="h-20 rounded-lg border border-border-default bg-card" />
+            <div className="h-20 rounded-lg border border-border-default bg-card motion-safe:animate-pulse" />
           ) : upcomingEvents.length === 0 ? (
             <div className="rounded-lg border border-border-default bg-card p-4 text-sm text-text-muted">
               今後の予定はありません。
@@ -770,7 +771,7 @@ export function CalendarClient({ initialDate, projectId }: { initialDate?: strin
         <div className="flex items-center justify-between gap-3">
           <h1 className="text-xl font-semibold text-text-primary">{projectId ? "プロジェクトカレンダー" : "カレンダー"}</h1>
           <button
-            className="h-11 rounded-md border border-border-default px-3 text-sm font-semibold text-text-secondary md:h-9 transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+            className="action-secondary action-compact"
             onClick={() => {
               setFocusedDate(startOfDay(today))
               setSelectedDay(todayKey)
@@ -793,7 +794,7 @@ export function CalendarClient({ initialDate, projectId }: { initialDate?: strin
           <div className="flex min-w-0 items-center gap-1">
             <button
               aria-label="前へ"
-              className="grid h-11 w-11 shrink-0 place-items-center md:h-9 md:w-9 rounded-md text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+              className="action-icon shrink-0"
               onClick={() => move(-1)}
               type="button"
             >
@@ -804,7 +805,7 @@ export function CalendarClient({ initialDate, projectId }: { initialDate?: strin
             </h2>
             <button
               aria-label="次へ"
-              className="grid h-11 w-11 shrink-0 place-items-center md:h-9 md:w-9 rounded-md text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+              className="action-icon shrink-0"
               onClick={() => move(1)}
               type="button"
             >
@@ -848,13 +849,13 @@ export function CalendarClient({ initialDate, projectId }: { initialDate?: strin
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-status-failed/30 bg-status-failed/10 p-4 text-sm text-status-failed">
           <span>{error}</span>
           <button
-            className="inline-flex h-11 items-center justify-center rounded-md border border-status-failed/40 md:h-8 px-3 text-xs font-semibold transition-colors hover:bg-status-failed/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+            className="action-secondary"
             onClick={() => {
               void loadCalendar()
             }}
             type="button"
           >
-            再読み込み
+            <RetryLabel />
           </button>
         </div>
       )}
@@ -884,7 +885,7 @@ export function CalendarClient({ initialDate, projectId }: { initialDate?: strin
       >
         <div className="min-w-0">
           {loading ? (
-            <div className="h-[620px] rounded-lg border border-border-default bg-card" />
+            <div className="h-[620px] rounded-lg border border-border-default bg-card motion-safe:animate-pulse" />
           ) : view === "day" ? (
             <DayTimeline
               date={focusedDate}

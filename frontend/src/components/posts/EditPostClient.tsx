@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { FormEvent, KeyboardEvent, useEffect, useState } from "react"
@@ -354,29 +355,27 @@ export function EditPostClient({ postId }: { postId: string }) {
             </div>
           )}
           <button
-            className={`h-12 w-full rounded-md text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:cursor-not-allowed disabled:opacity-50 ${
-              publicationStatus === "published"
-                ? "bg-brand text-brand-foreground hover:bg-brand-hover"
-                : "border border-border-default text-text-secondary hover:bg-hover hover:text-text-primary"
-            }`}
+            aria-busy={saving}
+            className="action-primary w-full"
             disabled={busy}
             type="submit"
           >
-            {saving ? "保存中…" : "保存する"}
+            <ActionLabel busy={saving} pendingText="保存中…">保存する</ActionLabel>
           </button>
           {publicationStatus !== "published" && (
             <button
-              className="h-12 w-full rounded-md bg-brand text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:cursor-not-allowed disabled:opacity-50"
+              aria-busy={publishing}
+              className="action-primary w-full"
               disabled={busy}
               onClick={() => void handlePublish()}
               type="button"
             >
-              {publishing ? "公開中…" : "承認して公開"}
+              <ActionLabel busy={publishing} pendingText="公開中…">承認して公開</ActionLabel>
             </button>
           )}
           {publicationStatus === "published" && slug && (
             <Link
-              className="grid h-12 w-full place-items-center rounded-md border border-border-default text-sm font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+              className="action-secondary w-full"
               href={`/p/${slug}`}
             >
               公開ページ
@@ -384,21 +383,23 @@ export function EditPostClient({ postId }: { postId: string }) {
           )}
           {publicationStatus !== "published" && (
             <button
-              className="h-10 w-full text-sm font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:cursor-not-allowed disabled:opacity-50"
+              aria-busy={reverting}
+              className="action-secondary w-full"
               disabled={busy}
               onClick={() => void handleRevertToDocument()}
               type="button"
             >
-              {reverting ? "ドキュメントに戻しています…" : "ドキュメントに戻す"}
+              <ActionLabel busy={reverting} pendingText="処理中…">ドキュメントに戻す</ActionLabel>
             </button>
           )}
           <button
-            className="h-10 w-full text-sm font-semibold text-status-failed transition-colors hover:bg-status-failed/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:cursor-not-allowed disabled:opacity-50"
+            aria-busy={deleting}
+            className="action-danger w-full"
             disabled={busy}
             onClick={() => void handleDelete()}
             type="button"
           >
-            {deleting ? "削除中…" : "削除"}
+            <ActionLabel busy={deleting} pendingText="削除中…">削除</ActionLabel>
           </button>
         </div>
       </form>

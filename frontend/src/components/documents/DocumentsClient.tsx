@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { Table2 } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
@@ -90,7 +91,7 @@ export function DocumentsClient({ embedded = false, projectId = "" }: { embedded
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Link
-              className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-md border border-border-default px-4 text-sm font-semibold text-text-primary transition-colors hover:bg-hover md:h-10"
+              className="action-secondary shrink-0"
               href={projectId ? `/documents/import?project_id=${projectId}` : "/documents/import"}
             >
               Obsidian から取り込む
@@ -165,8 +166,8 @@ export function DocumentsClient({ embedded = false, projectId = "" }: { embedded
       {!loading && !error && nextCursor && (
         <div className="mt-4">
           {moreError && <p role="alert" className="mb-2 text-sm text-status-failed">{moreError}</p>}
-          <button type="button" disabled={loadingMore} onClick={() => void loadMore()} className="h-11 rounded-md border border-border-default px-4 text-sm text-text-primary disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-brand md:h-10">
-            {loadingMore ? "読み込み中…" : "さらに読み込む"}
+          <button aria-busy={loadingMore} type="button" disabled={loadingMore} onClick={() => void loadMore()} className="action-secondary">
+            <ActionLabel busy={loadingMore} pendingText="読み込み中…">さらに読み込む</ActionLabel>
           </button>
         </div>
       )}

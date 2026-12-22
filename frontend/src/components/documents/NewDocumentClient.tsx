@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { SheetCreateLink } from "@/components/sheets/SheetCreateLink"
 import { useRouter } from "next/navigation"
@@ -189,7 +190,7 @@ function NewDocumentForm({ initialProjectId = "", returnToProject = false, owner
           </Link>
           <div className="flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto">
             <button
-              className="hidden h-10 items-center justify-center gap-2 rounded-md border border-border-default px-3 text-sm font-semibold text-text-muted opacity-70 sm:inline-flex"
+              className="action-secondary hidden sm:inline-flex"
               disabled
               type="button"
             >
@@ -230,13 +231,13 @@ function NewDocumentForm({ initialProjectId = "", returnToProject = false, owner
               </select>
             </label>
             <button
-              className="inline-flex h-11 items-center justify-center gap-2 rounded-md bg-brand px-4 text-sm font-semibold text-brand-foreground md:h-10 transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-50"
+              aria-busy={submitting}
+              className="action-primary"
               disabled={submitting || isOffline}
               title={isOffline ? OFFLINE_ACTION_REASON : undefined}
               type="submit"
             >
-              <Check className="h-4 w-4" />
-              作成する
+              <ActionLabel busy={submitting} pendingText="作成中…" icon={<Check className="h-4 w-4" />}>作成する</ActionLabel>
             </button>
             {isOffline ? (
               <p className="w-full text-xs text-text-muted md:w-auto" role="status">{OFFLINE_ACTION_REASON}</p>

@@ -1,5 +1,6 @@
 "use client"
 
+import { LoadingRows } from "@/components/common/LoadingRows"
 import dynamic from "next/dynamic"
 import { ProjectDetailProvider } from "./ProjectDetailProvider"
 import { useIsDesktop } from "@/lib/use-is-desktop"
@@ -10,7 +11,7 @@ import { ProjectOverviewClient } from "@/components/projects/ProjectOverviewClie
 
 const ProjectDocumentsClient = dynamic(
   () => import("./ProjectDocumentsClient").then((module) => module.ProjectDocumentsClient),
-  { loading: () => <p role="status" className="p-6 text-text-secondary">ドキュメント画面を読み込み中…</p> },
+  { loading: () => <LoadingRows label="ドキュメント画面を読み込み中…" className="p-6" /> },
 )
 
 export function ProjectWorkClient({ projectId }: { projectId: string }) {

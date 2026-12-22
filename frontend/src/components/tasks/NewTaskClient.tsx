@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import { ActionGlass } from "@/components/glass/Glass"
 import { FormEvent, useEffect, useId, useRef, useState } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
@@ -200,7 +201,7 @@ export function NewTaskClient({
           <Drawer.Dialog aria-label="新規タスク" className="flex max-h-[90dvh] min-h-0 flex-col overflow-hidden rounded-t-lg border border-border-default bg-card text-text-primary shadow-2xl md:mb-6 md:rounded-lg">
             <Drawer.Handle />
             <Drawer.Header className="relative flex min-h-16 shrink-0 items-center justify-center border-b border-border-default px-4">
-              <button className="absolute left-4 min-h-12 px-2 max-[360px]:left-0 text-sm text-text-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:opacity-50" disabled={submitting} onClick={close} type="button">キャンセル</button>
+              <button className="action-secondary absolute left-4 max-[360px]:left-1" disabled={submitting} onClick={close} type="button">キャンセル</button>
               <Drawer.Heading className="text-base font-semibold">新規タスク</Drawer.Heading>
             </Drawer.Header>
             <form aria-busy={submitting} className="flex min-h-0 flex-1 flex-col" id={formId} onKeyDown={(event) => {
@@ -222,27 +223,26 @@ export function NewTaskClient({
                     </div>
                   </div>
                   <section aria-label="サブタスク" className="space-y-2 rounded-lg border border-border-default p-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-medium text-text-secondary">サブタスク <span className="text-xs text-text-muted">{checklistRows.filter(row => row.text.trim()).length}件</span></h3><button className="inline-flex min-h-12 items-center gap-1 px-2 text-sm text-brand disabled:opacity-50" disabled={checklistRows.length >= 20} onClick={addChecklistRow} type="button"><Plus aria-hidden className="h-4 w-4" />項目追加</button></div>
-                    {checklistRows.map((item, index) => <div className="flex min-w-0 items-center gap-2" key={item.id}><input aria-label={`サブタスク${index + 1}`} className={`${control} min-w-0 flex-1`} maxLength={120} name={`checklist-${index}`} onChange={event => setChecklistRows(items => items.map(row => row.id === item.id ? { ...row, text: event.target.value } : row))} placeholder="項目を入力" value={item.text} /><button aria-label={`サブタスク${index + 1}を削除`} className="grid h-12 w-12 shrink-0 place-items-center rounded-lg text-text-muted hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40" onClick={() => setChecklistRows(items => items.filter(row => row.id !== item.id))} type="button"><X aria-hidden className="h-4 w-4" /></button></div>)}
+                    <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-medium text-text-secondary">サブタスク <span className="text-xs text-text-muted">{checklistRows.filter(row => row.text.trim()).length}件</span></h3><button className="action-secondary action-compact" disabled={checklistRows.length >= 20} onClick={addChecklistRow} type="button"><Plus aria-hidden className="h-4 w-4" />項目追加</button></div>
+                    {checklistRows.map((item, index) => <div className="flex min-w-0 items-center gap-2" key={item.id}><input aria-label={`サブタスク${index + 1}`} className={`${control} min-w-0 flex-1`} maxLength={120} name={`checklist-${index}`} onChange={event => setChecklistRows(items => items.map(row => row.id === item.id ? { ...row, text: event.target.value } : row))} placeholder="項目を入力" value={item.text} /><button aria-label={`サブタスク${index + 1}を削除`} className="action-icon-danger shrink-0" onClick={() => setChecklistRows(items => items.filter(row => row.id !== item.id))} type="button"><X aria-hidden className="h-4 w-4" /></button></div>)}
                     <p className="text-xs text-text-muted">最大20件・各120文字。項目の追加・保存ができます。</p>
                   </section>
                   <details className="rounded-lg border border-border-default p-4"><summary className="min-h-12 cursor-pointer py-3 text-sm text-text-secondary">その他（リンク・ラベル）</summary><div className="space-y-3 pt-3">
                     <label className="block space-y-2 text-sm text-text-secondary"><span className="flex items-center gap-2"><Link2 aria-hidden className="h-4 w-4" />リンク</span><input className={`${control} w-full`} name="external_url" onChange={event => setExternalUrl(event.target.value)} placeholder="https://…" type="url" value={externalUrl} /></label>
                     <label className="block space-y-2 text-sm text-text-secondary"><span className="flex items-center gap-2"><Tag aria-hidden className="h-4 w-4" />ラベル</span><input className={`${control} w-full`} disabled={labels.length >= 8} maxLength={24} onBlur={commitLabel} onChange={event => setLabelDraft(event.target.value.replace(",", ""))} onKeyDown={event => { if (event.key === "Enter" || event.key === ",") { event.preventDefault(); commitLabel() } }} placeholder="入力してEnter" value={labelDraft} /></label>
-                    {labels.map(label => <button aria-label={`${label}を削除`} className="mr-2 inline-flex min-h-12 items-center gap-2 rounded-lg bg-sidebar-active px-3 text-sm text-text-secondary" key={label} onClick={() => setLabels(items => items.filter(item => item !== label))} type="button">{label}<X aria-hidden className="h-4 w-4" /></button>)}
+                    {labels.map(label => <button aria-label={`${label} を外す`} className="mr-2 inline-flex min-h-12 items-center gap-2 rounded-lg bg-sidebar-active px-3 text-sm text-text-secondary" key={label} onClick={() => setLabels(items => items.filter(item => item !== label))} type="button">{label}<X aria-hidden className="h-4 w-4" /></button>)}
                   </div></details>
                 </fieldset>
               </Drawer.Body>
               <Drawer.Footer className="shrink-0 border-t border-border-default bg-card p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
                 <button
+                  aria-busy={submitting}
                   data-glass-host=""
-                  className="glass-action min-h-12 w-full px-4 text-base"
+                  className="action-primary glass-action w-full"
                   disabled={submitting || !draftHydrated || !valid || !title.trim()}
                   type="submit"
                 >
-                  <ActionGlass />
-                  <Save aria-hidden className="h-4 w-4" />
-                  {submitting ? "追加中…" : "タスクを追加する"}
+                  <ActionGlass /><ActionLabel busy={submitting} pendingText="追加中…" icon={<Save aria-hidden className="h-4 w-4" />}>タスクを追加する</ActionLabel>
                 </button>
               </Drawer.Footer>
             </form>

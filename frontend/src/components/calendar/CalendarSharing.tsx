@@ -1,12 +1,12 @@
 "use client"
 
+import { LoadingRows } from "@/components/common/LoadingRows"
+import { ActionLabel, RetryLabel } from "@/components/common/ActionFeedback"
 import { useEffect, useState } from "react"
 import { Copy } from "lucide-react"
 import { useConfirmDialog } from "@/components/common/ConfirmDialogProvider"
 import { getCalendarInvite, createCalendarInvite, revokeCalendarInvite, calendarMembers, removeCalendarMember, type CalendarMember } from "@/lib/api/calendar"
 import type { CalendarList } from "@/types/calendar"
-
-const secondary = "min-h-11 rounded-md px-3 text-sm font-semibold hover:bg-hover focus-visible:ring-2 focus-visible:ring-brand disabled:opacity-50"
 
 export function CalendarSharing({ list, onLeft, onChange }: {
   list: CalendarList
@@ -17,7 +17,8 @@ export function CalendarSharing({ list, onLeft, onChange }: {
   const owner = list.role === "owner"
   const [members, setMembers] = useState<CalendarMember[] | null>(null)
   const [hasLink, setHasLink] = useState(false)
-  const [busy, setBusy] = useState(false)
+  const [pendingAction, setPendingAction] = useState<"copy" | "revoke" | "remove" | null>(null)
+  const busy = pendingAction !== null
   const [notice, setNotice] = useState("")
   const [error, setError] = useState("")
   const [revision, setRevision] = useState(0)
@@ -38,9 +39,9 @@ export function CalendarSharing({ list, onLeft, onChange }: {
     return () => { active = false }
   }, [list.id, owner, revision])
 
-  async function run(action: () => Promise<void>) {
+  async function run(kind: NonNullable<typeof pendingAction>, action: () => Promise<void>) {
     if (busy) return
-    setBusy(true)
+    setPendingAction(kind)
     setNotice("")
     setError("")
     try {
@@ -48,7 +49,7 @@ export function CalendarSharing({ list, onLeft, onChange }: {
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "操作できませんでした。")
     } finally {
-      setBusy(false)
+      setPendingAction(null)
     }
   }
 
@@ -117,28 +118,28 @@ export function CalendarSharing({ list, onLeft, onChange }: {
               "リンクから1人が参加できます。このラベルの過去と今後の予定は、非公開でもタイトルと説明が相手に見えます。"}
           </p>
           {owner && !member && (
-            <button className={`${secondary} inline-flex items-center justify-center gap-2 bg-brand text-brand-foreground hover:bg-brand-hover`}
-              disabled={busy} onClick={() => run(copyLink)} type="button">
-              <Copy aria-hidden className="h-4 w-4" />招待リンクをコピー
+            <button aria-busy={pendingAction === "copy"} className="action-secondary"
+              disabled={busy} onClick={() => run("copy", copyLink)} type="button">
+              <ActionLabel busy={pendingAction === "copy"} pendingText="コピー中…" icon={<Copy aria-hidden className="h-4 w-4" />}>招待リンクをコピー</ActionLabel>
             </button>
           )}
           {owner && hasLink && (
-            <button className={`${secondary} border border-border-default`} disabled={busy} onClick={() => run(revoke)} type="button">
-              招待リンクを無効にする
+            <button aria-busy={pendingAction === "revoke"} className="action-danger" disabled={busy} onClick={() => run("revoke", revoke)} type="button">
+              <ActionLabel busy={pendingAction === "revoke"} pendingText="解除中…">招待リンクを無効にする</ActionLabel>
             </button>
           )}
           {member && (
-            <button className={`${secondary} text-status-failed`} disabled={busy} onClick={() => run(remove)} type="button">
-              {owner ? "メンバーを外す" : "退出"}
+            <button aria-busy={pendingAction === "remove"} className="action-danger" disabled={busy} onClick={() => run("remove", remove)} type="button">
+              <ActionLabel busy={pendingAction === "remove"} pendingText="処理中…">{owner ? "メンバーを外す" : "退出"}</ActionLabel>
             </button>
           )}
         </>
-      ) : !error && <p role="status">共有状況を確認しています…</p>}
+      ) : !error && <LoadingRows label="共有状況を確認しています…" rows={1} />}
       {error && <div role="alert">
         <p className="text-status-failed">{error}</p>
-        <button className={secondary} onClick={() => { setError(""); setRevision(n => n + 1) }} type="button">再読み込み</button>
+        <button className="action-secondary" onClick={() => { setError(""); setRevision(n => n + 1) }} type="button"><RetryLabel /></button>
       </div>}
-      <p role="status" className="text-brand empty:hidden">{busy ? "処理中…" : notice}</p>
+      <p role="status" className="text-brand empty:hidden">{notice}</p>
     </section>
   )
 }

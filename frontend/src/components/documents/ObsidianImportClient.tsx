@@ -48,9 +48,6 @@ function isZip(file: File) {
   return /\.zip$/i.test(file.name)
 }
 
-const BUTTON =
-  "inline-flex h-11 items-center justify-center gap-2 rounded-md px-4 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:cursor-not-allowed disabled:opacity-50"
-
 /**
  * Obsidian Vault の .md を Document として取り込む画面（一方向。書き戻し・同期はしない）。
  * スマホは「ファイルを選ぶ」（.md 複数選択・zip・画像）、PC はフォルダごとも選べる。
@@ -360,7 +357,7 @@ export function ObsidianImportClient({ initialProjectId }: { initialProjectId?: 
       {phase === "select" || phase === "reading" ? (
         <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
           <button
-            className={`${BUTTON} bg-brand text-brand-foreground hover:bg-brand-hover`}
+            className="action-primary"
             disabled={busy}
             onClick={() => fileInputRef.current?.click()}
             type="button"
@@ -369,7 +366,7 @@ export function ObsidianImportClient({ initialProjectId }: { initialProjectId?: 
             ファイルを選ぶ（.md / zip / 画像）
           </button>
           <button
-            className={`${BUTTON} hidden border border-border-default bg-card text-text-primary hover:bg-hover sm:inline-flex`}
+            className="action-secondary hidden sm:inline-flex"
             disabled={busy}
             onClick={() => folderInputRef.current?.click()}
             type="button"
@@ -428,7 +425,7 @@ export function ObsidianImportClient({ initialProjectId }: { initialProjectId?: 
           ) : null}
           <div className="mt-4 flex flex-col gap-3 sm:flex-row">
             <button
-              className={`${BUTTON} bg-brand text-brand-foreground hover:bg-brand-hover`}
+              className="action-primary"
               disabled={plan.items.length === 0 || isOffline}
               onClick={() => void startImport()}
               title={isOffline ? OFFLINE_ACTION_REASON : undefined}
@@ -436,7 +433,7 @@ export function ObsidianImportClient({ initialProjectId }: { initialProjectId?: 
             >
               取り込む
             </button>
-            <button className={`${BUTTON} border border-border-default text-text-primary hover:bg-hover`} onClick={reset} type="button">
+            <button className="action-secondary" onClick={reset} type="button">
               選び直す
             </button>
           </div>
@@ -462,10 +459,10 @@ export function ObsidianImportClient({ initialProjectId }: { initialProjectId?: 
           <p className="text-base font-semibold text-text-primary">{result.created.length}件を取り込みました</p>
           {result.skipped.length > 0 ? <p className="mt-1 text-sm text-text-muted">{result.skipped.length}件はスキップしました</p> : null}
           <div className="mt-4 flex flex-col gap-3 sm:flex-row">
-            <Link className={`${BUTTON} bg-brand text-brand-foreground hover:bg-brand-hover`} href="/documents">
+            <Link className="action-primary" href="/documents">
               ドキュメントを見る
             </Link>
-            <button className={`${BUTTON} border border-border-default text-text-primary hover:bg-hover`} onClick={reset} type="button">
+            <button className="action-secondary" onClick={reset} type="button">
               続けて取り込む
             </button>
           </div>

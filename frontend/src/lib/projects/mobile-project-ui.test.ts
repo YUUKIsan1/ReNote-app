@@ -312,7 +312,7 @@ test("Project access denial clears old lists and invalidates in-flight collectio
   assert.doesNotMatch(f.container.textContent, /進行中の調査|拒否前の遅延データ/)
   const renewed = pendingResponse()
   f.state.beforeRequest = async url => url.pathname.endsWith("/tasks") ? renewed.promise : undefined
-  await f.click("再取得する"); await f.flush()
+  await f.click("もう一度試す"); await f.flush()
   assert.doesNotMatch(f.container.textContent, /拒否前の遅延データ|進行中の調査/)
   await act(async () => renewed.resolve(jsonResponse({ project: { id: "41" }, tasks: [], next_cursor: null })))
 })
@@ -376,6 +376,9 @@ test("completion stays disabled while saving and a late response cannot overwrit
   await f.click("✓ 完了")
   const saving = [...f.container.querySelectorAll('button')].find(e => e.textContent === "保存中…")
   assert.ok(saving?.disabled)
+  assert.equal(saving.getAttribute("aria-busy"), "true")
+  assert.ok(saving.querySelector('[aria-hidden="true"].motion-safe\\:animate-spin'))
+  assert.equal(saving.querySelector("[data-label]")?.getAttribute("data-label"), "✓ 完了")
   await act(async () => saving.click()); await f.flush()
   assert.equal(f.state.calls.filter(c => c.method === "PATCH").length, 1)
   await f.owner("owner-b")

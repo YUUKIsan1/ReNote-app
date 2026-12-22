@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionLabel, RetryLabel } from "@/components/common/ActionFeedback"
 import { useEffect, useState } from "react"
 import * as api from "@/lib/api/google-calendar"
 import { ApiException, userFacingApiError } from "@/lib/api/client"
@@ -40,7 +41,8 @@ export function GoogleCalendarNotice({ message }: { message: string }) {
 export function GoogleCalendarPanel({ dateKey }: Props) {
   const googleCalendarVisible = useGoogleCalendarVisibility()
   const [connection, setConnection] = useState<GoogleCalendarConnection>()
-  const [busy, setBusy] = useState(false)
+  const [pendingAction, setPendingAction] = useState<"connect" | "disconnect" | null>(null)
+  const busy = pendingAction !== null
   const [error, setError] = useState<string>()
   const [reloadToken, setReloadToken] = useState(0)
 
@@ -72,18 +74,18 @@ export function GoogleCalendarPanel({ dateKey }: Props) {
   }, [reloadToken])
 
   const connect = async () => {
-    setBusy(true)
+    setPendingAction("connect")
     setError(undefined)
     try {
       window.location.href = (await api.startGoogleCalendarOAuth()).authorization_url
     } catch (reason: unknown) {
       setError(userFacingApiError(reason, "接続に失敗しました"))
-      setBusy(false)
+      setPendingAction(null)
     }
   }
 
   const disconnect = async () => {
-    setBusy(true)
+    setPendingAction("disconnect")
     setError(undefined)
     try {
       await api.disconnectGoogleCalendar()
@@ -94,7 +96,7 @@ export function GoogleCalendarPanel({ dateKey }: Props) {
     } catch (reason: unknown) {
       setError(userFacingApiError(reason, "解除に失敗しました"))
     } finally {
-      setBusy(false)
+      setPendingAction(null)
     }
   }
 
@@ -120,23 +122,24 @@ export function GoogleCalendarPanel({ dateKey }: Props) {
         <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
           <p className="text-sm text-status-failed" role="alert">{panelState.statusLabel}</p>
           <button
-            className="inline-flex h-8 items-center rounded-md border border-border-default px-3 text-xs font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+            className="action-secondary"
             onClick={retry}
             type="button"
           >
-            {panelState.actionLabel}
+            <RetryLabel />
           </button>
         </div>
       ) : panelState.kind === "disconnected" ? (
         <>
           <p className="mt-3 text-sm text-text-secondary">{panelState.statusLabel}</p>
           <button
-            className="mt-3 inline-flex h-9 items-center rounded-md bg-brand px-3 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:opacity-60"
+            aria-busy={pendingAction === "connect"}
+            className="action-primary mt-3"
             disabled={busy}
             onClick={() => void connect()}
             type="button"
           >
-            {panelState.actionLabel}
+            <ActionLabel busy={pendingAction === "connect"} pendingText="接続中…">{panelState.actionLabel}</ActionLabel>
           </button>
         </>
       ) : (
@@ -152,12 +155,13 @@ export function GoogleCalendarPanel({ dateKey }: Props) {
             />
           </label>
           <button
-            className="mt-3 inline-flex h-9 items-center px-1 text-xs font-semibold text-text-muted transition-colors hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:opacity-60"
+            aria-busy={pendingAction === "disconnect"}
+            className="action-danger mt-3"
             disabled={busy}
             onClick={() => void disconnect()}
             type="button"
           >
-            {panelState.actionLabel}
+            <ActionLabel busy={pendingAction === "disconnect"} pendingText="解除中…">{panelState.actionLabel}</ActionLabel>
           </button>
           {connection && !(connection.scope ?? "").split(/\s+/).includes(GOOGLE_CALENDAR_EVENTS_SCOPE) ? (
             <div className="mt-3 rounded-md border border-border-default bg-primary p-3">
@@ -165,12 +169,13 @@ export function GoogleCalendarPanel({ dateKey }: Props) {
                 ReNote の予定を Google カレンダーに書き戻すには、新しい権限での再接続が必要です。
               </p>
               <button
-                className="mt-2 inline-flex h-8 items-center rounded-md border border-border-default px-3 text-xs font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:opacity-60"
+                aria-busy={pendingAction === "connect"}
+                className="action-secondary mt-2"
                 disabled={busy}
                 onClick={() => void connect()}
                 type="button"
               >
-                再接続する
+                <ActionLabel busy={pendingAction === "connect"} pendingText="接続中…">再接続する</ActionLabel>
               </button>
             </div>
           ) : null}

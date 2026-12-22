@@ -762,6 +762,7 @@ test("initialize describes available steps only, including the previous draft an
     "get_document","参考資料：[...](/documents/<id>)","truncated","body_omitted","source_snapshot_truncated",
     "create_document_draft","set_task_status","write_request_id","bot_request_id","append_document_section","Botの学び（提案）","自動上書きせず"])
     assert.ok(instructions.includes(part), part);
+  assert.match(instructions, /形式や文体は利用者の指定を優先.*指定がなければ依頼の目的・読者・内容に合わせて選んで/);
   assert.match(tools.find(t => t.name === "list_bot_requests").description, /reply_to_result_id.*get_document/);
 
   for (const [grant, disabled, hidden] of [
@@ -779,6 +780,7 @@ test("initialize describes available steps only, including the previous draft an
     Object.assign(f.env, disabled);
     const current = await discover(f);
     assert.doesNotMatch(current.instructions, hidden);
+    assert.equal(current.instructions.includes("下書きの形式や文体"), current.tools.some(t => t.name === "create_document_draft"));
     for (const tool of tools) {
       if (!current.tools.some(item => item.name === tool.name)) assert.ok(!current.instructions.includes(tool.name), tool.name);
     }

@@ -1,9 +1,10 @@
 "use client"
+import { LoadingRows } from "@/components/common/LoadingRows"
+import { RetryLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { ApiException, apiFetchForOwner } from "@/lib/api/client"
 import {
-  BOT_BUTTON,
   BOT_READ_SCOPES,
   BOT_DOCUMENT_READ_SCOPES,
   BOT_REQUEST_SCOPES,
@@ -33,7 +34,7 @@ export function BotConsentClient({ requestId }: { requestId: string | null }) {
         </h1>
         <p className="mt-4">接続元のアプリからやり直してください。</p>
         <Link
-          className={`${BOT_BUTTON} mt-4 border border-border-default`}
+          className="action-secondary mt-4"
           href="/settings/bots"
         >
           接続一覧を確認
@@ -251,9 +252,9 @@ export function ConsentForm({
             setError(null)
             void load()
           }}
-          className={`${BOT_BUTTON} mt-3 border border-border-default hover:bg-hover`}
+          className="action-secondary mt-3"
         >
-          再試行
+          <RetryLabel />
         </button>
       )}
     </div>
@@ -275,9 +276,7 @@ export function ConsentForm({
             : "接続リクエストを確認"}
         </h1>
         {loading && (
-          <p role="status" className="mt-5 text-sm text-text-secondary">
-            接続元と権限を確認しています…
-          </p>
+          <LoadingRows label="接続元と権限を確認しています…" rows={1} className="mt-5" />
         )}
         {!details && errorNotice}
         {details && (
@@ -413,7 +412,7 @@ export function ConsentForm({
                   <p>下書き作成・作業の状態変更が成功した場合は、操作の種類・対象・接続・時刻などを監査記録として保存します。依頼の内容・作成接続・時刻は依頼履歴に保存します。監査記録にはタイトル・本文・メールアドレス・認証トークンを保存しません。</p>
                   <p>監査記録は記録時点から365日を基準に日次削除します。処理待ちや障害で遅れる場合があります。</p>
                   <p>退会時はアカウントへの直接参照を外しますが、操作記録や一部の識別情報は保持期間に従って残り、個人情報として管理します。バックアップは別管理です。</p>
-                  <Link href="/privacy" target="_blank" rel="noopener noreferrer" prefetch={false} className={`${BOT_BUTTON} text-text-secondary underline`}>
+                  <Link href="/privacy" target="_blank" rel="noopener noreferrer" prefetch={false} className="action-secondary underline">
                     プライバシーポリシー（別タブ）
                   </Link>
                 </section>
@@ -428,12 +427,12 @@ export function ConsentForm({
                   <button
                     type="button"
                     disabled={busy}
-                    className={`${BOT_BUTTON} border border-border-default hover:bg-hover`}
+                    className="action-secondary"
                     onClick={() =>
                       void loadPasskeys(new AbortController().signal)
                     }
                   >
-                    登録状態を再取得
+                    <RetryLabel />
                   </button>
                 </div>
               )}
@@ -448,7 +447,7 @@ export function ConsentForm({
                     <Link
                       href={settingsHref}
                       prefetch={false}
-                      className={`${BOT_BUTTON} bg-brand text-brand-foreground hover:bg-brand-hover`}
+                      className="action-primary"
                     >
                       パスキーを登録
                     </Link>
@@ -471,7 +470,7 @@ export function ConsentForm({
                     !supported ||
                     !passkeys?.keys.length
                   }
-                  className={`${BOT_BUTTON} bg-brand text-brand-foreground hover:bg-brand-hover`}
+                  className="action-primary"
                 >
                   {progress ? CONNECTION_PROGRESS[progress] : "パスキーで確認して接続"}
                 </button>
@@ -479,7 +478,7 @@ export function ConsentForm({
                   type="button"
                   disabled={busy || terminal}
                   onClick={() => void decide("deny")}
-                  className={`${BOT_BUTTON} border border-border-default hover:bg-hover`}
+                  className="action-secondary"
                 >
                   許可しない
                 </button>
@@ -490,7 +489,7 @@ export function ConsentForm({
         <Link
           href={settingsHref}
           prefetch={false}
-          className={`${BOT_BUTTON} mt-6 text-text-secondary underline`}
+          className="action-secondary mt-6 underline"
         >
           接続一覧を確認
         </Link>

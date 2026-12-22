@@ -12,11 +12,7 @@ export function ProjectLoadError({ message }: { message: string }) {
         <div className="mt-6 flex flex-wrap gap-2">
           {PROJECT_LOAD_ERROR_ESCAPES.map((escape) => (
             <Link
-              className={
-                escape.href === "/projects"
-                  ? "inline-flex h-10 items-center gap-2 rounded-md bg-brand px-4 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
-                  : "inline-flex h-10 items-center rounded-md border border-border-default px-4 text-sm font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
-              }
+              className={escape.href === "/projects" ? "action-primary" : "action-secondary"}
               href={escape.href}
               key={escape.href}
             >

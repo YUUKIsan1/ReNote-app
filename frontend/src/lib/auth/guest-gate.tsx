@@ -105,7 +105,7 @@ function RegisterGateModal({
           </div>
           <button
             aria-label="閉じる"
-            className="grid h-9 w-9 place-items-center rounded-lg text-text-muted transition-colors hover:bg-hover hover:text-text-primary"
+            className="action-icon"
             onClick={onClose}
             type="button"
           >
@@ -124,13 +124,13 @@ function RegisterGateModal({
 
         <div className="mt-6 grid gap-2">
           <Link
-            className="inline-flex h-11 items-center justify-center rounded-lg bg-brand px-4 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover"
+            className="action-primary"
             href={loginHref}
           >
             無料登録 / ログイン
           </Link>
           <button
-            className="inline-flex h-11 items-center justify-center rounded-lg border border-border-default px-4 text-sm font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
+            className="action-secondary"
             onClick={onClose}
             type="button"
           >

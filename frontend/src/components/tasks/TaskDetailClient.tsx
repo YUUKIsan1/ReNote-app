@@ -1,5 +1,7 @@
 "use client"
 
+import { LoadingRows } from "@/components/common/LoadingRows"
+import { ActionLabel, ActionSpinner } from "@/components/common/ActionFeedback"
 import { ActionGlass } from "@/components/glass/Glass"
 import { useCallback, useEffect, useId, useRef, useState } from "react"
 import Link from "next/link"
@@ -38,7 +40,6 @@ import { taskStatusSelectValue } from "@/lib/tasks/status-select"
 import { serializeTaskScheduledAt } from "@/lib/tasks/scheduled-at"
 import type { ProjectStatusOption, Task, TaskStatus } from "@/types/task"
 
-
 function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return "未設定"
 
@@ -75,7 +76,6 @@ function safeWorkReturnPath(value: string | null): string | null {
   }
 }
 
-
 type TaskDetailClientProps = {
   initialTask?: Task
   onClose?: () => void
@@ -103,7 +103,8 @@ function TaskDetailContent({
   const [statusOptions, setStatusOptions] = useState<ProjectStatusOption[]>([])
   const [statusOptionsFor, setStatusOptionsFor] = useState<string | null>(null)
   const [loading, setLoading] = useState(!initialTask)
-  const [submitting, setSubmitting] = useState(false)
+  const [pendingAction, setPendingAction] = useState<"details" | "budget" | "metadata" | "delete" | null>(null)
+  const submitting = pendingAction !== null
   const [labelEditorOpen, setLabelEditorOpen] = useState(false)
   const [labelText, setLabelText] = useState("")
   const [scheduledAt, setScheduledAt] = useState(toDateTimeInputValue(initialTask?.scheduled_at))
@@ -245,7 +246,7 @@ function TaskDetailContent({
     taskReadGeneration.current += 1
     metadataSaveInFlight.current = true
     setDetailsSaving(true)
-    setSubmitting(true)
+    setPendingAction("details")
     setStatusError(null)
     setSaveMessage(null)
     setMetadataErrors(current => ({ ...current, schedule: null }))
@@ -284,7 +285,7 @@ function TaskDetailContent({
     } finally {
       metadataSaveInFlight.current = false
       setDetailsSaving(false)
-      setSubmitting(false)
+      setPendingAction(null)
     }
   }
 
@@ -295,7 +296,7 @@ function TaskDetailContent({
     if (field) setMetadataErrors(current => ({ ...current, [field]: null }))
     metadataSaveInFlight.current = true
     taskReadGeneration.current += 1
-    setSubmitting(true)
+    setPendingAction(field ?? "metadata")
     setBudgetSaved(false)
     setError(null)
     try {
@@ -319,7 +320,7 @@ function TaskDetailContent({
       return false
     } finally {
       metadataSaveInFlight.current = false
-      setSubmitting(false)
+      setPendingAction(null)
     }
   }
 
@@ -402,7 +403,7 @@ function TaskDetailContent({
     })
     if (!confirmed) return
 
-    setSubmitting(true)
+    setPendingAction("delete")
     setError(null)
     try {
       await deleteTask(task.id)
@@ -414,7 +415,7 @@ function TaskDetailContent({
       router.refresh()
     } catch (deleteError) {
       setError(deleteError instanceof Error ? deleteError.message : "削除できませんでした")
-      setSubmitting(false)
+      setPendingAction(null)
     }
   }
 
@@ -458,7 +459,7 @@ function TaskDetailContent({
             ? projectStatusOptions.map((option) => <option key={option.id} value={option.id}>{option.name}</option>)
             : STANDARD_STATUSES.map((status) => <option key={status.value} value={status.value}>{status.label}</option>)}
         </select>
-        {statusOptionsPending && <p className="mt-2 text-xs text-text-secondary" role="status">ステータスを読み込み中…</p>}
+        {statusOptionsPending && <LoadingRows label="ステータスを読み込み中…" rows={1} className="mt-2" />}
       </Property>
 
       <Property icon={CalendarDays} label="期限">
@@ -474,16 +475,15 @@ function TaskDetailContent({
         />
         {metadataErrors.schedule && <p id={`${metadataErrorId}-schedule`} className="mt-2 text-sm text-status-failed" role="alert">{metadataErrors.schedule}</p>}
         <button
+          aria-busy={detailsSaving}
           data-glass-host=""
           aria-label="ステータスと期限を保存"
-          className="glass-action mt-3 h-11 w-full px-3 text-sm"
+          className="action-primary glass-action mt-3 w-full"
           disabled={submitting || (statusDirty && statusOptionsPending) || (!statusDirty && !scheduleDirty)}
           onClick={() => void saveStatusAndSchedule()}
           type="button"
         >
-          <ActionGlass />
-          <Save aria-hidden className="h-4 w-4" />
-          {detailsSaving ? "保存中…" : "ステータスと期限を保存"}
+          <ActionGlass /><ActionLabel busy={detailsSaving} pendingText="保存中…" icon={<Save aria-hidden className="h-4 w-4" />}>ステータスと期限を保存</ActionLabel>
         </button>
         <p className={`mt-2 flex items-center gap-1.5 text-xs ${scheduleSaved ? "text-brand-light" : "text-text-secondary"}`} role="status">
           {scheduleSaved && <CircleCheck aria-hidden className="h-4 w-4 shrink-0" />}
@@ -531,20 +531,21 @@ function TaskDetailContent({
           </div>
           <div className={`flex shrink-0 items-center ${popup ? "col-start-2 row-start-1 gap-1" : "gap-2"}`}>
             <Link
-              className="inline-flex h-11 items-center gap-1.5 rounded-lg border border-border-default px-3 text-sm font-medium md:h-9 text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+              className="action-secondary action-compact"
               href={`/tasks/${task.id}/edit`}
             >
               <Pencil aria-hidden className="h-4 w-4" />
               編集
             </Link>
             <button
+              aria-busy={pendingAction === "delete"}
               aria-label="タスクを削除"
-              className="grid h-11 w-11 place-items-center rounded-lg text-text-muted md:h-9 md:w-9 transition-colors hover:bg-status-failed/10 hover:text-status-failed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-status-failed/30 disabled:cursor-not-allowed disabled:opacity-60"
+              className="action-icon-danger"
               disabled={submitting}
               onClick={() => void handleDelete()}
               type="button"
             >
-              <Trash2 aria-hidden className="h-4 w-4" />
+              {pendingAction === "delete" ? <ActionSpinner /> : <Trash2 aria-hidden className="h-4 w-4" />}
             </button>
           </div>
         </div>
@@ -666,7 +667,7 @@ function TaskDetailContent({
 
           <Property icon={Clock} label="目安">
             <div className="flex items-center gap-2"><input aria-label="目安（分）" aria-invalid={Boolean(metadataErrors.budget)} aria-describedby={metadataErrors.budget ? `${metadataErrorId}-budget` : undefined} className="h-11 min-w-0 w-full rounded-md border border-border-default bg-card px-3 text-base text-text-primary outline-none focus:border-brand/60 focus:ring-2 focus:ring-brand/20 disabled:opacity-60" disabled={submitting} inputMode="numeric" min={1} max={2_147_483_647} onChange={(event) => { metadataEdited.current.budget = true; setTimeBudgetMinutes(event.target.value); setBudgetSaved(false); setMetadataErrors(current => ({ ...current, budget: null })) }} step={1} type="number" value={timeBudgetMinutes} /><span className="shrink-0 text-sm text-text-secondary">分</span></div>
-            <button aria-label="目安を保存" className="mt-3 inline-flex h-11 w-full items-center justify-center gap-2 rounded-md border border-border-default bg-card px-3 text-sm font-medium text-text-secondary hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:cursor-not-allowed disabled:opacity-50" disabled={submitting || !budgetDirty} onClick={() => void saveTimeBudget()} type="button"><Save aria-hidden className="h-4 w-4" />保存する</button>
+            <button aria-busy={pendingAction === "budget"} aria-label="目安を保存" className="action-primary mt-3 w-full" disabled={submitting || !budgetDirty} onClick={() => void saveTimeBudget()} type="button"><ActionLabel busy={pendingAction === "budget"} pendingText="保存中…" icon={<Save aria-hidden className="h-4 w-4" />}>保存する</ActionLabel></button>
             {metadataErrors.budget && <p id={`${metadataErrorId}-budget`} className="mt-2 text-sm text-status-failed" role="alert">{metadataErrors.budget}</p>}
             <p className="mt-2 text-xs text-text-secondary" role="status">{budgetDirty ? "未保存の変更があります" : budgetSaved ? "目安を保存しました" : `${task.time_budget_minutes} 分`}</p>
           </Property>
@@ -688,7 +689,7 @@ function TaskDetailContent({
                 </span>
               ))}
               <button
-                className="relative inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-xs font-medium text-text-muted before:absolute before:-inset-2 before:content-[''] transition-colors hover:bg-hover hover:text-text-primary"
+                className="action-secondary action-compact"
                 onClick={() => setLabelEditorOpen((current) => !current)}
                 type="button"
               >
@@ -706,7 +707,7 @@ function TaskDetailContent({
                   placeholder="ラベル名"
                   value={labelText}
                 />
-                <button className="h-11 rounded-md bg-sidebar-active px-2.5 md:h-8 text-xs font-medium text-text-primary transition-colors hover:bg-hover disabled:cursor-not-allowed disabled:opacity-60" disabled={submitting || !labelText.trim()} type="submit">追加</button>
+                <button className="action-primary action-compact" disabled={submitting || !labelText.trim()} type="submit">追加</button>
               </form>
             )}
           </Property>

@@ -48,7 +48,7 @@ export function ChannelCreatedClient({ channel }: { channel: Channel }) {
       </section>
 
       <Link
-        className="mt-6 inline-flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-brand text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover"
+        className="action-primary mt-6 w-full"
         href={`/channels/${channel.slug}/focus`}
       >
         <Timer aria-hidden className="h-4 w-4" />

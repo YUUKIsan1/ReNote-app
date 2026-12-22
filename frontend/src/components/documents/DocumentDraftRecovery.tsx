@@ -11,8 +11,8 @@ export function DocumentDraftRecovery({ savedAt, newer, onRestore, onDiscard }: 
     <p className="font-semibold text-text-primary">保存されていない書きかけがあります（{new Date(savedAt).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" })}）</p>
     {newer && <p className="mt-2 text-text-secondary">保存済みのドキュメントは書きかけの元の版から更新されています。復元しても保存済みの内容は上書きしません。保存前に最新の内容を確認してください。</p>}
     <div className="mt-3 flex flex-wrap gap-2">
-      <button type="button" className="min-h-11 rounded-md bg-brand px-4 font-semibold text-brand-foreground" onClick={onRestore}>復元する</button>
-      <button type="button" className="min-h-11 rounded-md border border-border-default px-4 text-text-secondary" onClick={onDiscard}>破棄する</button>
+      <button type="button" className="action-primary" onClick={onRestore}>復元する</button>
+      <button type="button" className="action-danger" onClick={onDiscard}>破棄する</button>
     </div>
   </section>
 }

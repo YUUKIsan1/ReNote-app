@@ -1,9 +1,11 @@
 "use client"
 
+import { LoadingRows } from "@/components/common/LoadingRows"
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useEffect, useState } from "react"
 import { useRouter } from "next/navigation"
-import { Loader2, Users } from "lucide-react"
+import { Users } from "lucide-react"
 import { createLoginPath } from "@/lib/auth/redirects"
 import { fetchProjectInvitePreview, joinProjectInvite, type ProjectInvitePreview } from "@/lib/api/projects"
 import { createSupabaseBrowserClient } from "@/lib/supabase/client"
@@ -65,10 +67,7 @@ export function ProjectInviteClient({ token }: { token: string }) {
 
       <section className="mt-8 rounded-2xl border border-border-default bg-card p-6">
         {!invite && !error && (
-          <div className="flex items-center gap-3 text-sm text-text-secondary">
-            <Loader2 className="h-4 w-4 animate-spin" />
-            招待情報を確認しています…
-          </div>
+          <LoadingRows label="招待情報を確認しています…" rows={1} className="p-3" />
         )}
 
         {invite && (
@@ -89,16 +88,17 @@ export function ProjectInviteClient({ token }: { token: string }) {
             <div className="mt-6">
               {signedIn ? (
                 <button
-                  className="inline-flex h-10 w-full items-center justify-center rounded-lg bg-brand text-sm font-medium text-brand-foreground transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-60"
+                  aria-busy={joining}
+                  className="action-primary w-full"
                   disabled={joining}
                   onClick={() => void join()}
                   type="button"
                 >
-                  {joining ? "参加しています…" : "プロジェクトに参加"}
+                  <ActionLabel busy={joining} pendingText="参加中…">プロジェクトに参加</ActionLabel>
                 </button>
               ) : (
                 <Link
-                  className="inline-flex h-10 w-full items-center justify-center rounded-lg bg-brand text-sm font-medium text-brand-foreground transition-colors hover:bg-brand-hover"
+                  className="action-primary w-full"
                   href={loginHref}
                 >
                   ログインして参加
@@ -114,7 +114,7 @@ export function ProjectInviteClient({ token }: { token: string }) {
               {error}
             </p>
             <Link
-              className="inline-flex h-10 w-full items-center justify-center rounded-lg border border-border-default text-sm font-medium text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
+              className="action-secondary w-full"
               href="/projects"
             >
               プロジェクト一覧へ

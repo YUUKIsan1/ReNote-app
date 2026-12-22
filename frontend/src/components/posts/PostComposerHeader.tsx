@@ -19,7 +19,7 @@ export function PostComposerHeader({
     <header className="flex items-center gap-3 border-b border-border-default pb-5">
       <Link
         aria-label={backLabel}
-        className="grid h-10 w-10 shrink-0 place-items-center rounded-md border border-border-default text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+        className="action-icon shrink-0"
         href={backHref}
       >
         <ChevronLeft aria-hidden className="h-4 w-4" />

@@ -64,7 +64,7 @@ export function AccountSettingsPanel() {
             <h2 className="text-sm font-semibold text-text-primary">アカウント情報</h2>
           </div>
           <Link
-            className="inline-flex h-9 items-center gap-2 rounded-md border border-border-default px-3 text-xs font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
+            className="action-secondary"
             href="/me/edit"
           >
             プロフィールを編集

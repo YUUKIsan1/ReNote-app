@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import { useEffect, useState } from "react"
 import { usePathname } from "next/navigation"
 import { UserPlus, UserMinus } from "lucide-react"
@@ -67,7 +68,7 @@ export function FollowButton({
   if (!signedIn) {
     return (
       <button
-        className="inline-flex h-9 items-center gap-2 rounded-md bg-brand px-3 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover"
+        className="action-primary"
         onClick={() => openRegisterGate(guestRegisterReturnPath(pathname || `/u/${username}`))}
         type="button"
       >
@@ -83,7 +84,8 @@ export function FollowButton({
     return (
       <div>
         <button
-          className="inline-flex h-9 items-center gap-2 rounded-md border border-border-default px-3 text-sm font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary disabled:opacity-50"
+          aria-busy={busy}
+          className="action-secondary"
           disabled={busy}
           onClick={async () => {
             const followeeId = relation.followee_id
@@ -105,8 +107,7 @@ export function FollowButton({
           }}
           type="button"
         >
-          <UserMinus className="h-4 w-4" />
-          {busy ? "処理中…" : "フォロー中"}
+          <ActionLabel busy={busy} pendingText="処理中…" icon={<UserMinus className="h-4 w-4" />}>フォロー中</ActionLabel>
         </button>
         {error && <p className="mt-2 text-xs text-status-failed">{error}</p>}
       </div>
@@ -116,7 +117,8 @@ export function FollowButton({
   return (
     <div>
       <button
-        className="inline-flex h-9 items-center gap-2 rounded-md bg-brand px-3 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover disabled:opacity-50"
+        aria-busy={busy || relationLoading}
+        className="action-primary"
         disabled={busy || relationLoading || (!publicId && !username)}
         onClick={() => {
           setBusy(true)
@@ -140,8 +142,7 @@ export function FollowButton({
         }}
         type="button"
       >
-        <UserPlus className="h-4 w-4" />
-        {relationLoading ? "確認中…" : busy ? "処理中…" : "フォローする"}
+        <ActionLabel busy={busy || relationLoading} pendingText={relationLoading ? "確認中…" : "処理中…"} icon={<UserPlus className="h-4 w-4" />}>フォローする</ActionLabel>
       </button>
       {error && <p className="mt-2 text-xs text-status-failed">{error}</p>}
     </div>

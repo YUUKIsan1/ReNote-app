@@ -1,6 +1,6 @@
 "use client"
 
-
+import { LoadingRows } from "@/components/common/LoadingRows"
 import { useEffect, useState, type ComponentType } from "react";
 import {
   isSettingsSectionLinkActive,
@@ -279,7 +279,7 @@ function ProjectsPanel() {
           <SectionLabel>最近</SectionLabel>
           <div className="space-y-1">
             {showLoading ? (
-              <p className="px-2.5 py-2 text-xs text-text-muted">読み込み中...</p>
+              <LoadingRows label="読み込み中..." rows={1} className="px-2.5 py-2" />
             ) : projects.length === 0 ? (
               <p className="px-2.5 py-2 text-xs text-text-muted">プロジェクトはありません</p>
             ) : (
@@ -831,7 +831,7 @@ export function TopBar() {
         </Link>
         <div className="flex min-w-0 flex-1 items-center justify-end gap-3 pl-6">
           <button
-            className="inline-flex h-8 shrink-0 items-center justify-center rounded-lg bg-brand px-3.5 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover"
+            className="action-primary shrink-0 action-compact"
             onClick={() => openRegisterGate(guestRegisterReturnPath(pathname))}
             type="button"
           >

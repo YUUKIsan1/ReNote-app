@@ -193,15 +193,15 @@ function OutboxStatusBarInner({ placement }: { placement: "inline" | "fixed" }) 
                           <p className="mt-1 break-all text-text-secondary">{row.preview || "（本文なし）"}</p>
                           {row.status === "failed" ? (
                             <div className="mt-2 flex flex-wrap gap-2">
-                              <button className="inline-flex h-11 items-center gap-1 rounded-md border border-border-default px-3 text-xs font-semibold" onClick={() => void retryItem(row.id)} type="button">
+                              <button className="action-secondary action-compact" onClick={() => void retryItem(row.id)} type="button">
                                 <RotateCcw aria-hidden className="h-3.5 w-3.5" />
                                 再送
                               </button>
-                              <button className="inline-flex h-11 items-center gap-1 rounded-md border border-border-default px-3 text-xs font-semibold" onClick={() => void copyItem(row.id)} type="button">
+                              <button className="action-secondary action-compact" onClick={() => void copyItem(row.id)} type="button">
                                 <Copy aria-hidden className="h-3.5 w-3.5" />
                                 {copiedId === row.id ? "コピーしました" : "本文をコピー"}
                               </button>
-                              <button className="inline-flex h-11 items-center gap-1 rounded-md border border-status-failed/40 px-3 text-xs font-semibold text-status-failed" onClick={() => void discardItem(row.id)} type="button">
+                              <button className="action-danger action-compact" onClick={() => void discardItem(row.id)} type="button">
                                 <Trash2 aria-hidden className="h-3.5 w-3.5" />
                                 削除
                               </button>

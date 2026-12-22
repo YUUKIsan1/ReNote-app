@@ -1,8 +1,9 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useEffect, useId, useRef, useState } from "react"
-import { ArrowRight, Clock3, FolderKanban, Loader2, MoreHorizontal, Pencil, TimerReset, Trash2 } from "lucide-react"
+import { ArrowRight, Clock3, FolderKanban, MoreHorizontal, Pencil, TimerReset, Trash2 } from "lucide-react"
 import { RevisionCountBadge, TaskStatusBadge, TaskStatusPicker } from "@/components/tasks/TaskStatusBadge"
 import { completedWeekdayLabel } from "@/lib/home/today-tasks"
 import type { ProjectStatusOption, Task } from "@/types/task"
@@ -82,11 +83,7 @@ export function TaskListItem({
           <Link
             aria-label={`${task.title}: ${action}`}
             href={detailHref}
-            className={`inline-flex h-11 items-center justify-center gap-1 rounded-lg px-3 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 ${
-              requiresDecision
-                ? "bg-brand text-brand-foreground hover:bg-brand-hover"
-                : "border border-border-default text-text-secondary hover:bg-hover hover:text-text-primary"
-            }`}
+            className={requiresDecision ? "action-primary" : "action-secondary"}
           >
             {action}
           </Link>
@@ -181,11 +178,7 @@ export function TaskListItem({
           <Link
             aria-label={`${task.title}: ${action}`}
             href={detailHref}
-            className={`inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl px-4 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 lg:w-auto ${
-              requiresDecision
-                ? "bg-brand text-brand-foreground hover:bg-brand-hover"
-                : "border border-border-default text-text-secondary hover:bg-hover hover:text-text-primary"
-            }`}
+            className={`w-full lg:w-auto ${requiresDecision ? "action-primary" : "action-secondary"}`}
           >
             {action}
             <ArrowRight aria-hidden className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
@@ -272,7 +265,7 @@ export function TaskActionsMenu({
           role="menu"
         >
           <Link
-            className="flex h-11 items-center rounded-md px-3 text-sm text-text-primary hover:bg-hover md:h-9"
+            className="action-menu"
             href={detailHref}
             onClick={() => setOpen(false)}
             role="menuitem"
@@ -281,7 +274,7 @@ export function TaskActionsMenu({
           </Link>
           {editHref && (
             <Link
-              className="flex h-11 items-center gap-2 rounded-md px-3 text-sm text-text-primary hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 md:h-10"
+              className="action-menu"
               href={editHref}
               onClick={() => setOpen(false)}
               role="menuitem"
@@ -292,7 +285,7 @@ export function TaskActionsMenu({
           )}
           {showProject && task.project_id && (
             <Link
-              className="flex h-11 items-center rounded-md px-3 text-sm text-text-primary hover:bg-hover md:h-9"
+              className="action-menu"
               href={`/projects/${task.project_id}`}
               onClick={() => setOpen(false)}
               role="menuitem"
@@ -305,7 +298,7 @@ export function TaskActionsMenu({
               <p className="px-3 py-1 text-[11px] font-semibold text-text-muted">ステータス</p>
               {statusOptions.map((option) => (
                 <button
-                  className="flex h-11 w-full items-center rounded-md px-3 text-left text-sm text-text-primary hover:bg-hover md:h-9"
+                  className="action-menu"
                   key={option.id}
                   onClick={() => {
                     setOpen(false)
@@ -322,7 +315,8 @@ export function TaskActionsMenu({
           {onDelete && (
             <div className="border-t border-border-default pt-1">
               <button
-                className="flex h-11 w-full items-center gap-2 rounded-md px-3 text-left text-sm text-status-failed hover:bg-status-failed/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-status-failed/40 md:h-10"
+                aria-busy={deleting}
+                className="action-menu-danger"
                 disabled={deleting}
                 onClick={() => {
                   setOpen(false)
@@ -331,8 +325,7 @@ export function TaskActionsMenu({
                 role="menuitem"
                 type="button"
               >
-                {deleting ? <Loader2 aria-hidden className="h-4 w-4 animate-spin" /> : <Trash2 aria-hidden className="h-4 w-4" />}
-                {deleting ? "削除中…" : "削除"}
+                <ActionLabel busy={deleting} pendingText="削除中…" icon={<Trash2 aria-hidden className="h-4 w-4" />}>削除</ActionLabel>
               </button>
             </div>
           )}

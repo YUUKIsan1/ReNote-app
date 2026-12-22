@@ -46,7 +46,7 @@ export function ProjectManageMenu({
         aria-controls={menuId}
         aria-expanded={open}
         aria-haspopup="dialog"
-        className="inline-flex h-11 shrink-0 items-center gap-2 rounded-md border border-border-default px-3 md:h-9 text-sm font-medium text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+        className="action-secondary shrink-0"
         onClick={() => setOpen((current) => !current)}
         type="button"
       >
@@ -77,7 +77,7 @@ export function ProjectManageMenu({
               </div>
               <button
                 aria-label="閉じる"
-                className="grid h-11 w-11 shrink-0 place-items-center rounded-md text-text-muted hover:bg-hover hover:text-text-primary md:h-9 md:w-9"
+                className="action-icon shrink-0"
                 onClick={() => setOpen(false)}
                 type="button"
               >
@@ -100,7 +100,7 @@ export function ProjectManageMenu({
                 <h3 className="text-sm font-semibold text-text-primary">招待</h3>
                 <p className="mt-1 text-xs text-text-muted">共同編集者向けの招待リンクをコピーします。</p>
                 <button
-                  className="mt-3 inline-flex h-11 w-full items-center justify-start gap-2 rounded-md border border-border-default px-3 md:h-9 text-sm font-medium text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+                  className="action-secondary mt-3 w-full"
                   onClick={() => {
                     setOpen(false)
                     onInvite()

@@ -1287,7 +1287,7 @@ for (const mismatch of ["id", "project_id", "unavailable"]) test(`mobile creatio
   assert.doesNotMatch(f.list.textContent, /補完するタスク/)
   assert.match(f.list.textContent, /追加したタスクをまだ一覧に表示できません/)
   available = true
-  const retry = [...f.list.querySelectorAll("button")].find(button => button.textContent === "追加したタスクを再取得")
+  const retry = [...f.list.querySelectorAll("button")].find(button => button.textContent === "もう一度試す")
   assert.ok(retry)
   await act(async () => retry.click())
   assert.match(f.list.textContent, /補完するタスク/)

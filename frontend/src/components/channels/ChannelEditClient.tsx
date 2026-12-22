@@ -54,7 +54,7 @@ export function ChannelEditClient() {
         actions={
           channel ? (
             <button
-              className="inline-flex h-10 items-center gap-2 rounded-md border border-status-failed/25 px-3 text-sm font-semibold text-status-failed transition-colors hover:bg-status-failed/10"
+              className="action-danger"
               onClick={() => void handleDelete()}
               type="button"
             >

@@ -1,5 +1,7 @@
 "use client"
 
+import { RetryLabel } from "@/components/common/ActionFeedback"
+import "./globals.css"
 import { useEffect } from "react"
 import { AlertTriangle, ExternalLink } from "lucide-react"
 import { buildErrorReportUrl, isErrorReportEnabled } from "@/lib/error-report"
@@ -39,15 +41,15 @@ export default function GlobalError({
           )}
           <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
             <button
-              className="inline-flex h-10 items-center justify-center rounded-md bg-[#5E6AD2] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#4F5ABF]"
+              className="action-secondary"
               onClick={reset}
               type="button"
             >
-              再試行する
+              <RetryLabel />
             </button>
             {reportHref && (
               <a
-                className="inline-flex h-10 items-center justify-center gap-2 rounded-md border border-[#26262F] px-4 text-sm font-semibold text-[#A2A2AE] transition-colors hover:bg-[#16161C] hover:text-[#EDEDF0]"
+                className="action-secondary"
                 href={reportHref}
                 rel="noreferrer"
                 target="_blank"
