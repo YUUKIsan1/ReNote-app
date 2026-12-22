@@ -9,7 +9,6 @@ import { completionDeadline, localDeadlineValue, formatBotDeadlineJst, botDeadli
 import { Bot, Check, ChevronDown, FileText, Paperclip } from "lucide-react"
 import { TASK_STATUS_LABELS } from "@/lib/tasks/standard-statuses"
 import type { TaskStatus } from "@/types/task"
-import { BotPendingRequests } from "./BotPendingRequests"
 import { BotRequestPendingGuide } from "./BotRequestPendingGuide"
 import { ApiException, apiFetchForOwner, readFreshBrowserSessionUserId } from "@/lib/api/client"
 import { createSupabaseBrowserClient } from "@/lib/supabase/client"
@@ -21,7 +20,7 @@ import { isBotRequestAssigneesEnabled, isBotRequestOvernightEnabled, isBotReques
 import { assigneeDeliveryMessage, botRequestDeadlineOptions, canRetryWake, knownWake, requestIsOpen, requestStateLabel, requestDisconnected, historyStateLabel, DISCONNECTED_GUIDE, REISSUED_NOTICE, wakeMessage, type WakeCode, type BotRequestPreview as Preview } from "@/lib/bot/requests"
 
 import { BOT_INSTRUCTION_LIMIT, instructionReferences } from "@/lib/bot/composer"
-import { BotInstructionEditor, BotOutputTextOptions } from "./BotInstructionEditor"
+import { BotInstructionEditor } from "./BotInstructionEditor"
 import { BotReferencePicker } from "./BotReferencePicker"
 import { BotAgentMenu, type BotAgentPickerControl } from "./BotAgentMenu"
 
@@ -50,8 +49,8 @@ function messageOf(error: unknown): string {
     return botDeadlineErrorMessage(typeof min === "string" ? min : undefined)
   }
   const actions: Record<string, string> = {
-    pending_request_exists: "このBotには未処理の依頼があります。先にその依頼を確認してください。",
-    assignee_pending: "未処理の依頼があるため接続を変えられません。先に依頼を確認してください。",
+    pending_request_exists: "このBotへの前の依頼が完了してから、もう一度送ってください。",
+    assignee_pending: "前の依頼が完了するまで、接続は変更できません。",
     assignee_unconfigured: "依頼するBotを選び直してから、依頼を保存してください。",
     assignee_conflict: "この接続では依頼を保存できません。別のBotを選んでください。",
     snapshot_too_large: "渡す内容が上限を超えています。対象を短く保存し、内容を再取得してください。",
@@ -348,8 +347,7 @@ function BotRequestForm({ active = true, agentPicker, historyInList = false, ini
         <h2 id={titleId} className="text-base font-semibold text-text-primary">{reissue ? "依頼を出し直す" : "Botに頼む"}</h2>
         <button ref={opener} className={secondary} disabled={Boolean((replyToRequestId || reissue) && pending) || otherPending} onClick={onClose} type="button">閉じる</button>
       </div>}
-      {!embedded && <p className="mt-3 text-sm leading-6 text-text-secondary">依頼文と対象の保存済みの内容をBotへ渡します。保存後は依頼先のBotアプリで未処理の依頼を確認してください。公開・承認はしません。</p>}
-      {!saved && !embedded && !replyToRequestId && !reissue && <div className="mt-4"><BotPendingRequests owner={owner} /></div>}
+      {!embedded && <p className="mt-3 text-sm leading-6 text-text-secondary">依頼文と対象の保存済みの内容をBotへ渡します。公開・承認はしません。</p>}
       {!preview && pending && <p role="status" className="text-sm leading-6 text-text-secondary">対象とBot接続を確認しています…</p>}
       {error && <p role="alert" className="mt-3 text-sm leading-6 text-text-primary">{error}</p>}
       {saved ? (
@@ -452,7 +450,6 @@ function BotRequestForm({ active = true, agentPicker, historyInList = false, ini
             </div>
             <BotReferencePicker owner={owner} value={referenceText} disabled={pending || otherPending} limit={mode === "overnight" ? OVERNIGHT_NOTE_MAX_CHARS : BOT_INSTRUCTION_LIMIT} countCharacters={mode === "overnight" ? overnightNoteLength : undefined} onChange={changeReferenceText} sourceDocumentId={sourceKind === "document" ? sourceId : undefined} />
           </div>
-          {mode !== "overnight" && <BotOutputTextOptions value={instruction} disabled={pending || otherPending} onChange={changeInstruction} />}
           {conversations && <fieldset className="space-y-3 rounded-lg border border-border-default p-3" disabled={pending || otherPending}>
             <legend className="px-1 text-sm font-semibold text-text-primary">依頼方法</legend>
             <div className={modeCount === 3 ? "grid gap-2 sm:grid-cols-3" : modeCount === 2 ? "grid gap-2 sm:grid-cols-2" : "grid gap-2"}>
@@ -491,7 +488,6 @@ function BotRequestForm({ active = true, agentPicker, historyInList = false, ini
           <button className="min-h-11 w-full rounded-lg text-sm text-text-secondary outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-brand/40 disabled:opacity-50" disabled={pending || otherPending} onClick={onClose} type="button">キャンセル</button>
         </form>
       )}
-      {embedded && !saved && <details className="rounded-lg border border-border-default px-3"><summary className="min-h-11 cursor-pointer py-3 text-sm text-text-secondary">未処理の依頼を確認</summary><div className="pb-3"><BotPendingRequests owner={owner} /></div></details>}
     </section>
   )
 

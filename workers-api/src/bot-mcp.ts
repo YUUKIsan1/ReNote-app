@@ -93,6 +93,7 @@ type Capabilities = ReturnType<typeof capabilities>;
 function workflow(c: Capabilities) {
   const steps = ["公開・承認は行わず、判断は利用者に委ねてください。"];
   if (c.style) steps.push("作成・修正の前に最初にget_style_noteを読み、style_note・metrics・recent_feedbackを反映してください。");
+  if (c.draft) steps.push("下書きの形式や文体は利用者の指定を優先し、指定がなければ依頼の目的・読者・内容に合わせて選んでください。");
   if (c.received) {
     steps.push("list_bot_requestsで未処理の依頼を確認してください。");
     if (c.documents) {

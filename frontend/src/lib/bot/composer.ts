@@ -13,19 +13,6 @@ export function appendInstruction(current: string, addition: string, limit = BOT
   return countCharacters(next) <= limit ? next : null
 }
 
-/** Replace only the unchanged text inserted by this control, never an edited paragraph. */
-export function replaceInsertedText(current: string, previous: string, addition: string, limit = BOT_INSTRUCTION_LIMIT): string | null {
-  const index = previous ? current.lastIndexOf(previous) : -1
-  const end = index + previous.length
-  if (index >= 0 && (index === 0 || current.slice(index - 2, index) === "\n\n") && (end === current.length || current.slice(end, end + 2) === "\n\n")) {
-    const before = current.slice(0, index)
-    const after = current.slice(end)
-    const next = addition ? before + addition + after : before.endsWith("\n\n") ? before.slice(0, -2) + after : before + after.replace(/^\n\n/, "")
-    return next.length <= limit ? next : null
-  }
-  return appendInstruction(current, addition, limit)
-}
-
 const referencePattern = /^参考資料：\[((?:\\.|[^\\\]])*)\]\(\/documents\/([1-9]\d*)\)$/u
 
 export function referenceLine(reference: InstructionReference): string {

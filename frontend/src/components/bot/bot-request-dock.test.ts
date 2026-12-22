@@ -857,7 +857,7 @@ test("the request design shows verified context, counts and clears the prompt", 
   } finally { delete globalThis.__dockLocation; await ui.close() }
 })
 
-test("prompt helpers, references and output choices use only the visible instruction", async t => {
+test("the composer sends visible instructions and references without prescribing a format", async t => {
   assigneeEntry(t)
   globalThis.__dockLocation = { pathname: "/tasks/1", search: "" }
   t.after(() => { delete globalThis.__dockLocation })
@@ -871,26 +871,20 @@ test("prompt helpers, references and output choices use only the visible instruc
     await enterInstruction(ui.container, "要点を確認")
     await ui.click("誤字・ファクトチェック")
     assert.match(ui.container.querySelector("textarea")!.value, /要点を確認\n\n誤字や表記/)
-    const output = [...ui.container.querySelectorAll("select")].find(node => node.closest("label")?.textContent?.startsWith("出力形式"))!
-    await act(async () => { output.value = "Markdown"; output.dispatchEvent(new win.Event("change", { bubbles: true })) })
-    await act(async () => { output.value = "表"; output.dispatchEvent(new win.Event("change", { bubbles: true })) })
-    assert.doesNotMatch(ui.container.querySelector("textarea")!.value, /Markdown/)
-    const tone = [...ui.container.querySelectorAll("select")].find(node => node.closest("label")?.textContent?.startsWith("トーン"))!
-    await act(async () => { tone.value = "簡潔"; tone.dispatchEvent(new win.Event("change", { bubbles: true })) })
+    assert.doesNotMatch(ui.container.textContent ?? "", /出力形式|トーン|未処理の依頼を確認|未処理を再確認/)
+    assert.equal(ui.calls.some(c => c.path === "/api/v1/bot/requests" && !c.search), false)
     await ui.click("資料を追加・連携する")
     await waitCandidates()
     const boxes = [...ui.container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]
     assert.equal(boxes.length, 2)
     for (const box of boxes) await act(async () => box.click())
     const instruction = ui.container.querySelector("textarea")!.value
-    assert.match(instruction, /出力形式：表\n\nトーン：簡潔/)
+    assert.doesNotMatch(instruction, /出力形式|トーン|Markdown/)
     assert.match(instruction, /参考資料：\[Aの候補\]\(\/documents\/1\)/)
     assert.match(instruction, /参考資料：\[二つ目の候補\]\(\/documents\/2\)/)
     await act(async () => ui.container.querySelector<HTMLButtonElement>('button[aria-label="閉じる"]')!.click())
     await openDock(ui)
     assert.equal(ui.container.querySelector("textarea")!.value, instruction)
-    assert.equal([...ui.container.querySelectorAll("select")].find(node => node.closest("label")?.textContent?.startsWith("出力形式"))!.value, "表")
-    assert.equal([...ui.container.querySelectorAll("select")].find(node => node.closest("label")?.textContent?.startsWith("トーン"))!.value, "簡潔")
     const remove = ui.container.querySelector<HTMLButtonElement>('button[aria-label="資料「Aの候補」を外す"]')!
     await act(async () => remove.click())
     assert.doesNotMatch(ui.container.querySelector("textarea")!.value, /documents\/1/)
