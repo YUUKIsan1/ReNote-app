@@ -39,7 +39,9 @@ jobs:
       - name: Check Project-scoped Document creation
         run: pnpm -C frontend exec node --experimental-strip-types --test src/lib/documents/document-create.test.ts src/lib/documents/implicit-submit.test.ts
       - name: Check mobile tabs, sidebar links, journal draft protection and schedule navigation
-        run: pnpm -C frontend exec node --experimental-strip-types --test src/lib/home/daily-document-entry-ui.test.ts src/lib/navigation/mobile-tabs.test.ts src/lib/navigation/sidebar-ui.test.ts
+        run: |
+          pnpm test:navigation
+          pnpm -C frontend exec node --experimental-strip-types --test src/lib/home/daily-document-entry-ui.test.ts
       - name: Check global search interactions
         run: pnpm -C frontend exec node --experimental-strip-types --test src/lib/home/global-search.test.ts
       - name: Type-check service worker source

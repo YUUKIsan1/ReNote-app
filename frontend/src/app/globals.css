@@ -21,6 +21,7 @@
   --color-sidebar-active: #1b3024;
   --color-sidebar-hover: #191e1a;
   --color-sidebar-border: #292e2a;
+  --color-notification-unread: var(--color-sky-400);
 
   /* Foreground */
   --color-text-primary: #f1ede3;

@@ -75,7 +75,8 @@ describe("offline UI wiring", () => {
 
   it("renders the banner below the header instead of fixed over it", async () => {
     const shell = await read("components/layout/AppShell.tsx")
-    assert.ok(shell.indexOf("<MobileHeader />") < shell.indexOf('<OutboxStatusBar placement="inline" />'))
+    const header = shell.indexOf("<MobileHeader ")
+    assert.ok(header >= 0 && header < shell.indexOf('<OutboxStatusBar placement="inline" />'))
     const bar = await read("components/common/OutboxStatusBar.tsx")
     assert.match(bar, /pt-\[env\(safe-area-inset-top\)\]/)
   })
