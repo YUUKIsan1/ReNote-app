@@ -184,6 +184,7 @@ export function DocumentEditToolbar({
   formattingDisabled = false,
   inDialog = false,
   saveDisabled = false,
+  submitLabel = "保存",
   submitting,
   textareaRef,
   value,
@@ -196,6 +197,7 @@ export function DocumentEditToolbar({
   inDialog?: boolean
   /** オフラインなど、保存だけを押せなくする。 */
   saveDisabled?: boolean
+  submitLabel?: "保存" | "作成する"
   submitting: boolean
   textareaRef: RefObject<HTMLTextAreaElement | null>
   value: string
@@ -252,11 +254,11 @@ export function DocumentEditToolbar({
         <button
           aria-busy={submitting}
           className="action-primary ml-auto"
-          aria-label={saveDisabled ? "保存（オフラインのため使えません）" : undefined}
+          aria-label={saveDisabled ? `${submitLabel}（オフラインのため使えません）` : undefined}
           disabled={disabled || submitting || saveDisabled}
           type="submit"
         >
-          <ActionLabel busy={submitting} pendingText="保存中…" icon={<Check className="h-4 w-4" />}>保存</ActionLabel>
+          <ActionLabel busy={submitting} pendingText={submitLabel === "作成する" ? "作成中…" : "保存中…"} icon={<Check className="h-4 w-4" />}>{submitLabel}</ActionLabel>
         </button>
       </div>
     </div>

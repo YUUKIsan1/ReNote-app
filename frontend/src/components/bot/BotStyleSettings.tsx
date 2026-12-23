@@ -57,7 +57,7 @@ export function BotStyleSettingsCard({ owner }: { owner: string }) {
     {loading ? <LoadingRows label="設定を確認しています…" rows={1} /> : unavailable ? <div className="space-y-3"><p role="status" className="text-sm text-text-secondary">準備中です。設定内容は変更していません。</p><button type="button" className="action-secondary" onClick={retry}>設定を再取得</button></div> : saved ? <>
       <ReferencePicker key="style" owner={owner} kind="page" label="スタイルノート" value={style} disabled={busy} onChange={v => { setStyle(v); setNotice(null) }} />
       <ReferencePicker key="metrics" owner={owner} kind="sheet" label="数字の元（任意）" value={metrics} disabled={busy} onChange={v => { setMetrics(v); setNotice(null) }} />
-      <Link href="/documents/new" className="inline-flex min-h-11 items-center text-sm text-brand underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40">新しいページで「スタイルノート」テンプレートを使う</Link>
+      <Link href="/documents/new" className="inline-flex min-h-11 items-center text-sm text-brand underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40">スタイルノート用のページを新しく作る</Link>
       <button aria-busy={busy} type="button" className="action-primary w-full" disabled={busy || !changed} onClick={() => void save()}><ActionLabel busy={busy} pendingText="保存中…">読ませるものを保存</ActionLabel></button>
     </> : null}
     {error && <div role="alert" className="space-y-3 text-sm leading-6"><p>{error}</p>{!saved && <button type="button" className="action-secondary" onClick={retry}>設定を再取得</button>}</div>}

@@ -5,7 +5,6 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { DOCUMENT_BODY_TEMPLATES } from "../documents/body-templates.ts"
 const frontend = fileURLToPath(new URL("../../../", import.meta.url)), req = createRequire(join(frontend, "package.json"))
 const { build, stop } = req("esbuild"), { Window } = req("happy-dom"), dir = mkdtempSync(join(tmpdir(), "renote-style-ui-"))
 await build({absWorkingDir:frontend,outfile:join(dir,"fixture.cjs"),bundle:true,platform:"node",format:"cjs",logLevel:"silent",
@@ -58,10 +57,6 @@ test("save failure keeps selection and offers explicit retry; owner changes rese
 test("Document menu sends only its style selection and reports result outside the closing menu",async t=>{
  const f=await fixture(t);await act(async()=>f.root.render(createElement(SetStyleNoteAction,{owner:"owner-a",documentId:"7",className:"",onNotice:(v:string)=>f.notices.push(v)})));await f.click("Botのスタイルノートにする");assert.deepEqual(JSON.parse(String(f.calls.at(-1)?.init?.body)),{style_document_id:"7"});assert.equal(f.notices[0],"スタイルノートに設定しました。")
 })
-test("style template has only the eight requested empty headings",()=>{
- const template=DOCUMENT_BODY_TEMPLATES.find(t=>t.id==="style-note");assert.ok(template);assert.equal(template.name,"スタイルノート");assert.equal(template.body.split("\n").filter(Boolean).length,8);assert.ok(template.body.split("\n").filter(Boolean).every(line=>line.startsWith("## ")));assert.match(template.body,/## Botの学び（提案）/)
-})
-
 test("SQL missing shows preparation and retains a retry without selection controls",async t=>{const f=await fixture(t,{missing:true});assert.ok(f.el.textContent?.includes("準備中です"));assert.equal(f.el.querySelectorAll("fieldset").length,0);f.state.missing=false;await f.click("設定を再取得");assert.ok(f.el.textContent?.includes("ページを選ぶ"))})
 
 test("style read disclosure explains cross-connection feedback only for enabled document read grants without requests",async t=>{
