@@ -138,11 +138,20 @@ test("body Enter, select Enter and non-Enter input keys remain uncanceled", asyn
   assert.deepEqual(f.state, { created: [], pushed: [] })
 })
 
-for (const label of ["作成する", "保存"]) for (const key of ["click", "Enter", " "]) {
-  test(label + " explicit " + key + " creates once and preserves the body", async t => {
+test("新規作成の送信ボタンは「作成する」に統一し、PC幅とスマホ幅で1つずつ出す", async t => {
+  const f = await fixture(t)
+  const [top, bar, ...rest] = f.container.querySelectorAll('button[type="submit"]')
+  assert.deepEqual([top, bar].map(item => item.textContent.trim()), ["作成する", "作成する"])
+  assert.equal(rest.length, 0)
+  assert.ok(top.classList.contains("max-md:hidden"))
+  assert.ok(bar.closest(".fixed").classList.contains("md:hidden"))
+})
+
+for (const [index, place] of ["PC幅の上部", "スマホ幅の下部"].entries()) for (const key of ["click", "Enter", " "]) {
+  test(place + "の作成する explicit " + key + " creates once and preserves the body", async t => {
     const f = await fixture(t)
     await f.fill(f.body, "保存する本文")
-    const button = [...f.container.querySelectorAll("button")].find(item => item.textContent.trim() === label)
+    const button = [...f.container.querySelectorAll("button")].filter(item => item.textContent.trim() === "作成する")[index]
     assert.ok(button)
     assert.equal(button.type, "submit")
     if (key !== "click") {

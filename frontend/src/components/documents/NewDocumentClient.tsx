@@ -178,7 +178,7 @@ function NewDocumentForm({ initialProjectId = "", returnToProject = false, owner
   return (
     <main className="mx-auto w-full max-w-5xl px-5 py-5 md:px-8">
       {recoverable && <DocumentDraftRecovery savedAt={recoverable.savedAt} onRestore={restoreDraft} onDiscard={() => { clearUnsavedDraft(draftKey); setRecoverable(null) }} />}
-      {draftSaveError && <p role="alert" className="my-4 text-sm text-status-failed">端末に書きかけを保存できません。画面を閉じる前に保存してください。</p>}
+      {draftSaveError && <p role="alert" className="my-4 text-sm text-status-failed">端末に書きかけを保存できません。画面を閉じる前に「作成する」を押してください。</p>}
       <form inert={Boolean(recoverable)} onKeyDown={handleInputKeyDown} onSubmit={handleSubmit}>
         <div className="flex flex-col gap-3 border-b border-border-default pb-4 sm:flex-row sm:items-center sm:justify-between">
           <Link
@@ -232,7 +232,7 @@ function NewDocumentForm({ initialProjectId = "", returnToProject = false, owner
             </label>
             <button
               aria-busy={submitting}
-              className="action-primary"
+              className="action-primary max-md:hidden"
               disabled={submitting || isOffline}
               title={isOffline ? OFFLINE_ACTION_REASON : undefined}
               type="submit"
@@ -295,6 +295,7 @@ function NewDocumentForm({ initialProjectId = "", returnToProject = false, owner
 
         <DocumentEditToolbar
           saveDisabled={isOffline}
+          submitLabel="作成する"
           formattingDisabled={bodyMode === "preview"}
           onChange={(v) => { setExcerpt(v); setDirty(true) }}
           submitting={submitting}
