@@ -190,6 +190,7 @@ export function BotInboxSection({ initial, now }: { initial?: BotInbox; now?: nu
     </section>}
     {toast && (
       <div
+        data-home-toast
         className="glass-surface glass-enter fixed inset-x-3 bottom-[calc(9.5rem+env(safe-area-inset-bottom))] z-[55] mx-auto flex max-w-md items-center gap-3 py-2 pl-4 pr-2 text-sm text-text-primary md:bottom-6"
         onKeyDown={event => {
           if (event.key === "Escape") setToast(null)

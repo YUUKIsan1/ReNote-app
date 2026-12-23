@@ -334,6 +334,11 @@ html[data-splash-skip="1"] .app-splash {
     opacity: 0;
     pointer-events: none;
   }
+  /* 数秒で消える通知なので隠さず、入力欄に重ならない上側へ移す。 */
+  [data-keyboard-open] [data-home-toast] {
+    top: calc(0.75rem + env(safe-area-inset-top));
+    bottom: auto;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   [data-mobile-chrome="header"],
