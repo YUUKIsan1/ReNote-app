@@ -4,7 +4,7 @@ import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { SheetCreateLink } from "@/components/sheets/SheetCreateLink"
 import { useRouter } from "next/navigation"
-import { FormEvent, KeyboardEvent, useEffect, useId, useRef, useState } from "react"
+import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from "react"
 import { ArrowLeft, Bot, Check, Hash } from "lucide-react"
 import { projectDocumentsPath } from "@/lib/projects/project-view"
 import { createDocument } from "@/lib/api/documents"
@@ -21,7 +21,6 @@ import {
   readSidebarFolders,
   writeDocumentFolderAssignments,
 } from "@/lib/documents/sidebarStorage"
-import { DOCUMENT_BODY_TEMPLATES, documentHeadingTemplate } from "@/lib/documents/body-templates"
 import { DocumentDraftRecovery, type DocumentDraftFields } from "./DocumentDraftRecovery"
 import { DocumentOwner } from "./DocumentOwner"
 import type { OwnedDraft } from "@/lib/documents/unsaved-draft"
@@ -50,9 +49,6 @@ function NewDocumentForm({ initialProjectId = "", returnToProject = false, owner
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const isOffline = useIsOffline()
   const [bodyMode, setBodyMode] = useState<DocumentBodyMode>("write")
-  const templateHelpId = useId()
-  const selectedTemplate = documentHeadingTemplate(excerpt)
-  const canSelectTemplate = !excerpt.trim() || Boolean(selectedTemplate)
 
   const draftKey = projectContext ? `renote:doc-draft:new:project:${initialProjectId}` : "renote:doc-draft:new"
   const { markSaved, draftSaveError } = useUnsavedChangesGuard(dirty, draftKey, {
@@ -259,21 +255,6 @@ function NewDocumentForm({ initialProjectId = "", returnToProject = false, owner
           <div className="mt-8">
             <SlideUrlField disabled={submitting} onChange={(v) => { setSlideUrl(v); setDirty(true) }} onError={setError} value={slideUrl} />
           </div>
-
-          <label className="mt-6 grid gap-2 text-sm font-semibold text-text-secondary">
-            空の見出しから始める
-            <select aria-label="空の見出しから始める" aria-describedby={templateHelpId} className="min-h-11 w-full min-w-0 rounded-lg border border-border-default bg-card px-3 text-base font-normal text-text-primary outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:opacity-50" disabled={!canSelectTemplate || submitting} value={canSelectTemplate ? selectedTemplate?.id ?? "" : "editing"} onChange={event => {
-              if (!canSelectTemplate || submitting) return
-              const template = DOCUMENT_BODY_TEMPLATES.find(item => item.id === event.target.value)
-              if (event.target.value && !template) return
-              setExcerpt(template?.body ?? ""); setDirty(true)
-            }}>
-              <option value="">見出しなし</option>
-              {!canSelectTemplate && <option value="editing" disabled>本文を編集中</option>}
-              {DOCUMENT_BODY_TEMPLATES.map(template => <option key={template.id} value={template.id}>{template.name}</option>)}
-            </select>
-          </label>
-          <p id={templateHelpId} className="mt-2 text-xs leading-5 text-text-muted">見出しだけの間は選び直せます。本文を書き始めると変更できません。入力を見出しだけに戻すと、再び選べます。</p>
 
           <DocumentBodyEditor
             mode={bodyMode}

@@ -147,6 +147,12 @@ test("新規作成の送信ボタンは「作成する」に統一し、PC幅と
   assert.ok(bar.closest(".fixed").classList.contains("md:hidden"))
 })
 
+test("新規作成に見出しのひな形を選ぶ欄を出さない", async t => {
+  const f = await fixture(t)
+  assert.doesNotMatch(f.container.textContent, /空の見出しから始める|見出しだけの間は選び直せます/)
+  assert.equal(f.body.value, "")
+})
+
 for (const [index, place] of ["PC幅の上部", "スマホ幅の下部"].entries()) for (const key of ["click", "Enter", " "]) {
   test(place + "の作成する explicit " + key + " creates once and preserves the body", async t => {
     const f = await fixture(t)
@@ -269,40 +275,6 @@ test("edit sends precise expected version, retains input and backup on HTTP 409"
   assert.equal(JSON.parse(localStorage.getItem("renote:doc-draft:1")).value.title,"手元の変更")
   assert.deepEqual(globalThis.__documentSubmit.pushed,[])
 })
-
-test("Document heading choices stay available until writing and unlock when the input is restored", async t => {
-  const f=await fixture(t)
-  const picker=f.container.querySelector('select[aria-label="空の見出しから始める"]')
-  assert.ok(picker)
-  const choose=async(value)=>{await act(async()=>{picker.value=value;picker.dispatchEvent(new win.Event("change",{bubbles:true}))})}
-  assert.equal(picker.disabled,false)
-  await choose("design")
-  const design="## 誰に\n\n## 何を\n\n## どう見せるか\n\n## 前提\n"
-  assert.equal(f.body.value,design)
-  assert.equal(picker.disabled,false)
-  assert.equal(picker.value,"design")
-  await choose("ideas")
-  const ideas="## ネタ\n\n## 確認項目\n"
-  assert.equal(f.body.value,ideas)
-  await f.fill(f.body,ideas.replace("\n\n", "\n\n\n\n"))
-  assert.equal(picker.disabled,false,"empty lines alone are not written content")
-  await f.fill(f.body,"## 自分で書いた見出し")
-  assert.equal(picker.disabled,true)
-  await f.fill(f.body,ideas+"自分で書いた内容")
-  assert.equal(picker.disabled,true)
-  await choose("design")
-  assert.equal(f.body.value,ideas+"自分で書いた内容","even a synthetic change cannot overwrite written content")
-  await f.fill(f.body,ideas)
-  assert.equal(picker.disabled,false)
-  assert.equal(picker.value,"ideas")
-  await choose("style-note")
-  assert.match(f.body.value,/## 発信の目的/)
-  await choose("")
-  assert.equal(f.body.value,"")
-  assert.equal(picker.disabled,false)
-  assert.deepEqual(f.state.created,[])
-})
-
 
 test("sign-out removes private editor state and pagehide cannot recreate its draft", async t=>{
  const f=await fixture(t);await f.fill(f.body,"非公開の書きかけ");assert.ok(localStorage.getItem("renote:doc-draft:new"));
