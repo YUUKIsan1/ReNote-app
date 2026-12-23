@@ -18,6 +18,7 @@ import { TaskCreateDock } from "@/components/tasks/TaskCreateDock"
 import { isPublicReaderPath } from "@/lib/auth/redirects"
 import { createSupabaseBrowserClient } from "@/lib/supabase/client"
 import { useIsDesktop } from "@/lib/use-is-desktop"
+import { useMobileKeyboardOpen } from "@/lib/navigation/mobile-keyboard"
 import { JournalReminderProvider } from "@/components/journal/JournalReminderProvider"
 import { isShelllessPath } from "@/lib/app-shell-paths"
 import { RouteLoadingSkeleton } from "@/components/common/RouteLoadingSkeleton"
@@ -33,6 +34,7 @@ const QUICK_MEMO_HIDDEN_PATHS = ["/calendar", "/journal"]
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname()
   const isDesktop = useIsDesktop()
+  const keyboardOpen = useMobileKeyboardOpen()
   const [hasSession, setHasSession] = useState<boolean | null>(null)
   const [sessionUserId, setSessionUserId] = useState<string | null>(null)
 
@@ -94,7 +96,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <JournalReminderProvider active={!isGuest && Boolean(sessionUserId)} userId={sessionUserId}>
               <BotRequestDockProvider owner={isGuest ? null : sessionUserId}>
               <TaskPopupProvider>
-              <div className="app-japanese-copy flex h-dvh max-h-dvh min-h-0 w-screen max-w-screen flex-col overflow-hidden bg-primary text-text-primary">
+              <div data-keyboard-open={keyboardOpen || undefined} className="app-japanese-copy flex h-dvh max-h-dvh min-h-0 w-screen max-w-screen flex-col overflow-hidden bg-primary text-text-primary">
               <TopBar />
               {!isDesktop && <MobileHeader key={sessionUserId} />}
               {/* ヘッダーの下に流し込む（ヘッダーや safe-area を隠さない）。 */}

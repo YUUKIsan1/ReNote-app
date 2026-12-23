@@ -323,6 +323,18 @@ html[data-splash-skip="1"] .app-splash {
     bottom: calc(1rem + env(safe-area-inset-bottom));
   }
 }
+/* 文字入力中は、下部に固定した操作がキーボードの上へ押し上がって入力欄を覆わないように隠す。 */
+@media (max-width: 767px) {
+  [data-keyboard-open] [data-mobile-chrome="nav"],
+  [data-keyboard-open] .task-create-dock {
+    visibility: hidden;
+  }
+  /* メモを閉じたときのフォーカスの戻り先なので、フォーカスできる状態は残す。 */
+  [data-keyboard-open] [data-create-fab] {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   [data-mobile-chrome="header"],
   [data-mobile-chrome="nav"] {
