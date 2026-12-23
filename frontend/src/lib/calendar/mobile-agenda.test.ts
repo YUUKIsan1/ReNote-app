@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { dayKey } from "./dates.ts"
-import { calendarEventKind, journalPreviewText, scheduleHeading, weekDays } from "./mobile-agenda.ts"
+import { calendarEventKind, journalDayLinkLabel, scheduleHeading, weekDays } from "./mobile-agenda.ts"
 import type { CalendarEventItem } from "../../types/calendar.ts"
 
 function event(source: CalendarEventItem["source"]): CalendarEventItem {
@@ -38,12 +38,12 @@ test("the schedule heading names today and another selected day", () => {
   assert.match(scheduleHeading(other, today), /12月10日の予定/)
 })
 
-test("a week strip starts on Sunday and a journal preview prefers the title", () => {
+test("a week strip starts on Sunday and a journal link adds the count only when records exist", () => {
   const days = weekDays(dayKey(new Date(2026, 11, 9)))
   assert.equal(days.length, 7)
   assert.equal(days[0].getDay(), 0)
   assert.equal(days[3].getDate(), 9)
-  assert.equal(journalPreviewText("朝のメモ", "本文"), "朝のメモ")
-  assert.equal(journalPreviewText("  ", "一行目\n二行目"), "一行目")
-  assert.equal(journalPreviewText("", "   "), "記録")
+  assert.equal(journalDayLinkLabel(null), "この日のジャーナルを見る →")
+  assert.equal(journalDayLinkLabel(0), "この日のジャーナルを見る →")
+  assert.equal(journalDayLinkLabel(2), "この日のジャーナルを見る · 2件 →")
 })

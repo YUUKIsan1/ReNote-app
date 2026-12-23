@@ -7,6 +7,7 @@ import { ApiException, userFacingApiError } from "@/lib/api/client"
 import { GOOGLE_CALENDAR_CHANGED_EVENT, GOOGLE_CALENDAR_CONNECTION_WAIT_MS } from "@/lib/google-calendar/events"
 import {
   calendarUrlAfterNotice,
+  googleCalendarHasWriteScope,
   googleCalendarPanelState,
 } from "@/lib/google-calendar/contracts"
 import {
@@ -17,9 +18,7 @@ import type {
   GoogleCalendarConnection,
 } from "@/types/google-calendar"
 
-const GOOGLE_CALENDAR_EVENTS_SCOPE = "https://www.googleapis.com/auth/calendar.events"
-
-type Props = { dateKey: string }
+type Props = { dateKey?: string }
 
 function loadErrorMessage(reason: unknown): string {
   if (reason instanceof ApiException && reason.error.code === "aborted") {
@@ -111,11 +110,13 @@ export function GoogleCalendarPanel({ dateKey }: Props) {
   return (
     <section className="rounded-lg border border-border-default bg-card p-4" data-testid="google-calendar-panel">
       <h2 className="text-sm font-semibold text-text-primary">Google カレンダー</h2>
-      <p className="mt-1 text-xs text-text-muted">
-        <a className="hover:text-text-primary" href={`/calendar?date=${dateKey}&view=day`}>日</a>
-        {" / "}
-        <a className="hover:text-text-primary" href={`/calendar?date=${dateKey}&view=week`}>週</a>
-      </p>
+      {dateKey ? (
+        <p className="mt-1 text-xs text-text-muted">
+          <a className="hover:text-text-primary" href={`/calendar?date=${dateKey}&view=day`}>日</a>
+          {" / "}
+          <a className="hover:text-text-primary" href={`/calendar?date=${dateKey}&view=week`}>週</a>
+        </p>
+      ) : null}
       {panelState.kind === "loading" ? (
         <p className="mt-3 text-sm text-text-secondary" role="status">{panelState.statusLabel}</p>
       ) : panelState.kind === "error" ? (
@@ -163,7 +164,7 @@ export function GoogleCalendarPanel({ dateKey }: Props) {
           >
             <ActionLabel busy={pendingAction === "disconnect"} pendingText="解除中…">{panelState.actionLabel}</ActionLabel>
           </button>
-          {connection && !(connection.scope ?? "").split(/\s+/).includes(GOOGLE_CALENDAR_EVENTS_SCOPE) ? (
+          {connection && !googleCalendarHasWriteScope(connection.scope) ? (
             <div className="mt-3 rounded-md border border-border-default bg-primary p-3">
               <p className="text-xs text-text-secondary">
                 ReNote の予定を Google カレンダーに書き戻すには、新しい権限での再接続が必要です。
