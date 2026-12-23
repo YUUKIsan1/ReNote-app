@@ -102,8 +102,8 @@ test("writer grants never reference dropped ai_* tables or vault columns", async
   )
 })
 
-test("the channel visibility upgrade grants both writers only the new column", () => {
-  const sql = readFileSync(new URL("../sql/add-channel-visibility-production.sql", import.meta.url), "utf8")
+test("the channel visibility upgrade grants both writers only the new column", async () => {
+  const sql = await readFile(new URL("../sql/add-channel-visibility-production.sql", import.meta.url), "utf8")
   assert.match(sql, /ARRAY\['renote_workers_writer','renote_prod_workers_writer'\]/)
   assert.deepEqual(sql.match(/GRANT [^']+/g), ["GRANT INSERT(visibility), UPDATE(visibility) ON public.channels TO %I"])
 })
