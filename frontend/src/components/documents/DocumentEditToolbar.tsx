@@ -8,6 +8,7 @@ import {
   type MarkdownEditorActionId,
 } from "@/lib/markdown-editor-actions"
 import { useVisualViewportOffset } from "@/lib/visual-viewport"
+import { useMobileKeyboardOpen } from "@/lib/navigation/mobile-keyboard"
 import { createSupabaseBrowserClient } from "@/lib/supabase/client"
 import { readFreshBrowserSessionUserId } from "@/lib/api/client"
 import { createHistoryGuardEntry, setPopStateGuard } from "@/lib/navigation/history-guard"
@@ -201,6 +202,7 @@ export function DocumentEditToolbar({
   onChange: (value: string) => void
 }) {
   const keyboardOffset = useVisualViewportOffset()
+  const keyboardOpen = useMobileKeyboardOpen()
 
   function apply(action: MarkdownEditorActionId) {
     if (disabled || submitting || formattingDisabled) return
@@ -225,7 +227,7 @@ export function DocumentEditToolbar({
         : "fixed inset-x-0 bg-primary/95 pb-[calc(0.5rem+env(safe-area-inset-bottom))]"}`}
       style={{
         bottom:
-          keyboardOffset > 0
+          keyboardOpen || keyboardOffset > 0
             ? keyboardOffset
             : inDialog ? 0 : "calc(4.5rem + env(safe-area-inset-bottom))",
       }}
