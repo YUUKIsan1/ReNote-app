@@ -9,7 +9,7 @@ function backToCalendar(reason?: "cancelled" | "invalid" | "failed" | "session")
   return new Response(null, {
     status: 303,
     headers: {
-      Location: `/calendar${query}#google-calendar`,
+      Location: `/settings/calendar${query}#google-calendar`,
       "Cache-Control": "no-store",
       "Referrer-Policy": "no-referrer",
     },

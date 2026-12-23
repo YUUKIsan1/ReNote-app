@@ -1,9 +1,18 @@
 import Link from "next/link"
 import { CalendarDays } from "lucide-react"
 import { ChannelScreenHeader } from "@/components/channels/ChannelScreenHeader"
+import { GoogleCalendarNotice, GoogleCalendarPanel } from "@/components/calendar/GoogleCalendarPanel"
 import { JapaneseHolidaysRow } from "@/components/settings/JapaneseHolidaysRow"
+import { googleCalendarCallbackNotice } from "@/lib/google-calendar/contracts"
 
-export default function SettingsCalendarPage() {
+export default async function SettingsCalendarPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ google_calendar?: string | string[] }>
+}) {
+  const params = await searchParams
+  const notice = googleCalendarCallbackNotice(params.google_calendar)
+
   return (
     <main className="mx-auto w-full max-w-3xl px-5 py-6 sm:py-8">
       <ChannelScreenHeader backHref="/settings" backLabel="設定" title="カレンダー" />
@@ -19,6 +28,10 @@ export default function SettingsCalendarPage() {
           <div className="mt-3">
             <JapaneseHolidaysRow />
           </div>
+        </section>
+        <section className="mt-4 scroll-mt-28" id="google-calendar">
+          {notice && <GoogleCalendarNotice message={notice} />}
+          <GoogleCalendarPanel />
         </section>
         <p className="mt-3 text-xs leading-5 text-text-muted">
           予定の確認は{" "}

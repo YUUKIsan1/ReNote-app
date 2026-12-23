@@ -1,18 +1,15 @@
 "use client"
 
 import { LoadingRows } from "@/components/common/LoadingRows"
-import { RetryLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useEffect, useState } from "react"
 import { ChevronLeft, ChevronRight } from "lucide-react"
 import { MonthCalendar } from "@/components/calendar/MonthCalendar"
-import { fetchDocuments } from "@/lib/api/documents"
 import { fetchJournalEntries, fetchJournalEntryDates, type JournalEntry } from "@/lib/api/journal-entries"
 import { WEEKDAY_LABELS, addDays, addMonths, clampDayToMonth, dateFromKey, dayKey } from "@/lib/calendar/dates"
 import {
   calendarEventKind,
-  journalClockLabel,
-  journalPreviewText,
+  journalDayLinkLabel,
   scheduleHeading,
   startOfWeek,
   weekDays,
@@ -23,8 +20,6 @@ import type { CalendarEventItem } from "@/types/calendar"
 const MONTH_LABEL = new Intl.DateTimeFormat("ja-JP", { year: "numeric", month: "long" })
 
 export type MobileCalendarMode = "week" | "month"
-
-type Deliverable = { id: string; title: string }
 
 function eventTimeLabel(event: CalendarEventItem, day: Date) {
   if (event.source === "holiday") return "終日"
@@ -89,8 +84,6 @@ export function MobileCalendarAgenda({
   journalEntries,
   journalDates,
   journalState,
-  onRetryJournal,
-  deliverable,
 }: {
   focusedDate: Date
   selectedDay: string
@@ -106,13 +99,12 @@ export function MobileCalendarAgenda({
   journalEntries: JournalEntry[]
   journalDates: string[]
   journalState: "idle" | "loading" | "ready" | "error"
-  onRetryJournal: () => void
-  deliverable: Deliverable | null
 }) {
   const selectedDate = dateFromKey(selectedDay)
   const events = eventsByDay.get(selectedDay) ?? []
   const heading = scheduleHeading(selectedDay, todayKey)
   const marked = new Set(journalDates)
+  const journalCount = journalState === "ready" && journalEntries.length > 0 ? journalEntries.length : null
 
   function shift(amount: number) {
     if (mode === "month") {
@@ -230,59 +222,14 @@ export function MobileCalendarAgenda({
           </section>
 
           {showJournal ? (
-            <section aria-labelledby="mobile-journal-heading" className="mt-6 rounded-md border border-border-default bg-card p-4">
-              <h2 className="text-base font-semibold text-text-primary" id="mobile-journal-heading">
-                その日のジャーナル
-              </h2>
-              {journalState === "loading" || journalState === "idle" ? (
-                <LoadingRows label="ジャーナルを読み込んでいます" rows={2} className="mt-3" />
-              ) : journalState === "error" ? (
-                <div className="mt-3">
-                  <p className="text-sm text-status-failed">ジャーナルを読み込めませんでした</p>
-                  <button
-                    className="action-secondary mt-3"
-                    onClick={onRetryJournal}
-                    type="button"
-                  >
-                    <RetryLabel />
-                  </button>
-                </div>
-              ) : journalEntries.length === 0 ? (
-                <p className="mt-3 text-sm leading-6 text-text-secondary">この日の記録はまだありません</p>
-              ) : (
-                <ol className="mt-4 space-y-4 border-l border-border-default pl-4">
-                  {journalEntries.map((entry) => (
-                    <li key={entry.id}>
-                      {journalClockLabel(entry.created_at) ? (
-                        <time className="text-xs font-semibold tabular-nums text-text-muted" dateTime={entry.created_at}>
-                          {journalClockLabel(entry.created_at)}
-                        </time>
-                      ) : null}
-                      <p className="mt-1 line-clamp-2 text-sm font-semibold leading-6 text-text-primary">
-                        {journalPreviewText(entry.title, entry.body)}
-                      </p>
-                    </li>
-                  ))}
-                </ol>
-              )}
-              <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2">
-                <Link
-                  className="inline-flex h-11 items-center text-sm font-semibold text-brand outline-none hover:text-brand-hover focus-visible:ring-2 focus-visible:ring-brand/40"
-                  href={`/journal?date=${selectedDay}`}
-                >
-                  ジャーナルを開く
-                </Link>
-                {deliverable ? (
-                  <Link
-                    className="inline-flex h-11 items-center text-sm font-medium text-text-secondary outline-none hover:text-text-primary focus-visible:ring-2 focus-visible:ring-brand/40"
-                    href={`/documents/${deliverable.id}`}
-                    aria-label={deliverable.title ? `制作物へ進む、${deliverable.title}` : "制作物へ進む"}
-                  >
-                    制作物へ進む
-                  </Link>
-                ) : null}
-              </div>
-            </section>
+            <p className="mt-3">
+              <Link
+                className="inline-flex min-h-11 items-center text-sm text-text-secondary outline-none hover:text-text-primary focus-visible:ring-2 focus-visible:ring-brand/40"
+                href={`/journal?date=${selectedDay}`}
+              >
+                {journalDayLinkLabel(journalCount)}
+              </Link>
+            </p>
           ) : null}
         </>
       )}
@@ -329,10 +276,8 @@ export function MobileCalendarSection({
     day: string
     entries: JournalEntry[]
     dates: string[]
-    deliverable: Deliverable | null
     state: "ready" | "error"
   } | null>(null)
-  const [reloadKey, setReloadKey] = useState(0)
   const journal = journalSnapshot?.day === selectedDay ? journalSnapshot : null
 
   useEffect(() => {
@@ -344,21 +289,16 @@ export function MobileCalendarSection({
     void Promise.allSettled([
       fetchJournalEntries({ date: day }),
       fetchJournalEntryDates({ from: dayKey(weekStart), to: dayKey(addDays(weekStart, 6)) }),
-      fetchDocuments({ ship_on: day, limit: 1 }),
-    ]).then(([entries, dates, documents]) => {
+    ]).then(([entries, dates]) => {
       if (ignore) return
       if (entries.status === "rejected") {
-        setJournalSnapshot({ day, entries: [], dates: [], deliverable: null, state: "error" })
+        setJournalSnapshot({ day, entries: [], dates: [], state: "error" })
         return
       }
       setJournalSnapshot({
         day,
         entries: entries.value,
         dates: dates.status === "fulfilled" ? dates.value : [],
-        deliverable:
-          documents.status === "fulfilled" && documents.value[0]
-            ? { id: documents.value[0].id, title: documents.value[0].title }
-            : null,
         state: "ready",
       })
     })
@@ -366,11 +306,10 @@ export function MobileCalendarSection({
     return () => {
       ignore = true
     }
-  }, [isMobile, reloadKey, selectedDay, showJournal])
+  }, [isMobile, selectedDay, showJournal])
 
   return (
     <MobileCalendarAgenda
-      deliverable={journal?.deliverable ?? null}
       eventsByDay={eventsByDay}
       focusedDate={focusedDate}
       journalDates={journal?.dates ?? []}
@@ -381,10 +320,6 @@ export function MobileCalendarSection({
       mode={mode}
       onModeChange={setMode}
       onOpenEvent={onOpenEvent}
-      onRetryJournal={() => {
-        setJournalSnapshot(null)
-        setReloadKey((value) => value + 1)
-      }}
       onSelectDay={onSelectDay}
       selectedDay={selectedDay}
       showJournal={showJournal}

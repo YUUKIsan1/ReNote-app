@@ -6,6 +6,7 @@ import {
   GOOGLE_CALENDAR_OAUTH_CALLBACK_PATH,
   GOOGLE_CALENDAR_OAUTH_START_PATH,
   googleCalendarCallbackNotice,
+  googleCalendarCalendarNotices,
   calendarUrlAfterNotice,
   googleCalendarConnectionRequest,
   googleCalendarDisconnectRequest,
@@ -116,9 +117,67 @@ describe("Google Calendar panel contracts", () => {
     }
   })
 
+  it("設定画面の認証結果もURLから取り除く", () => {
+    const url = new URL("https://app.example/settings/calendar?google_calendar=cancelled#google-calendar")
+    assert.equal(calendarUrlAfterNotice(url.href), "/settings/calendar#google-calendar")
+  })
+
   it("案内を表示しないURLや別の画面では履歴を変更しない", () => {
-    for (const path of ["/calendar", "/calendar?google_calendar=other", "/calendar?google_calendar=session&google_calendar=failed", "/tasks?google_calendar=session"]) {
+    for (const path of ["/calendar", "/calendar?google_calendar=other", "/calendar?google_calendar=session&google_calendar=failed", "/tasks?google_calendar=session", "/settings/calendar"]) {
       assert.equal(calendarUrlAfterNotice("https://app.example" + path), null)
     }
+  })
+})
+
+describe("Google Calendar calendar-screen notices", () => {
+  const writeScope = "https://www.googleapis.com/auth/calendar.events"
+
+  it("hides the calendar notice while loading and when the connection is healthy", () => {
+    assert.deepEqual(googleCalendarCalendarNotices(), [])
+    assert.deepEqual(
+      googleCalendarCalendarNotices({
+        connected: true,
+        scope: writeScope,
+        last_sync_error: null,
+      }),
+      [],
+    )
+  })
+
+  it("offers a settings link while disconnected", () => {
+    assert.deepEqual(
+      googleCalendarCalendarNotices({ connected: false, scope: null, last_sync_error: null }),
+      [{ kind: "link", href: "/settings/calendar#google-calendar", label: "Google カレンダーを接続 →" }],
+    )
+  })
+
+  it("asks to reconnect only for sync errors, missing write scope, or a failed check", () => {
+    assert.deepEqual(
+      googleCalendarCalendarNotices({
+        connected: true,
+        scope: writeScope,
+        last_sync_error: "token",
+      }),
+      [{
+        kind: "link",
+        href: "/settings/calendar#google-calendar",
+        label: "Google カレンダーの予定を取得できません。再接続してください →",
+      }],
+    )
+    assert.deepEqual(
+      googleCalendarCalendarNotices({
+        connected: true,
+        scope: "https://www.googleapis.com/auth/calendar.readonly",
+        last_sync_error: null,
+      }),
+      [{
+        kind: "link",
+        href: "/settings/calendar#google-calendar",
+        label: "Google カレンダーへの書き戻しには再接続が必要です →",
+      }],
+    )
+    assert.deepEqual(googleCalendarCalendarNotices(undefined, "読み込みに失敗しました"), [
+      { kind: "retry", label: "Google カレンダーの接続を確認できませんでした" },
+    ])
   })
 })

@@ -46,7 +46,7 @@ export async function proxy(request: NextRequest) {
   if (!user && protectedPath) {
     // Never forward a single-use Google authorization code through the login URL.
     const nextPath = pathname === "/calendar/google/callback"
-      ? "/calendar?google_calendar=session"
+      ? "/settings/calendar?google_calendar=session"
       : `${pathname}${request.nextUrl.search}`
     const redirectResponse = NextResponse.redirect(new URL(createLoginPath(nextPath), request.url))
 
