@@ -301,6 +301,7 @@ test("choose a target before writing a request, preserving text across target ch
 test("toolbar context recognizes private Task/Document details, not create/edit or invalid IDs", () => {
   assert.deepEqual(botRequestSourceFromLocation("/projects/8", "?task=12"), { kind: "task", id: "12", label: "表示中のタスク" })
   assert.equal(botRequestSourceFromLocation("/documents/13", "")?.kind, "document")
+  assert.deepEqual(botRequestSourceFromLocation("/projects/8", "?view=documents&document=4&doc=13"), { kind: "document", id: "13", label: "表示中のドキュメント" })
   assert.equal(botRequestSourceFromLocation("/tasks/12", "")?.id, "12")
   for (const path of ["/tasks/new", "/tasks/12/edit", "/documents/new", "/tasks/0", "/tasks/9223372036854775808", "/p/12"]) assert.equal(botRequestSourceFromLocation(path, ""), null)
   assert.equal(botRequestKeepsTaskOpen("/tasks/12", false), true)
@@ -464,7 +465,7 @@ test("opening a result on a direct Task URL keeps the page via a separate tab", 
     assert.equal(link?.target, "_blank")
     assert.match(link?.rel ?? "", /noopener/)
     assert.equal(ui.container.querySelectorAll('[role="dialog"][aria-label="タスク詳細"]').length, 0)
-    assert.match(ui.container.textContent ?? "", /別タブで開き、編集中のタスクを残します/)
+    assert.match(ui.container.textContent ?? "", /別タブで開き、編集中の画面を残します/)
     await act(async () => link?.click())
     assert.equal(globalThis.__dockDestination, undefined)
   } finally {

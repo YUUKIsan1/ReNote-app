@@ -25,6 +25,10 @@ export function setPopStateGuard(guard: PopStateGuard | null) {
   activeGuard = guard
 }
 
+export function hasPopStateGuard() {
+  return activeGuard !== null
+}
+
 export function dispatchPopStateGuard(event: Event) {
   activeGuard?.(event)
 }

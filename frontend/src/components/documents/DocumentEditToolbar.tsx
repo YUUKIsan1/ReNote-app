@@ -40,7 +40,7 @@ export function clearUnsavedDraft(key: string) {
   }
 }
 
-export function useUnsavedChangesGuard(dirty: boolean, draftKey?: string, draftValue?: unknown, expectedOwner?: string) {
+export function useUnsavedChangesGuard(dirty: boolean, draftKey?: string, draftValue?: unknown, expectedOwner?: string, guardNavigation = true) {
   // Set once the component unmounts: the guard's cleanup must not rewind
   // history for a navigation the user already confirmed.
   const unmountedRef = useRef(false)
@@ -101,7 +101,7 @@ export function useUnsavedChangesGuard(dirty: boolean, draftKey?: string, draftV
   }, [dirty, draftKey, draftValue, ownerId])
 
   useEffect(() => {
-    if (!dirty) return
+    if (!dirty || !guardNavigation) return
 
     const CONFIRM_MESSAGE = "保存していない変更があります。このまま移動しますか？"
     const editPath = location.pathname
@@ -173,7 +173,7 @@ export function useUnsavedChangesGuard(dirty: boolean, draftKey?: string, draftV
       // later Back does not stop on a duplicate of this page.
       if (!confirmedLeave && !savedRef.current && !unmountedRef.current) history.back()
     }
-  }, [dirty, draftKey])
+  }, [dirty, draftKey, guardNavigation])
 
   return { markSaved, draftSaveError }
 }
@@ -181,6 +181,7 @@ export function useUnsavedChangesGuard(dirty: boolean, draftKey?: string, draftV
 export function DocumentEditToolbar({
   disabled,
   formattingDisabled = false,
+  inDialog = false,
   saveDisabled = false,
   submitting,
   textareaRef,
@@ -190,6 +191,8 @@ export function DocumentEditToolbar({
   disabled?: boolean
   /** プレビュー表示中など、textarea が見えていないときは書式ボタンだけ無効にする（保存は可能）。 */
   formattingDisabled?: boolean
+  /** モーダル内では Bottom Nav がないので、モーダルの下端に固定する。 */
+  inDialog?: boolean
   /** オフラインなど、保存だけを押せなくする。 */
   saveDisabled?: boolean
   submitting: boolean
@@ -217,12 +220,14 @@ export function DocumentEditToolbar({
 
   return (
     <div
-      className="fixed inset-x-0 z-40 border-t border-border-default bg-primary/95 px-3 pb-[calc(0.5rem+env(safe-area-inset-bottom))] pt-2 backdrop-blur md:hidden"
+      className={`z-40 border-t border-border-default px-3 pt-2 backdrop-blur md:hidden ${inDialog
+        ? "sticky -mx-4 -mb-4 bg-card/95 pb-2 sm:-mx-7 sm:-mb-6"
+        : "fixed inset-x-0 bg-primary/95 pb-[calc(0.5rem+env(safe-area-inset-bottom))]"}`}
       style={{
         bottom:
           keyboardOffset > 0
             ? keyboardOffset
-            : "calc(4.5rem + env(safe-area-inset-bottom))",
+            : inDialog ? 0 : "calc(4.5rem + env(safe-area-inset-bottom))",
       }}
     >
       <div className="mx-auto flex max-w-3xl items-center gap-1">

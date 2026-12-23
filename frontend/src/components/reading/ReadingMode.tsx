@@ -74,7 +74,7 @@ export function useReadingChrome(enabled = true) {
 }
 
 /** 長い文書のときだけ出す、見出しへ飛ぶ目次（モバイルは下から出るシート）。 */
-export function ReadingToc({ bodyRef, contentKey }: { bodyRef: RefObject<HTMLElement | null>; contentKey: string }) {
+export function ReadingToc({ bodyRef, contentKey, inDialog = false }: { bodyRef: RefObject<HTMLElement | null>; contentKey: string; inDialog?: boolean }) {
   const [entries, setEntries] = useState<TocEntry[]>([])
   const [open, setOpen] = useState(false)
 
@@ -112,7 +112,8 @@ export function ReadingToc({ bodyRef, contentKey }: { bodyRef: RefObject<HTMLEle
         <ListTree aria-hidden className="h-4 w-4" />
         目次
       </Drawer.Trigger>
-      <Drawer.Backdrop variant="blur">
+      {/* 詳細モーダル（z-70）の中から開くときは、その上に出す。 */}
+      <Drawer.Backdrop className={inDialog ? "z-[80]" : undefined} variant="blur">
         <Drawer.Content placement="bottom">
           <Drawer.Dialog className="max-h-[75dvh] border-t border-border-default bg-overlay pb-[max(1rem,env(safe-area-inset-bottom))] text-overlay-foreground shadow-2xl">
             <Drawer.Handle />

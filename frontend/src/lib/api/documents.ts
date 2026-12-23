@@ -1,4 +1,5 @@
 import { apiFetch, apiFetchForOwner } from "@/lib/api/client"
+import { notifyDocumentsChanged } from "@/lib/documents/events"
 import type { DocumentLinkEntry } from "@/lib/markdown/wiki-link-resolver"
 import type { ImportItem, ImportSkip } from "@/lib/documents/obsidian-import"
 import type {
@@ -67,19 +68,23 @@ export async function updateDocument(id: string, input: UpdateDocumentInput, exp
     ? await apiFetchForOwner<{ document: DocumentDetail }>(path, expectedUserId, { method: "PATCH", body: JSON.stringify({ document: input }) })
     : await apiFetch<{ document: DocumentDetail }>(path, { method: "PATCH", body: JSON.stringify({ document: input }) })
 
+  notifyDocumentsChanged()
   return data.document
 }
 
 export async function publishDocument(id: string): Promise<{ document: DocumentDetail; public_url: string }> {
-  return apiFetch<{ document: DocumentDetail; public_url: string }>("/api/v1/documents/" + id + "/publish", {
+  const result = await apiFetch<{ document: DocumentDetail; public_url: string }>("/api/v1/documents/" + id + "/publish", {
     method: "POST",
   })
+  notifyDocumentsChanged()
+  return result
 }
 
 export async function deleteDocument(id: string): Promise<void> {
   await apiFetch<void>(`/api/v1/documents/${id}`, {
     method: "DELETE",
   })
+  notifyDocumentsChanged()
 }
 
 /**

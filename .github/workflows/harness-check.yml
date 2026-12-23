@@ -36,8 +36,8 @@ jobs:
         run: pnpm -C frontend test:api-routing
       - name: Check authentication forms and Bot OAuth account confirmation
         run: pnpm -C frontend test:auth
-      - name: Check Project-scoped Document creation
-        run: pnpm -C frontend exec node --experimental-strip-types --test src/lib/documents/document-create.test.ts src/lib/documents/implicit-submit.test.ts
+      - name: Check Project-scoped Document creation and the Document popup
+        run: pnpm -C frontend exec node --experimental-strip-types --test src/lib/documents/document-create.test.ts src/lib/documents/implicit-submit.test.ts src/lib/documents/document-popup.test.ts
       - name: Check mobile tabs, sidebar links, journal draft protection and schedule navigation
         run: |
           pnpm test:navigation

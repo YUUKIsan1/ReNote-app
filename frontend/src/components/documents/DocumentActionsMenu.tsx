@@ -25,10 +25,11 @@ export function DocumentActionsMenu({ children }: { children: ReactNode }) {
     }
 
     window.document.addEventListener("pointerdown", onPointerDown)
-    window.addEventListener("keydown", onKeyDown)
+    // Capture: an open menu closes before the dialog around it sees Escape.
+    window.addEventListener("keydown", onKeyDown, true)
     return () => {
       window.document.removeEventListener("pointerdown", onPointerDown)
-      window.removeEventListener("keydown", onKeyDown)
+      window.removeEventListener("keydown", onKeyDown, true)
     }
   }, [])
 
