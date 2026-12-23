@@ -1,6 +1,6 @@
 "use client"
 
-import { ActionLabel } from "@/components/common/ActionFeedback"
+import { ActionLabel, RetryLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { Table2 } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
@@ -18,6 +18,8 @@ export function DocumentsClient({ embedded = false, projectId = "" }: { embedded
   const [closedFilter, setClosedFilter] = useState<"exclude" | "only" | "include">("exclude")
   const [loadedFilters, setLoadedFilters] = useState<DocumentFilters | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [refreshFailed, setRefreshFailed] = useState(false)
+  const [attempt, setAttempt] = useState(0)
 
   const generation = useRef({ value: 0 })
   const revision = useDocumentListRevision()
@@ -55,10 +57,18 @@ export function DocumentsClient({ embedded = false, projectId = "" }: { embedded
           setLoadingMore(false)
           setMoreError(null)
           setError(null)
+          setRefreshFailed(false)
         })
         .catch((fetchError: unknown) => {
           if (!active) return
           console.error("[documents] failed to fetch documents", fetchError)
+          if (keep > 0) {
+            setLoadingMore(false)
+            setRefreshFailed(true)
+            return
+          }
+          setDocuments([])
+          setRefreshFailed(false)
           setError("ドキュメントを取得できませんでした")
         })
         .finally(() => {
@@ -71,7 +81,7 @@ export function DocumentsClient({ embedded = false, projectId = "" }: { embedded
       if (requestState.value === currentGeneration) requestState.value++
       window.clearTimeout(timer)
     }
-  }, [filters, query, revision])
+  }, [filters, query, revision, attempt])
   useEffect(() => { shown.current = { filters: loadedFilters, count: documents.length } }, [documents, loadedFilters])
 
   async function loadMore() {
@@ -158,6 +168,13 @@ export function DocumentsClient({ embedded = false, projectId = "" }: { embedded
       {error && (
         <div className="mt-4 rounded-lg border border-status-failed/30 bg-status-failed/10 p-4 text-sm text-status-failed">
           {error}
+        </div>
+      )}
+
+      {!loading && refreshFailed && (
+        <div role="alert" className="mt-4 flex flex-wrap items-center gap-3 rounded-lg border border-status-failed/30 bg-status-failed/10 p-4 text-sm text-status-failed">
+          <p>一覧を更新できませんでした。更新前の内容を表示しています。</p>
+          <button type="button" className="action-secondary" onClick={() => setAttempt((value) => value + 1)}><RetryLabel /></button>
         </div>
       )}
 

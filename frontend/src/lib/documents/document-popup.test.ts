@@ -55,11 +55,12 @@ async function fixture(t, { path = "/documents", confirm = false } = {}) {
     docs: [doc("1", "合成の資料"), doc("2", "別の資料"), doc("3", "合成の表", { content_format: "sheet" })],
     sheet: { revision: 1, data: { version: 1, columns: [{ id: cell(1), name: "項目", type: "text", role: "title" }], rows: [{ id: cell(2), cells: { [cell(1)]: "最初の行" } }] } },
     subs: new Set<() => void>(), moves: [] as string[], writes: [] as { method: string; path: string; body: unknown }[],
-    confirms: [] as string[], answer: confirm, failSheet: false,
+    confirms: [] as string[], answer: confirm, failSheet: false, failList: false,
     confirm: async (options: { title: string }) => { s.confirms.push(options.title); return s.answer },
     go(kind: string, href: string) { s.moves.push(`${kind} ${href}`); win.history[`${kind}State`]({}, "", href); s.subs.forEach(cb => cb()) },
     async api(path: string, init: { method?: string; body?: string } = {}) {
       const id = path.match(/^\/api\/v1\/documents\/(\d+)/)?.[1], method = init.method ?? "GET"
+      if (!id && s.failList && !path.includes("capabilities")) throw Error("一覧を取得できません")
       if (!id) return path.includes("capabilities") ? { sheet_capabilities: { enabled: true } } : { documents: s.docs.map(d => ({ ...d })), next_cursor: null }
       const found = s.docs.find(d => d.id === id)
       if (!found) throw Error("not found")
@@ -112,6 +113,22 @@ test("a Document link opens a popup over the list; close returns to the same lis
   await f.press(f.button("閉じる"))
   assert.equal(f.dialog(), null)
   assert.equal(f.here(), "/documents?view=mine")
+})
+
+test("a failed list refresh after saving keeps the shown list and offers a retry", async t => {
+  const f = await fixture(t)
+  await f.startEdit()
+  await f.fill(f.title()!, "直した資料")
+  f.s.failList = true
+  await f.press(f.button("保存"))
+  await f.press(f.button("閉じる"))
+  assert.ok(f.link("/documents/2"), "the previous list stays")
+  const alert = f.container.querySelector('[role="alert"]')
+  assert.match(alert?.textContent ?? "", /一覧を更新できませんでした/)
+  f.s.failList = false
+  await f.press(alert!.querySelector("button"))
+  assert.equal(f.container.querySelector('[role="alert"]'), null)
+  assert.match(f.link("/documents/1")!.textContent!, /直した資料/)
 })
 
 test("modified clicks and unsaved input on the page are left alone", async t => {
