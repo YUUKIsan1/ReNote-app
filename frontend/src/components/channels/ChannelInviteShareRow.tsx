@@ -4,8 +4,17 @@ import { useState } from "react"
 import { ChevronRight, Link2 } from "lucide-react"
 import { createChannelInvite } from "@/lib/api/channels"
 import { channelInvitePath } from "@/lib/channels/invite"
+import { channelVisibility } from "@/lib/channels/visibility"
+import type { ChannelVisibility } from "@/types/channel"
 
-export function ChannelInviteShareRow({ slug }: { slug: string }) {
+export function ChannelInviteShareRow({
+  slug,
+  visibility,
+}: {
+  slug: string
+  visibility?: ChannelVisibility
+}) {
+  const open = channelVisibility(visibility) === "open"
   const [message, setMessage] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
 
@@ -43,7 +52,9 @@ export function ChannelInviteShareRow({ slug }: { slug: string }) {
             {saving ? "リンクを用意しています…" : "招待リンクを共有"}
           </span>
           <span className="mt-1 block text-xs leading-5 text-text-muted">
-            同じ目標の人だけにリンクを渡します。公開の探索はしません。
+            {open
+              ? "招待リンクでも参加できます。オープンなChannelは一覧からも見つけられます。"
+              : "同じ目標の人だけにリンクを渡します。"}
           </span>
         </span>
         <ChevronRight aria-hidden className="h-4 w-4 shrink-0 text-text-muted" />

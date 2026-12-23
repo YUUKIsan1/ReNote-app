@@ -67,7 +67,7 @@ export function ChannelInviteClient({ token }: { token: string }) {
       </p>
       <h1 className="mt-3 text-2xl font-semibold text-text-primary">Channelに招待されています</h1>
       <p className="mt-2 text-sm leading-6 text-text-secondary">
-        参加すると、同じ宣言を見て集中を始められます。公開の探索からは入れません。
+        参加すると、同じ宣言を見て集中を始められます。
       </p>
 
       <section className="mt-8 rounded-2xl border border-border-default bg-card p-6">
