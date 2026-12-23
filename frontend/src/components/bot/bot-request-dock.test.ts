@@ -300,6 +300,7 @@ test("choose a target before writing a request, preserving text across target ch
 test("toolbar context recognizes private Task/Document details, not create/edit or invalid IDs", () => {
   assert.deepEqual(botRequestSourceFromLocation("/projects/8", "?task=12"), { kind: "task", id: "12", label: "表示中のタスク" })
   assert.equal(botRequestSourceFromLocation("/documents/13", "")?.kind, "document")
+  assert.deepEqual(botRequestSourceFromLocation("/projects/8", "?view=documents&document=4&doc=13"), { kind: "document", id: "13", label: "表示中のドキュメント" })
   assert.equal(botRequestSourceFromLocation("/tasks/12", "")?.id, "12")
   for (const path of ["/tasks/new", "/tasks/12/edit", "/documents/new", "/tasks/0", "/tasks/9223372036854775808", "/p/12"]) assert.equal(botRequestSourceFromLocation(path, ""), null)
   assert.equal(botRequestKeepsTaskOpen("/tasks/12", false), true)
