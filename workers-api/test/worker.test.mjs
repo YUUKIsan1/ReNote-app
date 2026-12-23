@@ -1240,6 +1240,25 @@ test("channel member routes dispatch list, public-id add, and user-id removal", 
   assert.deepEqual(calls, [["list", "focus"], ["add", "focus", { publicId: "RN_MEMBER000", username: undefined }], ["remove", "focus", "8"]]);
 });
 
+test("open channel routes authenticate and dispatch listing, joining and leaving", async () => {
+  const calls = [];
+  const app = createWorker(() => ({
+    async listOpenChannels(options) { calls.push(["list", options]); return { data: [], meta: { total: 0 } }; },
+    async joinOpenChannel(slug) { calls.push(["join", slug]); if (slug === "closed") throw new ChannelNotFoundError(slug); return { channel: { slug }, already_member: false }; },
+    async leaveChannel(slug) { calls.push(["leave", slug]); },
+  }));
+  const headers = { authorization: `Bearer ${await token()}` };
+  const send = (path, method, auth = headers) => app.fetch(new Request(`https://worker.example/api/v1${path}`, { method, headers: auth }), env);
+  for (const [path, method] of [["/open-channels", "GET"], ["/open-channels/focus/join", "POST"], ["/channels/focus/membership", "DELETE"]]) {
+    assert.equal((await send(path, method, {})).status, 401);
+  }
+  assert.equal((await send("/open-channels?page=2&per_page=500", "GET")).status, 200);
+  assert.equal((await send("/open-channels/team%20focus/join", "POST")).status, 200);
+  assert.equal((await send("/open-channels/closed/join", "POST")).status, 404);
+  assert.equal((await send("/channels/focus/membership", "DELETE")).status, 204);
+  assert.deepEqual(calls, [["list", { page: 2, perPage: 100 }], ["join", "team focus"], ["join", "closed"], ["leave", "focus"]]);
+});
+
 test("memo delete authenticates, returns no content, and preserves not found", async () => {
   const calls = [];
   const memoWorker = createWorker(() => ({
