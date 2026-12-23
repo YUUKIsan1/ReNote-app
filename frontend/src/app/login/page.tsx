@@ -5,6 +5,7 @@ import { ArrowLeft } from "lucide-react"
 import { EmailAuthForm } from "@/components/auth/EmailAuthForm"
 import { GoogleLoginButton } from "@/components/auth/GoogleLoginButton"
 import { getSafeRedirectPath } from "@/lib/auth/redirects"
+import { isMascotEnabled } from "@/lib/launch-flags"
 import { hasSupabasePublicEnv } from "@/lib/supabase/env"
 import { createSupabaseServerClient } from "@/lib/supabase/server"
 
@@ -65,7 +66,8 @@ export default async function LoginPage({
   const modeHref = (mode: "login" | "signup") =>
     `/login?mode=${mode}&next=${encodeURIComponent(nextPath)}`
 
-  const mascotImage = (className: string, sizes: string) => (
+  const mascotEnabled = isMascotEnabled()
+  const mascotImage = (className: string, sizes: string) => mascotEnabled && (
     <Image
       alt=""
       className={`mx-auto h-auto w-full [mask-image:radial-gradient(ellipse_at_center,black_60%,transparent_98%)] ${className}`}
@@ -108,9 +110,9 @@ export default async function LoginPage({
       </div>
 
       {showChoice ? (
-        <div className="relative z-10 mx-auto flex w-full max-w-[420px] flex-1 flex-col items-center justify-center px-6 pb-10 pt-4 text-center">
+        <div className={`relative z-10 mx-auto flex w-full max-w-[420px] flex-1 flex-col items-center justify-center px-6 pt-4 text-center ${mascotEnabled ? "pb-10" : "pb-20"}`}>
           {mascotImage("-mt-4 max-w-[300px] lg:max-w-[340px]", "(max-width: 1024px) 75vw, 340px")}
-          <div className="mt-2">{wordmark}</div>
+          <div className={mascotEnabled ? "mt-2" : undefined}>{wordmark}</div>
 
           <div className="mt-10 grid w-full gap-3">
             <Link
@@ -137,7 +139,7 @@ export default async function LoginPage({
         <div className="relative z-10 mx-auto grid w-full max-w-[1080px] flex-1 items-center gap-12 px-6 pb-16 pt-10 lg:grid-cols-[1.05fr_440px]">
           <section className="hidden lg:block">
             {mascotImage("max-w-[440px]", "(min-width: 1024px) 440px, 0px")}
-            <div className="mt-8 text-center">{wordmark}</div>
+            <div className={mascotEnabled ? "mt-8 text-center" : "text-center"}>{wordmark}</div>
           </section>
 
           <section className="w-full">

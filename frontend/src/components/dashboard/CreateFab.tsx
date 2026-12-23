@@ -2,10 +2,11 @@
 
 import { useContext, useEffect, useId, useRef, useState } from "react"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
-import { Bot, CalendarPlus, NotebookTabs, Video } from "lucide-react"
+import { Bot, CalendarPlus, NotebookTabs, Plus, Video, X } from "lucide-react"
 import { BotRequestDockContext } from "@/components/bot/BotRequestDockContext"
 import { useGuestGate } from "@/lib/auth/guest-gate"
 import { createLoginPath } from "@/lib/auth/redirects"
+import { isMascotEnabled } from "@/lib/launch-flags"
 import { useIsDesktop } from "@/lib/use-is-desktop"
 import { useQuickMemo } from "@/components/memos/QuickMemoProvider"
 import {
@@ -34,6 +35,7 @@ export function CreateFab({ allowCreateActions = true, calendarDay }: { allowCre
   const router = useRouter()
   const { openQuickMemo, projectScope } = useQuickMemo()
   const memoScope = projectScope?.projectId === projectIdForMascot(pathname) ? projectScope : null
+  const mascotEnabled = isMascotEnabled()
   const [open, setOpen] = useState(false)
   const [blinking, setBlinking] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
@@ -64,6 +66,7 @@ export function CreateFab({ allowCreateActions = true, calendarDay }: { allowCre
   }, [open])
 
   useEffect(() => {
+    if (!mascotEnabled) return
     let timeoutId = 0
     const prefetch = () => {
       const blink = new window.Image()
@@ -76,10 +79,10 @@ export function CreateFab({ allowCreateActions = true, calendarDay }: { allowCre
     }
     timeoutId = window.setTimeout(prefetch, 2500)
     return () => window.clearTimeout(timeoutId)
-  }, [])
+  }, [mascotEnabled])
 
   useEffect(() => {
-    if (open) return
+    if (!mascotEnabled || open) return
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return
 
     let blinkOff = 0
@@ -92,7 +95,7 @@ export function CreateFab({ allowCreateActions = true, calendarDay }: { allowCre
       window.clearInterval(blinkOn)
       window.clearTimeout(blinkOff)
     }
-  }, [open])
+  }, [mascotEnabled, open])
 
   function closeMenu() {
     setBlinking(false)
@@ -115,6 +118,9 @@ export function CreateFab({ allowCreateActions = true, calendarDay }: { allowCre
     : showCreateActions ? CREATE_FAB_ACTIONS
     : memoScope ? CREATE_FAB_ACTIONS.filter(action => action.id === "memo") : []
   if (!actions.length && !showBot) return null
+
+  const menuLabel = mascotEnabled ? "マスコットメニュー" : open ? "操作メニューを閉じる" : "操作メニューを開く"
+  const MenuIcon = open ? X : Plus
 
   return (
     <div className={`pointer-events-none fixed inset-x-0 bottom-0 z-50 flex px-4 justify-end md:right-6 pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:inset-x-auto md:bottom-6 md:px-0 md:pb-0`}>
@@ -160,23 +166,28 @@ export function CreateFab({ allowCreateActions = true, calendarDay }: { allowCre
           aria-controls={open ? menuId : undefined}
           aria-expanded={open}
           aria-haspopup="menu"
-          aria-label={showBot || memoScope || calendarDay ? "マスコットメニュー" : "作成する"}
+          aria-label={showBot || memoScope || calendarDay ? menuLabel : "作成する"}
           ref={triggerRef}
-          className="flex h-14 w-14 items-center justify-center overflow-hidden rounded-[22%] shadow-sm transition-transform duration-200 ease-out hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+          className={`flex h-14 w-14 items-center justify-center overflow-hidden shadow-sm transition-transform duration-200 ease-out hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 ${
+            mascotEnabled ? "rounded-[22%]" : "rounded-full bg-brand text-brand-foreground"
+          }`}
           onClick={() => {
             setBlinking(false)
             setOpen((current) => !current)
           }}
           type="button"
         >
-          {/* Brand mascot is a raster; next/image is not needed for this tiny control. */}
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            alt=""
-            aria-hidden
-            className="h-14 w-14 object-cover"
-            src={createFabMascotSrc(createFabMascotPose(open, blinking))}
-          />
+          {mascotEnabled ? (
+            // eslint-disable-next-line @next/next/no-img-element -- tiny static mascot pose
+            <img
+              alt=""
+              aria-hidden
+              className="h-14 w-14 object-cover"
+              src={createFabMascotSrc(createFabMascotPose(open, blinking))}
+            />
+          ) : (
+            <MenuIcon aria-hidden className="size-6" />
+          )}
         </button>
       </div>
     </div>

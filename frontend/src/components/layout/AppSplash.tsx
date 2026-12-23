@@ -1,6 +1,7 @@
 "use client"
 
 import { useEffect, useLayoutEffect, useState } from "react"
+import { isMascotEnabled } from "@/lib/launch-flags"
 import {
   APP_SPLASH_FADE_MS,
   appSplashHoldMs,
@@ -34,6 +35,7 @@ export function AppSplash() {
   }, [exiting])
 
   if (!open) return null
+  const mascotEnabled = isMascotEnabled()
 
   return (
     <div
@@ -46,13 +48,15 @@ export function AppSplash() {
     >
       <span className="sr-only">読み込み中</span>
       <div className="flex min-h-0 flex-1 flex-col items-center justify-center px-6 pt-[max(2.5rem,env(safe-area-inset-top))]">
-        {/* eslint-disable-next-line @next/next/no-img-element -- splash hero is a static public asset */}
-        <img
-          alt=""
-          className="h-auto w-full max-w-[22rem] object-contain"
-          src="/brand/splash-hero.png"
-        />
-        <p className="-mt-4 text-[2.5rem] font-semibold tracking-tight text-text-primary">
+        {mascotEnabled && (
+          // eslint-disable-next-line @next/next/no-img-element -- splash hero is a static public asset
+          <img
+            alt=""
+            className="h-auto w-full max-w-[22rem] object-contain"
+            src="/brand/splash-hero.png"
+          />
+        )}
+        <p className={`text-[2.5rem] font-semibold tracking-tight text-text-primary ${mascotEnabled ? "-mt-4" : ""}`}>
           Re<span className="text-brand">N</span>ote
         </p>
         <p className="mt-3 text-sm text-text-secondary">思考を、次の行動へ。</p>

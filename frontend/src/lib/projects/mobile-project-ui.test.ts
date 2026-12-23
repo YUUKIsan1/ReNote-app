@@ -24,6 +24,7 @@ const mocks = {
   "@/components/tasks/WorkListSurface": "import React from 'react';export const WorkListSurface=()=>React.createElement('p',null,globalThis.__mobileProject.params.get('view')==='story'?'既存story':'既存PC一覧')",
 }
 await build({
+  define: { "process.env.NEXT_PUBLIC_MASCOT_ENABLED": JSON.stringify("true") },
   absWorkingDir: frontend, outfile, platform: "node", format: "cjs", bundle: true, logLevel: "silent",
   stdin: { resolveDir: frontend, loader: "tsx", contents: "import React from'react';import{CreateFab}from'./src/components/dashboard/CreateFab';import{QuickMemoProvider,useQuickMemo}from'./src/components/memos/QuickMemoProvider';import{ProjectWorkClient}from'./src/components/projects/ProjectWorkClient';export{act,createElement}from'react';export{createRoot}from'react-dom/client';export{createMemo}from'./src/lib/api/memos';export{TASKS_CHANGED_EVENT,createTaskDocument}from'./src/lib/api/tasks';export{PROJECTS_CHANGED_EVENT}from'./src/lib/projects/events';export function TestApp(){return <QuickMemoProvider><Entries/>{globalThis.__mobileProject.showFab&&<CreateFab/>}<ProjectWorkClient projectId='41'/></QuickMemoProvider>}function Entries(){const{openQuickMemo}=useQuickMemo();return <button onClick={openQuickMemo}>共通メモ入口</button>}" },
   plugins: [{ name: "project-ui", setup(b) {
