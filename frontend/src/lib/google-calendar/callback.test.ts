@@ -21,7 +21,7 @@ test("認可コードを1回だけ送信し、接続済みを確認して機密�
   })
   assert.equal(calls, 1)
   assert.equal(response.status, 303)
-  assert.equal(response.headers.get("location"), "/calendar#google-calendar")
+  assert.equal(response.headers.get("location"), "/settings/calendar#google-calendar")
   assert.equal(response.headers.get("referrer-policy"), "no-referrer")
   assert.equal(response.headers.get("cache-control"), "no-store")
 })
@@ -32,7 +32,7 @@ test("キャンセル、欠落、重複、HEADではコード交換を行わな�
   for (const query of ["?error=access_denied&state=private-state", "?code=a", "?state=b", "?code=%20&state=b", valid + "&code=other", valid + "&state=other", valid + "&error=other"]) {
     const response = await handleGoogleCalendarCallback(request(query), send)
     const reason = query.includes("access_denied") ? "cancelled" : "invalid"
-    assert.equal(response.headers.get("location"), `/calendar?google_calendar=${reason}#google-calendar`)
+    assert.equal(response.headers.get("location"), `/settings/calendar?google_calendar=${reason}#google-calendar`)
   }
   await handleGoogleCalendarCallback(new Request(callback + valid, { method: "HEAD" }), send)
   assert.equal(calls, 0)
@@ -47,7 +47,7 @@ test("失敗や未接続を成功として扱わず、再送も外部エラー�
       return result
     })
     assert.equal(calls, 1)
-    assert.equal(response.headers.get("location"), "/calendar?google_calendar=failed#google-calendar")
+    assert.equal(response.headers.get("location"), "/settings/calendar?google_calendar=failed#google-calendar")
   }
 })
 
@@ -56,6 +56,6 @@ test("ログイン切れと認証の不一致は固定の案内だけを返す",
     const response = await handleGoogleCalendarCallback(request(), async () => {
       throw Object.assign(new Error("private provider message"), { status })
     })
-    assert.equal(response.headers.get("location"), `/calendar?google_calendar=${reason}#google-calendar`)
+    assert.equal(response.headers.get("location"), `/settings/calendar?google_calendar=${reason}#google-calendar`)
   }
 })

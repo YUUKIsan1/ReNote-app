@@ -31,7 +31,7 @@ const BASE_SETTINGS_MENU_GROUPS: SettingsMenuGroup[] = [
     rows: [
       { href: "/settings/notifications", title: "通知", description: "リマインド・プッシュ通知" },
       { href: "/inbox", title: "お知らせ", description: "集中・予定・運営からのお知らせ" },
-      { href: "/settings/calendar", title: "カレンダー", description: "祝日表示・予定の確認" },
+      { href: "/settings/calendar", title: "カレンダー", description: "祝日表示・Google カレンダー連携" },
     ],
   },
   {

@@ -40,16 +40,12 @@ await build({
         contents: "import React from 'react';export default function Link({children,...props}){return React.createElement('a',props,children)}",
         loader: "js",
       }))
-      build.onResolve({ filter: /^@\/lib\/api\/(journal-entries|documents)$/ }, (args) => ({ path: args.path, namespace: "mock-api" }))
+      build.onResolve({ filter: /^@\/lib\/api\/journal-entries$/ }, (args) => ({ path: args.path, namespace: "mock-api" }))
       build.onLoad({ filter: /journal-entries$/, namespace: "mock-api" }, () => ({
         contents: `
           export function fetchJournalEntries(params) { return globalThis.__mobileCalendarApi.entries(params) }
           export function fetchJournalEntryDates(params) { return globalThis.__mobileCalendarApi.dates(params) }
         `,
-        loader: "js",
-      }))
-      build.onLoad({ filter: /documents$/, namespace: "mock-api" }, () => ({
-        contents: "export function fetchDocuments(params) { return globalThis.__mobileCalendarApi.documents(params) }",
         loader: "js",
       }))
     },
@@ -73,12 +69,10 @@ const journalApi = {
   calls: [],
   entries: async () => [],
   dates: async () => [],
-  documents: async () => [],
 }
 globalThis.__mobileCalendarApi = {
   entries(params) { journalApi.calls.push(["entries", params]); return journalApi.entries(params) },
   dates(params) { journalApi.calls.push(["dates", params]); return journalApi.dates(params) },
-  documents(params) { journalApi.calls.push(["documents", params]); return journalApi.documents(params) },
 }
 
 const { MobileCalendarAgenda, MobileCalendarSection } = req(join(dir, "fixture.cjs"))
@@ -122,7 +116,6 @@ function render(props) {
     async set(next) {
       await React.act(async () => {
         root.render(createElement(MobileCalendarAgenda, {
-          deliverable: null,
           eventsByDay: new Map(),
           focusedDate: new Date(2026, 11, 9),
           journalDates: [],
@@ -133,7 +126,6 @@ function render(props) {
           mode: "week",
           onModeChange(mode) { calls.push(["mode", mode]) },
           onOpenEvent(item) { calls.push(["open", item.id]) },
-          onRetryJournal() { calls.push(["retry"]) },
           onSelectDay(date) { calls.push(["day", dayKey(date)]) },
           selectedDay: dayKey(new Date(2026, 11, 9)),
           showJournal: true,
@@ -159,6 +151,10 @@ function render(props) {
 const today = dayKey(new Date(2026, 11, 9))
 const tomorrow = dayKey(new Date(2026, 11, 10))
 
+function journalLink(container) {
+  return [...container.querySelectorAll("a")].find((node) => (node.getAttribute("href") ?? "").startsWith("/journal?date=")) ?? null
+}
+
 test("the week strip, selected day schedule, and journal stay separate", async () => {
   const events = [
     event({ id: "plan", source: "calendar", title: "打ち合わせ", start_at: "2026-12-09T01:00:00.000Z", end_at: "2026-12-09T02:00:00.000Z" }),
@@ -170,11 +166,13 @@ test("the week strip, selected day schedule, and journal stay separate", async (
   await view.set({
     eventsByDay: new Map([[today, events], [tomorrow, [event({ id: "next", source: "calendar", title: "翌日", start_at: "2026-12-10T01:00:00.000Z", end_at: "2026-12-10T02:00:00.000Z" })]]]),
     journalDates: [dayKey(new Date(2026, 11, 8))],
-    journalEntries: [{ id: "j1", entry_date: today, mode: "focus", title: "朝のメモ", body: "本文", created_at: "2026-12-09T00:30:00.000Z", updated_at: "2026-12-09T00:30:00.000Z" }],
-    deliverable: { id: "9", title: "公開前の原稿" },
+    journalEntries: [
+      { id: "j1", entry_date: today, mode: "focus", title: "朝のメモ", body: "本文", created_at: "2026-12-09T00:30:00.000Z", updated_at: "2026-12-09T00:30:00.000Z" },
+      { id: "j2", entry_date: today, mode: "focus", title: "昼のメモ", body: "本文", created_at: "2026-12-09T03:30:00.000Z", updated_at: "2026-12-09T03:30:00.000Z" },
+    ],
   })
   const schedule = view.container.querySelector("#mobile-schedule-heading")?.closest("section")
-  const journal = view.container.querySelector("#mobile-journal-heading")?.closest("section")
+  const journal = journalLink(view.container)
   assert.ok(schedule)
   assert.ok(journal)
   assert.match(schedule.textContent, /今日の予定/)
@@ -183,15 +181,13 @@ test("the week strip, selected day schedule, and journal stay separate", async (
   assert.match(schedule.textContent, /Google カレンダー/)
   assert.match(schedule.textContent, /タスクの期限/)
   assert.match(schedule.textContent, /祝日/)
-  assert.doesNotMatch(journal.textContent, /打ち合わせ|外出|原稿|祝日サンプル/)
-  assert.match(journal.textContent, /その日のジャーナル/)
-  assert.match(journal.textContent, /朝のメモ/)
-  assert.equal(journal.textContent.includes("確認して確定"), false)
-  assert.equal(journal.textContent.includes("未確定"), false)
-  assert.equal(view.container.querySelector('a[href="/journal?date=' + today + '"]')?.textContent, "ジャーナルを開く")
-  const deliverable = view.container.querySelector('a[href="/documents/9"]')
-  assert.equal(deliverable?.textContent, "制作物へ進む")
-  assert.equal([...view.container.querySelectorAll("a")].filter((node) => node.textContent === "制作物へ進む").length, 1)
+  assert.equal(view.container.querySelector("#mobile-journal-heading"), null)
+  assert.doesNotMatch(view.container.textContent, /その日のジャーナル|朝のメモ|昼のメモ|この日の記録はまだありません|制作物へ進む|ジャーナルを開く/)
+  assert.equal(journal.getAttribute("href"), "/journal?date=" + today)
+  assert.equal(journal.textContent, "この日のジャーナルを見る · 2件 →")
+  assert.match(journal.className, /min-h-11/)
+  assert.match(journal.className, /text-text-secondary/)
+  assert.doesNotMatch(journal.className, /border|bg-card/)
   const selected = view.container.querySelector('[aria-pressed="true"]')
   assert.match(selected?.getAttribute("aria-label") ?? "", /12月9日/)
   const marked = [...view.container.querySelectorAll('[aria-label*="予定または記録あり"]')]
@@ -203,16 +199,26 @@ test("the week strip, selected day schedule, and journal stay separate", async (
   await view.unmount()
 })
 
-test("month view returns to the selected day and an empty journal stays separate", async () => {
+test("month view returns to the selected day and an empty journal stays a one-line link", async () => {
   const view = render()
   await view.set({})
   assert.match(view.container.textContent, /この日の予定はありません/)
-  assert.match(view.container.textContent, /この日の記録はまだありません/)
+  assert.equal(journalLink(view.container)?.textContent, "この日のジャーナルを見る →")
+  assert.equal(journalLink(view.container)?.getAttribute("href"), "/journal?date=" + today)
+  assert.equal(view.container.textContent.includes("この日の記録はまだありません"), false)
   assert.equal(view.container.textContent.includes("制作物へ進む"), false)
   assert.equal(view.container.textContent.includes("確認して確定"), false)
+  await view.set({ journalState: "loading" })
+  assert.equal(journalLink(view.container)?.textContent, "この日のジャーナルを見る →")
+  assert.doesNotMatch(view.container.textContent, /ジャーナルを読み込んでいます|もう一度試す/)
+  await view.set({ journalState: "error" })
+  assert.equal(journalLink(view.container)?.textContent, "この日のジャーナルを見る →")
+  assert.doesNotMatch(view.container.textContent, /ジャーナルを読み込めませんでした|もう一度試す/)
+  await view.set({ journalState: "ready" })
   await view.press("月表示")
   assert.deepEqual(view.calls.at(-1), ["mode", "month"])
   await view.set({ mode: "month" })
+  assert.equal(journalLink(view.container), null)
   assert.equal(view.container.querySelector("#mobile-journal-heading"), null)
   assert.ok(view.container.querySelector('[aria-label="12月9日"]') || [...view.container.querySelectorAll("button")].some((node) => (node.getAttribute("aria-label") ?? "").includes("12月9日")))
   const day = [...view.container.querySelectorAll("button")].find((node) => (node.getAttribute("aria-label") ?? "").startsWith("2026年12月10日"))
@@ -277,7 +283,7 @@ function sectionProps(day) {
 }
 
 function journalSection(container) {
-  return container.querySelector("#mobile-journal-heading")?.closest("section") ?? null
+  return journalLink(container)
 }
 
 test("m1: the mobile Google range covers the neighbouring month inside a cross-month week", () => {
@@ -354,7 +360,6 @@ test("m1: the week strip marks a Google event on a neighbouring-month day", asyn
     busy_only: false,
   }
   const view = mount(MobileCalendarAgenda, {
-    deliverable: null,
     eventsByDay: new Map([[jan1, [google]]]),
     focusedDate: new Date(2026, 11, 28),
     journalDates: [],
@@ -365,7 +370,6 @@ test("m1: the week strip marks a Google event on a neighbouring-month day", asyn
     mode: "week",
     onModeChange() {},
     onOpenEvent() {},
-    onRetryJournal() {},
     selectedDay: dec28,
     showJournal: true,
     todayKey: dec28,
@@ -380,7 +384,6 @@ test("m1: the week strip marks a Google event on a neighbouring-month day", asyn
 
 test("m2: an error hides the empty schedule text and the 0件 count", async () => {
   const base = {
-    deliverable: null,
     eventsByDay: new Map(),
     focusedDate: new Date(2026, 11, 9),
     journalDates: [],
@@ -390,7 +393,6 @@ test("m2: an error hides the empty schedule text and the 0件 count", async () =
     mode: "week",
     onModeChange() {},
     onOpenEvent() {},
-    onRetryJournal() {},
     selectedDay: dayKey(new Date(2026, 11, 9)),
     showJournal: false,
     todayKey: dayKey(new Date(2026, 11, 9)),
@@ -414,49 +416,37 @@ test("MobileCalendarSection discards a stale journal result after switching days
   const second = deferred()
   journalApi.entries = (params) => (params.date === dec28 ? first.promise : second.promise)
   journalApi.dates = async () => []
-  journalApi.documents = async () => []
   const view = mount(MobileCalendarSection, sectionProps(dec28))
   await view.set()
-  assert.match(journalSection(view.container).textContent, /ジャーナルを読み込んでいます/)
+  assert.equal(journalSection(view.container).textContent, "この日のジャーナルを見る →")
+  assert.doesNotMatch(view.container.textContent, /ジャーナルを読み込んでいます/)
 
   const dec29 = dayKey(new Date(2026, 11, 29))
   await view.set({ selectedDay: dec29, focusedDate: new Date(2026, 11, 29) })
-  await React.act(async () => { second.resolve([entry("new", dec29, "29日のメモ")]) })
+  await React.act(async () => { second.resolve([entry("new", dec29, "29日のメモ"), entry("new-2", dec29, "29日の二つ目")]) })
   await React.act(async () => { await new Promise((r) => setTimeout(r, 0)) })
-  assert.match(journalSection(view.container).textContent, /29日のメモ/)
+  assert.equal(journalSection(view.container).textContent, "この日のジャーナルを見る · 2件 →")
+  assert.equal(journalSection(view.container).getAttribute("href"), "/journal?date=" + dec29)
 
   // The older day's request finishes late and must not replace the selected day.
   await React.act(async () => { first.resolve([entry("old", dec28, "28日のメモ")]) })
   await React.act(async () => { await new Promise((r) => setTimeout(r, 0)) })
-  assert.match(journalSection(view.container).textContent, /29日のメモ/)
-  assert.doesNotMatch(journalSection(view.container).textContent, /28日のメモ/)
+  assert.equal(journalSection(view.container).textContent, "この日のジャーナルを見る · 2件 →")
+  assert.doesNotMatch(journalSection(view.container).textContent, /1件/)
   await view.unmount()
 })
 
-test("MobileCalendarSection shows the journal error and retries on 再読み込み", async () => {
+test("MobileCalendarSection keeps the journal link without a count when loading fails", async () => {
   mobileMatches = true
   journalApi.calls = []
-  let fail = true
-  journalApi.entries = async (params) => {
-    if (fail) throw new Error("network")
-    return [entry("ok", params.date, "再取得したメモ")]
-  }
+  journalApi.entries = async () => { throw new Error("network") }
   journalApi.dates = async () => []
-  journalApi.documents = async () => []
   const view = mount(MobileCalendarSection, sectionProps(dec28))
   await view.set()
-  let journal = journalSection(view.container)
-  assert.match(journal.textContent, /ジャーナルを読み込めませんでした/)
-  const retry = [...journal.querySelectorAll("button")].find((node) => node.textContent.trim() === "もう一度試す")
-  assert.ok(retry)
-  const before = journalApi.calls.filter((call) => call[0] === "entries").length
-  fail = false
-  await React.act(async () => retry.click())
-  await React.act(async () => { await new Promise((r) => setTimeout(r, 0)) })
-  journal = journalSection(view.container)
-  assert.doesNotMatch(journal.textContent, /ジャーナルを読み込めませんでした/)
-  assert.match(journal.textContent, /再取得したメモ/)
-  assert.equal(journalApi.calls.filter((call) => call[0] === "entries").length, before + 1)
+  const journal = journalSection(view.container)
+  assert.equal(journal.textContent, "この日のジャーナルを見る →")
+  assert.equal(journal.getAttribute("href"), "/journal?date=" + dec28)
+  assert.doesNotMatch(view.container.textContent, /ジャーナルを読み込めませんでした|もう一度試す|この日の記録はまだありません/)
   await view.unmount()
 })
 
@@ -467,7 +457,7 @@ test("MobileCalendarSection on a Project calendar does not fetch or show the per
   const view = mount(MobileCalendarSection, { ...sectionProps(dec28), showJournal: false })
   await view.set()
   assert.equal(journalSection(view.container), null)
-  assert.doesNotMatch(view.container.textContent, /その日のジャーナル|個人のメモ|制作物へ進む/)
+  assert.doesNotMatch(view.container.textContent, /この日のジャーナルを見る|その日のジャーナル|個人のメモ|制作物へ進む/)
   assert.equal(journalApi.calls.length, 0)
   await view.unmount()
 })

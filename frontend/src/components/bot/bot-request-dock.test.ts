@@ -29,6 +29,7 @@ after(() => {
 
 const outfile = join(dir, "fixture.cjs")
 await build({
+  define: { "process.env.NEXT_PUBLIC_MASCOT_ENABLED": JSON.stringify("true") },
   absWorkingDir: frontend,
   outfile,
   platform: "node",
