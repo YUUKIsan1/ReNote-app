@@ -12,6 +12,7 @@ import {
 } from "lucide-react"
 import { fetchHomeResume, type ResumeItem, type ResumeTarget } from "@/lib/api/home-resume"
 import { TASKS_CHANGED_EVENT } from "@/lib/api/tasks"
+import { useDocumentListRevision } from "@/lib/documents/events"
 import { peekBrowserSessionUserId } from "@/lib/api/client"
 import { dropInvalidVisitedRefs, visitedQueryParamsAsync } from "@/lib/last-visited"
 import { trackProductEvent } from "@/lib/product-events"
@@ -83,6 +84,7 @@ export function ResumeCards() {
   const [loadError, setLoadError] = useState<string | null>(null)
 
   const [reloadTick, setReloadTick] = useState(0)
+  const documentRevision = useDocumentListRevision()
 
   useEffect(() => {
     let active = true
@@ -108,7 +110,7 @@ export function ResumeCards() {
     return () => {
       active = false
     }
-  }, [reloadTick])
+  }, [reloadTick, documentRevision])
 
   function handleRetry() {
     setLoadError(null)

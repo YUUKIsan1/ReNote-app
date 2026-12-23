@@ -7,6 +7,7 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { Archive, ArrowRight, BookOpen, Clock, Presentation, Search, Sparkles } from "lucide-react"
 import { DocumentCreateLink } from "@/components/documents/DocumentCreateLink"
 import { fetchDocumentPage } from "@/lib/api/documents"
+import { useDocumentListRevision } from "@/lib/documents/events"
 import type { DocumentFilters, DocumentItem, DocumentType } from "@/types/document"
 import { DOCUMENT_TYPE_META, DOCUMENT_TYPE_OPTIONS, formatDocumentTime } from "@/components/documents/documentMeta"
 
@@ -19,6 +20,8 @@ export function DocumentsClient({ embedded = false, projectId = "" }: { embedded
   const [error, setError] = useState<string | null>(null)
 
   const generation = useRef({ value: 0 })
+  const revision = useDocumentListRevision()
+  const shown = useRef<{ filters: DocumentFilters | null; count: number }>({ filters: null, count: 0 })
   const [nextCursor, setNextCursor] = useState<string | null>(null)
   const [loadingMore, setLoadingMore] = useState(false)
   const [moreError, setMoreError] = useState<string | null>(null)
@@ -32,8 +35,19 @@ export function DocumentsClient({ embedded = false, projectId = "" }: { embedded
     let active = true
     const requestState = generation.current
     const currentGeneration = ++requestState.value
+    // After an edit in the popup, re-read as many rows as were on screen so the scroll position holds.
+    const keep = shown.current.filters === filters ? shown.current.count : 0
+    async function readShownPages() {
+      const page = await fetchDocumentPage(filters)
+      while (active && page.next_cursor && page.documents.length < keep) {
+        const next = await fetchDocumentPage({ ...filters, cursor: page.next_cursor })
+        page.documents = [...page.documents, ...next.documents.filter((document) => !page.documents.some((item) => item.id === document.id))]
+        page.next_cursor = next.next_cursor
+      }
+      return page
+    }
     const timer = window.setTimeout(() => {
-      fetchDocumentPage(filters)
+      readShownPages()
         .then((nextDocuments) => {
           if (!active) return
           setDocuments(nextDocuments.documents)
@@ -57,7 +71,8 @@ export function DocumentsClient({ embedded = false, projectId = "" }: { embedded
       if (requestState.value === currentGeneration) requestState.value++
       window.clearTimeout(timer)
     }
-  }, [filters, query])
+  }, [filters, query, revision])
+  useEffect(() => { shown.current = { filters: loadedFilters, count: documents.length } }, [documents, loadedFilters])
 
   async function loadMore() {
     if (!nextCursor || loadingMore || loading) return

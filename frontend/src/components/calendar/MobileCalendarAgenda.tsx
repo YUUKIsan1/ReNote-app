@@ -7,6 +7,7 @@ import { useEffect, useState } from "react"
 import { ChevronLeft, ChevronRight } from "lucide-react"
 import { MonthCalendar } from "@/components/calendar/MonthCalendar"
 import { fetchDocuments } from "@/lib/api/documents"
+import { useDocumentListRevision } from "@/lib/documents/events"
 import { fetchJournalEntries, fetchJournalEntryDates, type JournalEntry } from "@/lib/api/journal-entries"
 import { WEEKDAY_LABELS, addDays, addMonths, clampDayToMonth, dateFromKey, dayKey } from "@/lib/calendar/dates"
 import {
@@ -333,6 +334,7 @@ export function MobileCalendarSection({
     state: "ready" | "error"
   } | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
+  const documentRevision = useDocumentListRevision()
   const journal = journalSnapshot?.day === selectedDay ? journalSnapshot : null
 
   useEffect(() => {
@@ -366,7 +368,7 @@ export function MobileCalendarSection({
     return () => {
       ignore = true
     }
-  }, [isMobile, reloadKey, selectedDay, showJournal])
+  }, [isMobile, reloadKey, documentRevision, selectedDay, showJournal])
 
   return (
     <MobileCalendarAgenda

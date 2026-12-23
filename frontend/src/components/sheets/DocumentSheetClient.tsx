@@ -2,10 +2,10 @@
 import { LoadingRows } from "@/components/common/LoadingRows"
 import { ActionLabel, RetryLabel } from "@/components/common/ActionFeedback"
 import Link from 'next/link'
-import {useEffect,useRef,useState} from 'react'
+import {useCallback,useEffect,useRef,useState} from 'react'
 import {useRouter} from 'next/navigation'
 import {DocumentActionsMenu} from '@/components/documents/DocumentActionsMenu'
-import {TaskDetailDialog} from '@/components/tasks/TaskDetailDialog'
+import {TaskDetailDialog,useTaskDetailCloseGuard} from '@/components/tasks/TaskDetailDialog'
 import {PROJECTS_CHANGED_EVENT} from '@/lib/projects/events'
 import {Table2,Columns3,Plus,ArrowLeft,RefreshCw} from 'lucide-react'
 import {sheetTsv} from '@/lib/documents/sheet-tsv'
@@ -26,24 +26,26 @@ import {useIsOffline} from '@/lib/pwa/online-status'
 import {useConfirmDialog} from '@/components/common/ConfirmDialogProvider'
 import {useUnsavedChangesGuard,readUnsavedDraft,clearUnsavedDraft} from '@/components/documents/DocumentEditToolbar'
 import {MarkdownContent} from '@/components/markdown/MarkdownContent'
+import {usePopupEditGuard} from '@/lib/navigation/use-popup-edit-guard'
+import {notifyDocumentsChanged} from '@/lib/documents/events'
 import {projectDocumentsPath} from '@/lib/projects/project-view'
 import {sheetLinkKind,parseSheetData,sheetSummary,SHEET_LIMITS,type SheetData} from '../../../../shared/document-sheet.ts'
 import type {DocumentDetail} from '@/types/document'
 
-export function DocumentSheetClient({documentId,projectId,owner,embedded=false}:{documentId:string;projectId?:string;owner?:string;embedded?:boolean}) {
- return owner?<OwnedSheet key={`${owner}:${documentId}`} owner={owner} documentId={documentId} projectId={projectId} embedded={embedded}/>:<SheetOwner>{current=><OwnedSheet key={`${current}:${documentId}`} owner={current} documentId={documentId} projectId={projectId} embedded={embedded}/>}</SheetOwner>
+export function DocumentSheetClient({documentId,projectId,owner,embedded=false,onClose}:{documentId:string;projectId?:string;owner?:string;embedded?:boolean;/** Set inside DocumentPopup. */onClose?:()=>void}) {
+ return owner?<OwnedSheet key={`${owner}:${documentId}`} owner={owner} documentId={documentId} projectId={projectId} embedded={embedded} onClose={onClose}/>:<SheetOwner>{current=><OwnedSheet key={`${current}:${documentId}`} owner={current} documentId={documentId} projectId={projectId} embedded={embedded}/>}</SheetOwner>
 }
-function OwnedSheet({owner,documentId,projectId,embedded}:{owner:string;documentId:string;projectId?:string;embedded:boolean}) {
+function OwnedSheet({owner,documentId,projectId,embedded,onClose}:{owner:string;documentId:string;projectId?:string;embedded:boolean;onClose?:()=>void}) {
  const [page,setPage]=useState<{envelope:SheetEnvelope|null;fallback:DocumentDetail|null;error:string|null}>({envelope:null,fallback:null,error:null}),[attempt,setAttempt]=useState(0)
  useEffect(()=>{let active=true;void readSheet(owner,documentId).then(value=>{if(value.document.id!==documentId||(embedded&&projectId&&value.document.project?.id!==projectId))throw Error('Document mismatch');if(active)setPage({envelope:value,fallback:null,error:null})}).catch(async()=>{
   try {const result=await apiFetchForOwner<{document:DocumentDetail}>(`/api/v1/documents/${encodeURIComponent(documentId)}`,owner,{cache:'no-store'});if(result.document.id!==documentId||(embedded&&projectId&&result.document.project?.id!==projectId))throw Error('Document mismatch');if(active)setPage({envelope:null,fallback:result.document,error:'表の編集準備ができていません。本文の控えを表示しています。対応API・SQLの準備後に再取得してください。'})}
   catch {if(active)setPage({envelope:null,fallback:null,error:'スプシを読み込めません。削除済みか、アクセス権がない可能性があります。'})}
  });return()=>{active=false}},[owner,documentId,projectId,embedded,attempt])
  const retry=()=>{setPage({envelope:null,fallback:null,error:null});setAttempt(n=>n+1)}
- if(page.envelope)return <SheetEditor key={`${documentId}:${attempt}`} owner={owner} envelope={page.envelope} projectId={projectId} embedded={embedded} onReload={retry}/>
+ if(page.envelope)return <SheetEditor key={`${documentId}:${attempt}`} owner={owner} envelope={page.envelope} projectId={projectId} embedded={embedded} onClose={onClose} onReload={retry}/>
  return <section className="min-w-0 space-y-4 p-4">{!embedded&&<Link className={SHEET_BUTTON} href={projectId?projectDocumentsPath(projectId):'/documents'}>ドキュメントに戻る</Link>}{page.error?<><p role="alert" className="text-sm leading-6 text-text-secondary">{page.error}</p><button className={SHEET_BUTTON} type="button" onClick={retry}><RetryLabel /></button>{page.fallback&&<article className="min-w-0"><h1 className="text-xl font-semibold text-text-primary">{page.fallback.title}</h1><MarkdownContent className="mt-4" markdown={page.fallback.body??page.fallback.excerpt??""}/></article>}</>:<LoadingRows label="スプシを読み込んでいます…" />}</section>
 }
-function SheetEditor({owner,envelope,projectId,embedded,onReload}:{owner:string;envelope:SheetEnvelope;projectId?:string;embedded:boolean;onReload:()=>void}) {
+function SheetEditor({owner,envelope,projectId,embedded,onClose,onReload}:{owner:string;envelope:SheetEnvelope;projectId?:string;embedded:boolean;onClose?:()=>void;onReload:()=>void}) {
  const [editing,setEditing]=useState(false)
  const editor=useSheetEditor(owner,envelope.document.id,envelope.sheet,editing),offline=useIsOffline(),confirm=useConfirmDialog(),router=useRouter()
  const [metadata,setMetadata]=useState(envelope.document),[rename,setRename]=useState<string|null>(null),[mutating,setMutating]=useState(false),[metadataError,setMetadataError]=useState<string|null>(null)
@@ -57,7 +59,20 @@ function SheetEditor({owner,envelope,projectId,embedded,onReload}:{owner:string;
  const linkIndex=useSheetLinkIndex(owner,linkProjectId,Boolean(linkRow||editor.data.columns.some(c=>sheetLinkKind(c))))
  const newNameRef=useRef(''),draftKey=`${DOCUMENT_DRAFT_PREFIX}sheet:${owner}:${envelope.document.id}`
  const dirty=editor.dirty
- useUnsavedChangesGuard(dirty,draftKey,{data:editor.data,revision:editor.revision},owner)
+ useUnsavedChangesGuard(dirty,draftKey,{data:editor.data,revision:editor.revision},owner,!onClose)
+ usePopupEditGuard(Boolean(onClose)&&dirty)
+ const latest=useRef({editor,offline})
+ useEffect(()=>{latest.current={editor,offline}})
+ // Closing the popup finishes the pending autosave first; ask only when it cannot be saved.
+ const confirmClose=useCallback(async()=>{
+  const deadline=Date.now()+10_000
+  while(latest.current.editor.dirty&&!latest.current.editor.error&&!latest.current.offline&&Date.now()<deadline){await latest.current.editor.save();await new Promise(resolve=>setTimeout(resolve,50))}
+  return !latest.current.editor.dirty||confirm({title:'保存せずに閉じますか？',description:'変更を保存できていません。書きかけはこの端末に残り、次に開いたときに確認できます。',confirmLabel:'保存せずに閉じる'})
+ },[confirm])
+ useTaskDetailCloseGuard(confirmClose,mutating)
+ // Cell edits autosave one by one; refresh the list underneath once, when the popup is left.
+ const inPopup=Boolean(onClose),openedRevision=envelope.sheet.revision
+ useEffect(()=>()=>{if(inPopup&&latest.current.editor.revision!==openedRevision)notifyDocumentsChanged()},[inPopup,openedRevision])
  useEffect(()=>{let active=true;void readUnsavedDraft<{data:SheetData;revision:number}>(draftKey).then(value=>{if(!active)return;if(value){try{const data=parseSheetData(value.data);if(JSON.stringify(data)!==JSON.stringify(envelope.sheet.data))setRestored({raw:value.data,data,revision:value.revision})}catch{setRestored({raw:value.data,data:null,revision:value.revision})}}setBackupChecked(true)}).catch(()=>{if(active)setBackupChecked(true)});return()=>{active=false}},[draftKey,envelope.sheet.data])
  useEffect(()=>{if(backupChecked&&!dirty&&!restored)clearUnsavedDraft(draftKey)},[backupChecked,dirty,restored,draftKey])
  const botBlockReason=offline?'オンラインに戻ってから依頼してください。':mutating?'シートの変更が完了してから依頼してください。':!backupChecked||restored?'端末の書きかけを確認してから依頼してください。':editor.error?'シートを保存できていません。保存を再試行してから依頼してください。':editor.saving?'シートを保存しています。保存完了後に依頼できます。':dirty?'未保存の変更があります。自動保存が完了してから依頼してください。':null
@@ -72,14 +87,14 @@ function SheetEditor({owner,envelope,projectId,embedded,onReload}:{owner:string;
  async function updateMetadata(patch:{title?:string;closed?:boolean}) {
   if(mutating||dirty||editor.saving||offline)return
   setMutating(true);setMetadataError(null)
-  try {const result=await apiFetchForOwner<{document:DocumentDetail}>(`/api/v1/documents/${envelope.document.id}`,owner,{method:'PATCH',body:JSON.stringify({document:patch})});if(!alive.current)return;setMetadata(result.document);setRename(null);window.dispatchEvent(new Event(PROJECTS_CHANGED_EVENT))}
+  try {const result=await apiFetchForOwner<{document:DocumentDetail}>(`/api/v1/documents/${envelope.document.id}`,owner,{method:'PATCH',body:JSON.stringify({document:patch})});if(!alive.current)return;setMetadata(result.document);setRename(null);window.dispatchEvent(new Event(PROJECTS_CHANGED_EVENT));notifyDocumentsChanged()}
   catch {if(alive.current)setMetadataError('変更を保存できませんでした。接続を確認して再試行してください。')}
   finally {if(alive.current)setMutating(false)}
  }
  async function deleteSheet() {
   if(mutating||dirty||editor.saving||offline||!await confirm({title:'スプシを削除しますか？',description:'すべての行・列とドキュメントが削除されます。',confirmLabel:'削除する'}))return
   setMutating(true);setMetadataError(null)
-  try {await apiFetchForOwner(`/api/v1/documents/${envelope.document.id}`,owner,{method:'DELETE'});if(!alive.current)return;clearUnsavedDraft(draftKey);window.dispatchEvent(new Event(PROJECTS_CHANGED_EVENT));router.push(back)}
+  try {await apiFetchForOwner(`/api/v1/documents/${envelope.document.id}`,owner,{method:'DELETE'});if(!alive.current)return;clearUnsavedDraft(draftKey);window.dispatchEvent(new Event(PROJECTS_CHANGED_EVENT));notifyDocumentsChanged();if(onClose)onClose();else router.push(back)}
   catch {if(alive.current){setMutating(false);setMetadataError('削除できませんでした。接続を確認して再試行してください。')}}
  }
  async function exportCsv(download:boolean,tsv=false) {

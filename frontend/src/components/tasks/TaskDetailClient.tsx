@@ -28,6 +28,7 @@ import { PageLoading } from "@/components/common/PageLoading"
 import { BotRequestPanel } from "@/components/bot/BotRequestPanel"
 import { TaskStatusBadge } from "@/components/tasks/TaskStatusBadge"
 import { useTaskDetailCloseGuard } from "@/components/tasks/TaskDetailDialog"
+import { DOCUMENT_POPUP_PARAM, documentIdFromUrl, openPopupHref, TASK_POPUP_PARAM, taskIdFromUrl } from "@/lib/navigation/entity-popup"
 import { ApiException } from "@/lib/api/client"
 import { fetchProject } from "@/lib/api/projects"
 import { deleteTask, fetchTask, transitionTask, updateTask } from "@/lib/api/tasks"
@@ -93,6 +94,7 @@ function TaskDetailContent({
   presentation = "page",
   taskId,
 }: TaskDetailClientProps) {
+  const popup = presentation === "popup"
   const router = useRouter()
   const confirmDelete = useConfirmDialog()
   const searchParams = useSearchParams()
@@ -170,7 +172,11 @@ function TaskDetailContent({
     if (url.origin !== window.location.origin) return
     event.preventDefault()
     event.stopPropagation()
-    void navigateAway(`${url.pathname}${url.search}${url.hash}`)
+    const linkedTaskId = popup ? taskIdFromUrl(url, window.location.origin) : null
+    const linkedDocumentId = popup ? documentIdFromUrl(url, window.location.origin) : null
+    void navigateAway(linkedTaskId ? openPopupHref(window.location.href, TASK_POPUP_PARAM, linkedTaskId)
+      : linkedDocumentId ? openPopupHref(window.location.href, DOCUMENT_POPUP_PARAM, linkedDocumentId)
+      : `${url.pathname}${url.search}${url.hash}`)
   }
   useEffect(() => {
     if (!statusError) return
@@ -436,7 +442,6 @@ function TaskDetailContent({
   const backHref = workReturnPath ?? (task.project_id ? projectViewPath(task.project_id, returnView) : "/")
   const projectStatusOptions = task.project_id ? statusOptions : []
   const statusValue = statusDraft?.value ?? savedStatusValue
-  const popup = presentation === "popup"
   const scheduleSaved = Boolean(saveMessage && !detailsSaving && !statusDirty && !scheduleDirty)
   const statusAndSchedule = (
     <>
@@ -497,7 +502,7 @@ function TaskDetailContent({
   )
 
   return (
-    <div onClickCapture={handleInternalNavigation} className={`mx-auto w-full ${popup ? "px-4 py-4 sm:px-7 sm:py-6 [overflow-wrap:anywhere]" : "max-w-6xl px-6 py-8 md:px-8"}`}>
+    <div data-popup-links={popup ? "self" : undefined} onClickCapture={handleInternalNavigation} className={`mx-auto w-full ${popup ? "px-4 py-4 sm:px-7 sm:py-6 [overflow-wrap:anywhere]" : "max-w-6xl px-6 py-8 md:px-8"}`}>
       {presentation === "page" && (
         <Link
           className="inline-flex h-11 items-center gap-2 rounded-md px-2 text-sm font-medium md:h-9 text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"

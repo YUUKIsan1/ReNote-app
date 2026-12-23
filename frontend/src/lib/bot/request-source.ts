@@ -9,6 +9,8 @@ export function botRequestSourceFromLocation(pathname: string, search: string): 
   const task = new URLSearchParams(search).get("task")
   if (validId(task)) return { kind: "task", id: task, label: "表示中のタスク" }
   const params = new URLSearchParams(search)
+  const popupDocument = params.get("doc")
+  if (validId(popupDocument)) return { kind: "document", id: popupDocument, label: "表示中のドキュメント" }
   const project = pathname.match(/^\/projects\/([^/]+)\/?$/)
   if (project && validId(project[1]) && params.get("view") === "documents" && params.getAll("document").length === 1) {
     const document = params.get("document")

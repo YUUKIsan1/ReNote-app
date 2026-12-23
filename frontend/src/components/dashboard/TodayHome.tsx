@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { CalendarPlus, Check, ChevronDown, Clock } from "lucide-react"
 import { chooseCalendarEventSlot, fetchCalendar, respondToCalendarEvent, updateCalendarEvent } from "@/lib/api/calendar"
 import { fetchTasks, transitionTask } from "@/lib/api/tasks"
+import { useDocumentListRevision } from "@/lib/documents/events"
 import { useTaskListRevision } from "@/lib/tasks/use-task-list-revision"
 import { fetchDocuments } from "@/lib/api/documents"
 import { filterTodayShipments, type TodayShipmentRow } from "@/lib/home/today-shipments"
@@ -56,6 +57,7 @@ function sortByTime<T extends { scheduled_at: string | null }>(items: T[]) {
 
 export function TodayHome() {
   const taskListRevision = useTaskListRevision()
+  const documentListRevision = useDocumentListRevision()
   const today = useMemo(() => new Date(), [])
   const todayKey = dayKey(today)
   const googleCalendarVisible = useGoogleCalendarVisibility()
@@ -240,6 +242,15 @@ export function TodayHome() {
       })
     return () => { active = false }
   }, [taskListRevision])
+
+  useEffect(() => {
+    if (documentListRevision === 0) return
+    let active = true
+    fetchDocuments({ ship_on: "today", closed: "exclude", limit: 30 })
+      .then((documents) => { if (active) setShipments(filterTodayShipments(documents, today)) })
+      .catch(() => { /* Keep the last known list; the change itself was saved. */ })
+    return () => { active = false }
+  }, [documentListRevision, today])
 
   function openEditEvent(event: CalendarEventItem) {
     if (event.source === "google_calendar") {

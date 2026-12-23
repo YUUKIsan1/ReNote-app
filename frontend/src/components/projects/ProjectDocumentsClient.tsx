@@ -12,6 +12,7 @@ import { ProjectShell } from "@/components/projects/ProjectShell"
 import { ProjectDetailProvider, ProjectCollectionNotice, useProjectDetail, PROJECT_CONTROL } from "./ProjectDetailProvider"
 import { useDocumentWikiLinks } from "@/hooks/useDocumentWikiLinks"
 import { fetchDocument } from "@/lib/api/documents"
+import { useDocumentListRevision } from "@/lib/documents/events"
 import { PUBLISHED_MARKDOWN_DENSITY } from "@/lib/markdown/markdown-components"
 import { projectDocumentsPath } from "@/lib/projects/project-view"
 import { projectReferenceLinks, safeProjectReference } from "@/lib/projects/mobile-detail"
@@ -67,6 +68,7 @@ function DocumentReader({ documentId, owner, projectId }: { documentId: string; 
   const [document, setDocument] = useState<DocumentDetail | null>(null)
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
+  const revision = useDocumentListRevision()
   useEffect(() => {
     let active = true
     void fetchDocument(documentId, owner).then((value) => {
@@ -74,7 +76,7 @@ function DocumentReader({ documentId, owner, projectId }: { documentId: string; 
       if (active) { setDocument(value); setFailed(false) }
     }).catch(() => { if (active) setFailed(true) })
     return () => { active = false }
-  }, [documentId, owner, projectId, attempt])
+  }, [documentId, owner, projectId, attempt, revision])
   if (failed) return <div role="alert" className="space-y-3"><p className="text-text-secondary">ドキュメントを読み込めません。削除済みか、アクセス権がない可能性があります。</p><button className={PROJECT_CONTROL} onClick={() => { setDocument(null); setFailed(false); setAttempt((n) => n + 1) }}><RetryLabel /></button></div>
   if (!document) return <LoadingRows label="本文を読み込み中…" />
   return document.content_format === "sheet" ? <DocumentSheetClient documentId={documentId} projectId={projectId} owner={owner} embedded /> : <DocumentBody document={document} projectId={projectId} />

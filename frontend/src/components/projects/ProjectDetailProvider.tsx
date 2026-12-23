@@ -15,6 +15,7 @@ import { PROJECTS_CHANGED_EVENT } from "@/lib/projects/events"
 import { projectLoadErrorMessage } from "@/lib/projects/project-error"
 import { trackProjectRevisited } from "@/lib/product-events"
 import { createSupabaseBrowserClient } from "@/lib/supabase/client"
+import { useDocumentListRevision } from "@/lib/documents/events"
 import { useTaskListRevision } from "@/lib/tasks/use-task-list-revision"
 import { ProjectLoadError } from "./ProjectLoadError"
 import type { DocumentItem } from "@/types/document"
@@ -104,6 +105,7 @@ function OwnedProject({ owner, projectId, children, requireCollections }: { owne
   const [documents, setDocuments] = useState<ProjectCollection<DocumentItem>>({ items: [], loading: true, error: null })
   const [attempt, setAttempt] = useState(0)
   const revision = useTaskListRevision()
+  const documentRevision = useDocumentListRevision()
   const tracked = useRef(false)
   const accessVersion = useRef(0)
   const completedCreation = useRef<string | null>(null)
@@ -166,7 +168,7 @@ function OwnedProject({ owner, projectId, children, requireCollections }: { owne
       return { items: page.documents.filter(item => item.project?.id === projectId), next_cursor: page.next_cursor }
     }, () => active && accessVersion.current === version, setDocuments)
     return () => { active = false }
-  }, [owner, projectId, attempt, collectionsEnabled])
+  }, [owner, projectId, attempt, documentRevision, collectionsEnabled])
   const retry = () => { setMetadata((previous) => ({ ...previous, error: null })); setAttempt((n) => n + 1) }
   async function saveProject(patch: Parameters<typeof updateProject>[1]) {
     const project = await updateProject(projectId, patch, owner)

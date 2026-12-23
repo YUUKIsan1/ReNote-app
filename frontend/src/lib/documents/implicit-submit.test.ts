@@ -22,6 +22,7 @@ const mocks = {
   "@/lib/api/client": "export class ApiException extends Error{constructor(status,error){super(error.message);this.status=status;this.error=error}};export async function readFreshBrowserSessionUserId(){return globalThis.__documentSubmit.sessionOwner??'fixture-owner'};export async function apiFetchForOwner(){return {sheet_capabilities:{enabled:false}}}",
   "@/lib/supabase/client": "export const createSupabaseBrowserClient=()=>({auth:{onAuthStateChange(cb){if(!globalThis.__documentSubmit.listeners)Object.defineProperty(globalThis.__documentSubmit,'listeners',{value:new Set(),configurable:true});globalThis.__documentSubmit.listeners.add(cb);return{data:{subscription:{unsubscribe(){globalThis.__documentSubmit.listeners?.delete(cb)}}}}}}})",
   "@/hooks/useDocumentWikiLinks": "export function useDocumentWikiLinks(){return undefined}",
+  "@/components/common/ConfirmDialogProvider": "export const useConfirmDialog=()=>async()=>false",
   "@/lib/pwa/online-status": "export function useIsOffline(){return false}",
 }
 await build({
