@@ -22,6 +22,13 @@ for (const key of ["document", "navigator", "HTMLElement", "HTMLButtonElement", 
   Object.defineProperty(globalThis, key, { value: win[key], configurable: true })
 Object.assign(globalThis, { window: win, IS_REACT_ACT_ENVIRONMENT: true })
 
+const previousPostsEnabled = process.env.NEXT_PUBLIC_POSTS_ENABLED
+process.env.NEXT_PUBLIC_POSTS_ENABLED = "true"
+after(() => {
+  if (previousPostsEnabled === undefined) delete process.env.NEXT_PUBLIC_POSTS_ENABLED
+  else process.env.NEXT_PUBLIC_POSTS_ENABLED = previousPostsEnabled
+})
+
 const mocks = {
   "next/navigation": "export const usePathname = () => window.location.pathname",
   "next/link": `export default function Link({onClick,prefetch,...props}) {
@@ -228,4 +235,18 @@ test("背景操作で閉じてアバターにフォーカスを戻す", async t 
     }
   })
   await assertFocusRestored()
+})
+
+
+test("既定では投稿の入口のみを取り除き、ほかの項目の順序を保つ", async t => {
+  delete process.env.NEXT_PUBLIC_POSTS_ENABLED
+  t.after(() => { process.env.NEXT_PUBLIC_POSTS_ENABLED = "true" })
+  await mount(t, "/me/posts")
+  await open()
+  const nav = dialog()!.querySelector("nav")!
+  assert.deepEqual(Array.from(nav.querySelectorAll("a, button"), element =>
+    element.getAttribute("href") ?? element.textContent), [
+    "全体検索", "/inbox", "/me", "/memos", "/people", "/settings", "ログアウト",
+  ])
+  assert.equal(nav.querySelector("[aria-current]"), null)
 })

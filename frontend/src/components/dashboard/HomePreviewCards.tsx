@@ -1,5 +1,6 @@
 "use client"
 
+import { isPostsEnabled } from "@/lib/launch-flags"
 import { LoadingRows } from "@/components/common/LoadingRows"
 import { RetryLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
@@ -768,18 +769,22 @@ function LearnPreview() {
         >
           ジャーナルを開く
         </Link>
-        <Link
-          className="action-secondary action-compact"
-          href="/posts"
-        >
-          投稿
-        </Link>
-        <Link
-          className="action-secondary action-compact"
-          href="/posts/new"
-        >
-          投稿を作成
-        </Link>
+        {isPostsEnabled() && (
+          <>
+            <Link
+              className="action-secondary action-compact"
+              href="/posts"
+            >
+              投稿
+            </Link>
+            <Link
+              className="action-secondary action-compact"
+              href="/posts/new"
+            >
+              投稿を作成
+            </Link>
+          </>
+        )}
       </div>
     </section>
   )
