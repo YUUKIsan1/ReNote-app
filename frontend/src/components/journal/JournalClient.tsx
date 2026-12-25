@@ -1,5 +1,7 @@
 "use client"
 
+import { LoadingRows } from "@/components/common/LoadingRows"
+import { ActionLabel, ActionSpinner } from "@/components/common/ActionFeedback"
 import { useEffect, useId, useRef, useState, useTransition } from "react"
 import {
   CalendarRange,
@@ -298,7 +300,7 @@ export function JournalClient({ initialDate }: { initialDate?: string }) {
           </button>
           <button
             aria-label="前の日"
-            className="grid h-11 w-11 place-items-center md:h-8 md:w-8 rounded-md text-text-muted transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+            className="action-icon"
             disabled={Boolean(writeStatus)}
             onClick={() => void selectDay(addDays(selectedDate, -1))}
             type="button"
@@ -307,7 +309,7 @@ export function JournalClient({ initialDate }: { initialDate?: string }) {
           </button>
           {!isToday && (
             <button
-              className="h-11 rounded-md px-2 md:h-8 text-xs font-medium text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+              className="action-secondary action-compact"
               disabled={Boolean(writeStatus)}
               onClick={() => void selectDay(today)}
               type="button"
@@ -317,7 +319,7 @@ export function JournalClient({ initialDate }: { initialDate?: string }) {
           )}
           <button
             aria-label="次の日"
-            className="grid h-11 w-11 place-items-center md:h-8 md:w-8 rounded-md text-text-muted transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+            className="action-icon"
             disabled={Boolean(writeStatus)}
             onClick={() => void selectDay(addDays(selectedDate, 1))}
             type="button"
@@ -356,12 +358,13 @@ export function JournalClient({ initialDate }: { initialDate?: string }) {
         <div className="mt-4 flex items-center justify-between gap-3 border-t border-border-default pt-4">
           <p className="text-xs text-text-muted">⌘/Ctrl + Enter</p>
           <button
-            className="inline-flex h-11 items-center justify-center rounded-md bg-brand px-3.5 md:h-9 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/50"
+            aria-busy={saving}
+            className="action-primary"
             disabled={!canSave}
             onClick={() => void handleSave()}
             type="button"
           >
-            {saving ? "記録中…" : "記録する"}
+            <ActionLabel busy={saving} pendingText="記録中…">記録する</ActionLabel>
           </button>
         </div>
       </section>
@@ -379,7 +382,7 @@ export function JournalClient({ initialDate }: { initialDate?: string }) {
         </div>
 
         {loading || isPending ? (
-          <p className="mt-6 text-sm text-text-muted">読み込み中…</p>
+          <LoadingRows label="読み込み中…" className="mt-6" />
         ) : entries.length === 0 ? (
           <p className="mt-6 text-sm text-text-muted">まだ何もない。一行でいい。</p>
         ) : (
@@ -408,7 +411,7 @@ export function JournalClient({ initialDate }: { initialDate?: string }) {
                       />
                       <div className="mt-3 flex justify-end gap-2 border-t border-border-default pt-3">
                         <button
-                          className="inline-flex h-11 items-center gap-1.5 md:h-8 rounded-md px-2.5 text-xs font-semibold text-text-secondary hover:bg-hover hover:text-text-primary"
+                          className="action-secondary"
                           disabled={isUpdating}
                           onClick={cancelEdit}
                           type="button"
@@ -417,13 +420,13 @@ export function JournalClient({ initialDate }: { initialDate?: string }) {
                           キャンセル
                         </button>
                         <button
-                          className="inline-flex h-11 items-center gap-1.5 md:h-8 rounded-md bg-brand px-2.5 text-xs font-semibold text-brand-foreground hover:bg-brand-hover disabled:opacity-50"
+                          aria-busy={isUpdating}
+                          className="action-primary"
                           disabled={!editingBody.trim() || isUpdating}
                           onClick={() => void handleUpdate(entry)}
                           type="button"
                         >
-                          <Check className="h-3.5 w-3.5" />
-                          {isUpdating ? "保存中…" : "保存"}
+                          <ActionLabel busy={isUpdating} pendingText="保存中…" icon={<Check className="h-3.5 w-3.5" />}>保存</ActionLabel>
                         </button>
                       </div>
                     </div>
@@ -445,20 +448,21 @@ export function JournalClient({ initialDate }: { initialDate?: string }) {
                       <div className="flex shrink-0 items-center gap-1">
                         <button
                           aria-label="編集"
-                          className="grid h-11 w-11 place-items-center md:h-8 md:w-8 rounded-md text-text-muted transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+                          className="action-icon"
                           onClick={() => beginEdit(entry)}
                           type="button"
                         >
                           <Pencil className="h-3.5 w-3.5" />
                         </button>
                         <button
+                          aria-busy={isDeleting}
                           aria-label="削除"
-                          className="grid h-11 w-11 place-items-center md:h-8 md:w-8 rounded-md text-text-muted transition-colors hover:bg-hover hover:text-status-failed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:opacity-50"
+                          className="action-icon-danger"
                           disabled={isDeleting}
                           onClick={() => void handleDelete(entry.id)}
                           type="button"
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          {isDeleting ? <ActionSpinner /> : <Trash2 className="h-3.5 w-3.5" />}
                         </button>
                       </div>
                     </div>

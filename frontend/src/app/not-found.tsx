@@ -17,11 +17,7 @@ export default function NotFound() {
         <div className="mt-6 flex flex-wrap gap-2">
           {NOT_FOUND_ESCAPES.map((escape) => (
             <Link
-              className={
-                escape.href === "/"
-                  ? "inline-flex h-10 items-center rounded-md bg-brand px-4 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
-                  : "inline-flex h-10 items-center rounded-md border border-border-default px-4 text-sm font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
-              }
+              className={escape.href === "/" ? "action-primary" : "action-secondary"}
               href={escape.href}
               key={escape.href}
             >

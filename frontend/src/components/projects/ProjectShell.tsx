@@ -1,5 +1,7 @@
 "use client"
 
+import { LoadingRows } from "@/components/common/LoadingRows"
+import { RetryLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { usePathname, useSearchParams } from "next/navigation"
 import { useRef, useState } from "react"
@@ -104,7 +106,7 @@ export function ProjectShell({ activeView, children, metadataLoading = false, on
           <ProjectDocumentCreate projectId={projectId} />
         ) : null}
       </div>
-      {detail?.error && <div role="alert" className="mt-4 space-y-2 text-sm text-status-failed"><p>{detail.error}</p><button className="min-h-11 rounded-lg border border-border-default px-3" onClick={detail.retry}>再取得する</button></div>}
+      {detail?.error && <div role="alert" className="mt-4 space-y-2 text-sm text-status-failed"><p>{detail.error}</p><button className="action-secondary" onClick={detail.retry}><RetryLabel /></button></div>}
       <div className="mt-4">{children}</div>
       {detail?.project && <ProjectQuickMemoScope projectId={detail.projectId} projectName={detail.project.name} ownerId={detail.owner} />}
     </div>
@@ -196,7 +198,7 @@ function EditableOutcome({ initialValue, onSave }: { initialValue: string; onSav
 
 function ProjectHeaderSummary() {
   const detail = useOptionalProjectDetail()
-  if (!detail?.project) return <p role="status" className="mt-3 text-sm text-text-muted">プロジェクト情報を読み込み中…</p>
+  if (!detail?.project) return <LoadingRows label="プロジェクト情報を読み込み中…" rows={1} className="mt-3" />
   const progress = summarizeProjectTaskCounts(detail.project.task_counts_by_status)
   const summary = projectOverviewProgress(progress)
   const deadline = detail.collectionsEnabled && !detail.tasks.loading && !detail.tasks.error ? nearestProjectDeadline(detail.tasks.items) : null

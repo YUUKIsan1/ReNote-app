@@ -1,12 +1,12 @@
 "use client"
+import { LoadingRows } from "@/components/common/LoadingRows"
+import { ActionLabel, RetryLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useCallback, useEffect, useId, useRef, useState } from "react"
 import { ApiException } from "@/lib/api/client"
 import { fetchDocumentPage } from "@/lib/api/documents"
-import { BOT_BUTTON } from "@/lib/bot/contracts"
 import { isBotStyleNoteEnabled } from "@/lib/launch-flags"
 import { readBotStyleSettings, saveBotStyleSettings, type BotStyleSettings as Settings, type StyleReference } from "@/lib/bot/style"
-const secondary = `${BOT_BUTTON} border border-border-default hover:bg-hover`
 const field = "min-h-11 w-full min-w-0 rounded-lg border border-border-default bg-primary px-3 py-2 text-base focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
 const preparing = (error: unknown) => error instanceof ApiException && ["bot_style_unavailable", "not_found"].includes(error.error.code)
 
@@ -54,13 +54,13 @@ export function BotStyleSettingsCard({ owner }: { owner: string }) {
   return <section aria-label="Botに読ませるもの" aria-busy={loading || busy} className="min-w-0 space-y-4 rounded-xl border border-border-default bg-card p-5">
     <h2 className="text-base font-semibold">Botに読ませるもの</h2>
     <p className="text-sm leading-6 text-text-secondary">選んだページの本文・シートの新しい20行・直近20件のOK／やり直しの一言を、ドキュメントを読めるBotに渡します。学びは追記の提案として受け取り、自分で残すか決められます。</p>
-    {loading ? <p role="status" className="text-sm text-text-secondary">設定を確認しています…</p> : unavailable ? <div className="space-y-3"><p role="status" className="text-sm text-text-secondary">準備中です。設定内容は変更していません。</p><button type="button" className={secondary} onClick={retry}>設定を再取得</button></div> : saved ? <>
+    {loading ? <LoadingRows label="設定を確認しています…" rows={1} /> : unavailable ? <div className="space-y-3"><p role="status" className="text-sm text-text-secondary">準備中です。設定内容は変更していません。</p><button type="button" className="action-secondary" onClick={retry}>設定を再取得</button></div> : saved ? <>
       <ReferencePicker key="style" owner={owner} kind="page" label="スタイルノート" value={style} disabled={busy} onChange={v => { setStyle(v); setNotice(null) }} />
       <ReferencePicker key="metrics" owner={owner} kind="sheet" label="数字の元（任意）" value={metrics} disabled={busy} onChange={v => { setMetrics(v); setNotice(null) }} />
-      <Link href="/documents/new" className="inline-flex min-h-11 items-center text-sm text-brand underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40">新しいページで「スタイルノート」テンプレートを使う</Link>
-      <button type="button" className={`${BOT_BUTTON} w-full bg-brand text-brand-foreground hover:bg-brand-hover`} disabled={busy || !changed} onClick={() => void save()}>{busy ? "保存しています…" : "読ませるものを保存"}</button>
+      <Link href="/documents/new" className="inline-flex min-h-11 items-center text-sm text-brand underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40">スタイルノート用のページを新しく作る</Link>
+      <button aria-busy={busy} type="button" className="action-primary w-full" disabled={busy || !changed} onClick={() => void save()}><ActionLabel busy={busy} pendingText="保存中…">読ませるものを保存</ActionLabel></button>
     </> : null}
-    {error && <div role="alert" className="space-y-3 text-sm leading-6"><p>{error}</p>{!saved && <button type="button" className={secondary} onClick={retry}>設定を再取得</button>}</div>}
+    {error && <div role="alert" className="space-y-3 text-sm leading-6"><p>{error}</p>{!saved && <button type="button" className="action-secondary" onClick={retry}>設定を再取得</button>}</div>}
     {notice && <p role="status" className="text-sm leading-6">{notice}</p>}
   </section>
 }
@@ -90,22 +90,22 @@ function ReferencePicker({ owner, kind, label, value, disabled, onChange }: {
     <h3 className="text-sm font-semibold">{label}</h3>
     {value ? <Link href={`/documents/${value.id}`} className="flex min-h-11 items-center break-all text-sm text-brand underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40">{value.title}</Link> : <p className="text-sm text-text-secondary">未設定</p>}
     <div className="flex flex-wrap gap-2">
-      <button type="button" disabled={disabled} className={secondary} aria-expanded={open} onClick={() => { setOpen(v => !v); if (!open && !searched) void load() }}>{open ? "選択を閉じる" : `${kind === "page" ? "ページ" : "シート"}を選ぶ`}</button>
-      {value && <button type="button" disabled={disabled} className={secondary} onClick={() => onChange(null)} aria-label={`${label}の選択を解除`}>解除</button>}
+      <button type="button" disabled={disabled} className="action-secondary" aria-expanded={open} onClick={() => { setOpen(v => !v); if (!open && !searched) void load() }}>{open ? "選択を閉じる" : `${kind === "page" ? "ページ" : "シート"}を選ぶ`}</button>
+      {value && <button type="button" disabled={disabled} className="action-danger" onClick={() => onChange(null)} aria-label={`${label}の選択を解除`}>解除</button>}
     </div>
     {open && <div className="space-y-3">
       <form onSubmit={e => { e.preventDefault(); void load() }} className="space-y-2">
         <label htmlFor={name} className="text-sm text-text-secondary">タイトルで探す</label>
         <input id={name} value={query} onChange={e => setQuery(e.target.value)} className={field} disabled={disabled || loading} maxLength={200} />
-        <button type="submit" disabled={disabled || loading} className={secondary}>検索する</button>
+        <button type="submit" disabled={disabled || loading} className="action-secondary">検索する</button>
       </form>
       <fieldset disabled={disabled || loading} className="max-h-72 space-y-1 overflow-y-auto" aria-label={`${label}の候補`}>
         {items.map(item => <label key={item.id} className="flex min-h-11 cursor-pointer items-start gap-3 rounded-lg p-3 text-sm hover:bg-hover"><input type="radio" name={`${name}-choice`} checked={value?.id === item.id} onChange={() => onChange(item)} className="mt-1 shrink-0 accent-brand" /><span className="min-w-0 break-all">{item.title}</span></label>)}
       </fieldset>
-      {loading && <p role="status" className="text-sm text-text-secondary">候補を読み込み中…</p>}
+      {loading && <LoadingRows label="候補を読み込み中…" rows={1} />}
       {!loading && searched && items.length === 0 && <p className="text-sm text-text-secondary">このページに選べる{kind === "page" ? "ページ" : "シート"}はありません。{cursor ? "続きも確認できます。" : "タイトルを変えて探してください。"}</p>}
-      {error && <div role="alert" className="space-y-2 text-sm"><p>候補を取得できませんでした。</p><button type="button" className={secondary} disabled={disabled || loading} onClick={() => void load(failedPage.current)}>候補を再取得</button></div>}
-      {cursor && <button type="button" className={secondary} disabled={disabled || loading} onClick={() => void load(cursor)}>次のドキュメントを表示</button>}
+      {error && <div role="alert" className="space-y-2 text-sm"><p>候補を取得できませんでした。</p><button type="button" className="action-secondary" disabled={disabled || loading} onClick={() => void load(failedPage.current)}><RetryLabel /></button></div>}
+      {cursor && <button type="button" className="action-secondary" disabled={disabled || loading} onClick={() => void load(cursor)}>次のドキュメントを表示</button>}
     </div>}
   </div>
 }
@@ -126,5 +126,5 @@ function StyleNoteAction({ owner, documentId, className, onNotice }: { owner: st
     } catch (e) { if (alive.current) onNotice(preparing(e) ? "準備中です。設定は変更していません。" : "設定を確認できませんでした。Bot接続の設定から確認してください。") }
     finally { saving.current = false; if (alive.current) setBusy(false) }
   }
-  return <button type="button" className={className} disabled={busy} onClick={() => void save()}>{busy ? "設定しています…" : "Botのスタイルノートにする"}</button>
+  return <button aria-busy={busy} type="button" className={className} disabled={busy} onClick={() => void save()}><ActionLabel busy={busy} pendingText="設定中…">Botのスタイルノートにする</ActionLabel></button>
 }

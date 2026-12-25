@@ -92,6 +92,35 @@ const VERSION = (alias: string) =>
   `${alias}.xmin::text || ':' || to_char(${alias}.updated_at, ${STAMP}) || 'Z'`;
 type Tool = "create_document_draft" | "set_task_status";
 export type AppendTool = "append_sheet_rows" | "append_document_section";
+export function botWriteHint(error: BotWriteError, tool: Tool | AppendTool,
+  available: { documents: boolean; tasks: boolean; received: boolean }): string | undefined {
+  if (error instanceof LinkedRequestIdMismatch) return linkedRequestIdHint;
+  switch (error.code) {
+    case "version_conflict": {
+      const task = tool === "set_task_status";
+      const read = task ? (available.tasks ? "list_tasks" : null) : (available.documents ? "get_document" : null);
+      const field = tool === "append_sheet_rows" ? "sheet.revision" : "version";
+      return `${read ? read + "で" : "利用者に"}最新の${field}を確認し、同じrequest_idで再試行してください。`;
+    }
+    case "document_too_large":
+      return tool === "append_document_section"
+        ? "追記本文は16KiB以内、見出しを含む追記後の全文は64KiB以内です。内容を絞って再試行してください。"
+        : "下書き本文をUTF-8で64KiB以内に絞って再試行してください。";
+    case "invalid_rows":
+      return (available.documents ? "get_documentのsheet.columns" : "利用者に確認した列定義") +
+        "の列ID・型・選択肢に合わせて行を作り直してください。";
+    case "request_id_conflict":
+      return "同じ操作の再送は内容を変えず、別内容の新しい操作に限り別のUUIDをrequest_idに指定してください。";
+    case "request_expired":
+      return available.received ? 'list_bot_requestsでview="pending"の最新の未処理依頼を確認してください。' : "利用者に最新の依頼を確認してください。";
+  }
+}
+
+// The SDK validates inputs before calling a tool. Advertise the same maximum
+// but let the write boundary return a stable error code for oversized bodies.
+export const draftToolBody = z.string().meta({ maxLength: DOCUMENT_BODY_BYTES });
+export const sectionToolBody = z.string().min(1).meta({ maxLength: SECTION_BODY_BYTES });
+
 const scopeFor = (tool: Tool | AppendTool) =>
   tool === "create_document_draft"
     ? "documents:draft:create"

@@ -123,3 +123,32 @@ test("a failed next page preserves cards and the retry action", async t => {
   assert.ok(f.container.querySelector('[aria-label="OK：結果 1"]')); assert.match(f.container.textContent!, /取得できませんでした/)
   await f.more(); assert.ok(f.container.querySelector('[aria-label="OK：結果 25"]'))
 })
+
+test("redo chips add once, reject overflow without changing the note and only send on submit", async t => {
+  const f = await fixture(t, 1)
+  async function tap(label: string) {
+    const button = [...f.container.querySelectorAll("button")].find(b => b.textContent === label)
+    assert.ok(button, label)
+    await act(async () => button.click())
+  }
+  await tap("やり直し")
+  const note = f.container.querySelector("textarea")!
+  const enter = async (value: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype, "value")!.set!.call(note, value)
+    note.dispatchEvent(new win.Event("input", { bubbles: true }))
+  })
+  await enter("あ".repeat(500))
+  await tap("もっと短く")
+  assert.equal(note.value, "あ".repeat(500))
+  assert.match(f.container.querySelector('[role="alert"]')?.textContent ?? "", /500文字/)
+  await enter("手入力")
+  await tap("もっと短く")
+  await tap("もっと短く")
+  await tap("冒頭を強く")
+  assert.equal(note.value, "手入力、もっと短く、冒頭を強く")
+  assert.equal(f.container.querySelector('[role="alert"]'), null)
+  assert.equal(f.posts().length, 0)
+  await tap("やり直しを送る")
+  assert.equal(f.posts().length, 1)
+  assert.equal(JSON.parse(String(f.posts()[0].init?.body)).note, "手入力、もっと短く、冒頭を強く")
+})

@@ -175,3 +175,27 @@ test("health and CORS preflight are not gated", async () => {
   assert.notEqual(preflight.status, 429);
   assert.deepEqual(ipBinding.calls, []);
 });
+
+test("public event reads are anonymous, private routes require authentication and both are limited", async () => {
+  const app = createWorker(() => ({ async eventRegistration({kind}) { return {kind}; } }));
+  const path = "https://api.example.com/api/v1/events/ExampleEventToken1234567";
+  const settings = "https://api.example.com/api/v1/calendar/events/42/registration";
+  const ip = stubBinding(1);
+  const headers = { "cf-connecting-ip": "192.0.2.10" };
+  const env = {...baseEnv,RATE_LIMIT_IP:ip};
+  const page = await app.fetch(new Request(path,{headers}),env);
+  assert.deepEqual(await page.json(), {kind:"public"});
+  assert.match(page.headers.get("cache-control"),/no-store/);
+  assert.equal((await app.fetch(new Request(path,{headers}),env)).status,429);
+  for (const [url,method,kind] of [
+    [path+"/registrations","GET","mine"],[path+"/registrations","POST","register"],
+    [path+"/registrations","DELETE","cancel"],[settings,"GET","settings"],[settings,"PATCH","settings"],
+  ]) {
+    const request = new Request(url,{method,body:method==="PATCH" ? "{}" : undefined});
+    assert.equal((await app.fetch(request.clone(),baseEnv)).status,401);
+    request.headers.set("Authorization","Bearer "+await token());
+    const limited = await app.fetch(request.clone(),{...baseEnv,RATE_LIMIT_API:stubBinding(0)});
+    assert.equal(limited.status,429);
+    assert.deepEqual(await (await app.fetch(request,baseEnv)).json(),{kind});
+  }
+});

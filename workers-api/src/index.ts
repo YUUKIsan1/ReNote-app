@@ -1,3 +1,4 @@
+import { RegistrationError, type RegistrationAction } from "./calendar-registrations.ts";
 import { CalendarMemoError, type CalendarMemoTarget } from "./calendar-memos.ts";
 import { CalendarSharingError, type CalendarShareRequest } from "./calendar-sharing.ts";
 import { handleBotStyleSettings } from "./bot-style-http.ts";
@@ -241,6 +242,43 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
       })));
     } catch (error) {
       if (error instanceof DatabaseUnavailableError) return errorResponse("service_unavailable", "Database service is unavailable", 503);
+      throw error;
+    }
+  }
+
+  // Keep the anonymous projection separate even when a browser sends credentials.
+  const publicEvent = pathname.match(/^\/api\/v1\/events\/([^/]+)$/);
+  const seat = pathname.match(/^\/api\/v1\/events\/([^/]+)\/registrations$/);
+  const settings = pathname.match(/^\/api\/v1\/calendar\/events\/(\d+)\/registration$/);
+  if ((publicEvent && request.method === "GET") || (seat && ["GET","POST","DELETE"].includes(request.method))
+      || (settings && ["GET","PATCH"].includes(request.method))) {
+    try {
+      const headers = { "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex" };
+      if (publicEvent) {
+        const read = (reader: ProjectReader) => reader.eventRegistration({ kind: "public", slug: publicEvent[1]! });
+        const data = readerFactory ? await read(await readerFactory(env, ANONYMOUS_SESSION))
+          : await withAnonymousProjectReader(env, read);
+        return json(data, 200, headers);
+      }
+      const session = await authenticate(request, env);
+      let action: RegistrationAction;
+      if (settings) {
+        action = { kind: "settings", id: settings[1]! };
+        if (request.method === "PATCH") {
+          const body = await readJsonBody(request, JSON_BODY_MAX_BYTES);
+          if (body instanceof Response) return body;
+          action.input = body ?? null;
+        }
+      } else {
+        action = { kind: request.method === "GET" ? "mine" : request.method === "POST" ? "register" : "cancel", slug: seat![1]! };
+      }
+      const data = readerFactory ? await (await readerFactory(env, session)).eventRegistration(action)
+        : await withProjectWriter(env, session, writer => writer.eventRegistration(action));
+      return json(data, 200, headers);
+    } catch (error) {
+      if (error instanceof RegistrationError) return errorResponse(error.code, error.message, error.status);
+      const mapped = migratedReadError(error);
+      if (mapped) return mapped;
       throw error;
     }
   }
@@ -890,6 +928,33 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
       const run = async (callback: (writer: ProjectReader) => Promise<unknown>) => readerFactory
         ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback);
       return json(await run((writer) => writer.joinChannelInvite(token)));
+    } catch (error) { const mapped = migratedReadError(error); if (mapped) return mapped; throw error; }
+  }
+
+  const openChannels = pathname.match(/^\/api\/v1\/open-channels$/);
+  if (request.method === "GET" && openChannels) {
+    try {
+      const session = await authenticate(request, env);
+      const url = new URL(request.url);
+      const run = async (callback: (reader: ProjectReader) => Promise<unknown>) => readerFactory
+        ? callback(await readerFactory(env, session)) : withProjectReader(env, session, callback);
+      return json(await run((reader) => reader.listOpenChannels({
+        page: integer(url.searchParams.get("page"), 2147483647, 1)!,
+        perPage: integer(url.searchParams.get("per_page"), 100, 20)!,
+      })));
+    } catch (error) { const mapped = migratedReadError(error); if (mapped) return mapped; throw error; }
+  }
+
+  const joinOpen = pathname.match(/^\/api\/v1\/open-channels\/([^/]+)\/join$/);
+  const ownMembership = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/membership$/);
+  if ((joinOpen && request.method === "POST") || (ownMembership && request.method === "DELETE")) {
+    try {
+      const session = await authenticate(request, env);
+      const run = async (callback: (writer: ProjectReader) => Promise<unknown>) => readerFactory
+        ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback);
+      if (joinOpen) return json(await run((writer) => writer.joinOpenChannel(inviteToken(joinOpen[1]!))));
+      await run((writer) => writer.leaveChannel(inviteToken(ownMembership![1]!)));
+      return new Response(null, { status: 204 });
     } catch (error) { const mapped = migratedReadError(error); if (mapped) return mapped; throw error; }
   }
 

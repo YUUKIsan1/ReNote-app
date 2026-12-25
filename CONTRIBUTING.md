@@ -1,0 +1,35 @@
+# ReNote に変更を提出する
+
+アプリのコード、SQL 定義、テスト、利用者向けの文書はこのリポジトリで管理します。通常の変更は **`integration/prod-phase2` 宛ての PR** で提出してください。GitHub で既定の `main` が選ばれている場合は、作成前に変更してください。
+
+## 作業を始める
+
+[開発環境](README.md#ローカルでの確認) を準備し、最新の統合ブランチから作業ブランチを作ります。以下は `origin` が `YUUKIsan1/ReNote-app` の場合の例です。フォークから作業する場合は取得元に本体のリモートを指定してください。
+
+```sh
+git status --short
+git fetch origin integration/prod-phase2
+git switch -c fix/example FETCH_HEAD
+```
+
+## 提出前に確認する
+
+- 変更の目的を一つに絞り、不具合修正には再発を検出するテストを追加します。
+- `bin/check` を実行し、変更に応じてフロントエンドは `bin/check frontend`、Workers は `bin/check-workers` で検証します。[認可テスト](README.md#認可とデータベース) は使い捨てのローカル DB で実行します。
+- このリポジトリのコミット、Issue、PR、添付、CI ログは公開されます。個人情報、認証情報、非公開リンク、運用資料、実データを含めず、再現には架空のデータを使います。画像とコミットの作者情報も確認してください。
+- push 前に送信先と全コミットを確認し、秘密情報が含まれないか検査します。上の例では `git log origin/integration/prod-phase2..HEAD` と `git diff origin/integration/prod-phase2...HEAD` で確認できます。機密情報が途中のコミットに残っている場合は公開を止めてください。
+
+## PR と CI
+
+PR には変更の目的、確認手順、結果、未確認の範囲を書きます。画面の変更はスマートフォン幅でも確認してください。
+
+| チェック | 実行条件 |
+| --- | --- |
+| [harness・security](.github/workflows/harness-check.yml) | 全 PR。統合ブランチへのマージに両方の成功が必要 |
+| [authz-db](.github/workflows/authz-db.yml) | Workers、共有コードなどの変更 |
+| [schema-fingerprint-pg17](.github/workflows/schema-fingerprint-pg17.yml) | SQL、スキーマ検証関連などの変更 |
+| [melta-design](.github/workflows/melta-design.yml) | デザイン関連などの変更 |
+
+条件付きジョブは各 workflow の `paths` を参照してください。ルートのロックファイル変更などで複数が起動することがあります。失敗した検査は原因を確認し、修正してからマージします。
+
+統合ブランチへの直接 push、強制 push、ブランチ削除は禁止です。PR の検証は公開できるコードとテストデータだけで完結させ、外部の非公開リポジトリへのアクセス権やデプロイ権限を付けません。マージしてもこの CI から実環境へはデプロイされません。

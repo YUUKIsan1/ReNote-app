@@ -1,7 +1,9 @@
 "use client"
 
+import { LoadingRows } from "@/components/common/LoadingRows"
+import { ActionLabel, RetryLabel } from "@/components/common/ActionFeedback"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
-import { ArrowLeft, Loader2, Search, X } from "lucide-react"
+import { ArrowLeft, Search, X } from "lucide-react"
 import { createMemo, deleteMemo, fetchMemos, type MemoRecord } from "@/lib/api/memos"
 import { listOutbox, QueuedOfflineError } from "@/lib/pwa/outbox"
 import { OUTBOX_FLUSHED_EVENT } from "@/lib/pwa/outbox-sync"
@@ -311,7 +313,7 @@ function QuickMemoDialog({ onClose, projectId, projectName, ownerId }: { onClose
           </div>
           <button
             aria-label="閉じる"
-            className="grid h-11 w-11 place-items-center rounded-lg text-text-muted transition-colors hover:bg-hover hover:text-text-primary md:h-9 md:w-9"
+            className="action-icon"
             onClick={onClose}
             type="button"
           >
@@ -336,26 +338,27 @@ function QuickMemoDialog({ onClose, projectId, projectName, ownerId }: { onClose
             <p className="whitespace-pre-wrap text-sm leading-6 text-text-secondary">{reading.memo_text}</p>
             <div className="mt-6 flex justify-end gap-2">
               <button
-                className="inline-flex h-11 items-center rounded-lg border border-border-default px-4 text-sm font-semibold text-text-secondary hover:bg-hover hover:text-text-primary md:h-10"
+                className="action-secondary"
                 onClick={() => setConfirmDelete(false)}
                 type="button"
               >
                 キャンセル
               </button>
               <button
-                className="inline-flex h-11 items-center rounded-lg border border-status-failed/30 px-4 text-sm font-semibold text-status-failed hover:bg-status-failed/10 disabled:opacity-50 md:h-10"
+                aria-busy={deleting}
+                className="action-danger"
                 disabled={deleting}
                 onClick={() => void handleDelete()}
                 type="button"
               >
-                {deleting ? "削除中..." : "削除する"}
+                <ActionLabel busy={deleting} pendingText="削除中…">削除する</ActionLabel>
               </button>
             </div>
           </div>
         ) : reading ? (
           <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
             <button
-              className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1 text-xs font-semibold text-text-secondary hover:text-text-primary md:min-h-0 md:min-w-0"
+              className="action-secondary"
               onClick={() => setReadingId(null)}
               type="button"
             >
@@ -367,7 +370,7 @@ function QuickMemoDialog({ onClose, projectId, projectName, ownerId }: { onClose
               {formatMemoTimestamp(reading.created_at)}
             </time>
             <button
-              className="mt-6 inline-flex min-h-11 min-w-11 items-center justify-center text-xs font-semibold text-status-failed hover:underline md:min-h-0 md:min-w-0"
+              className="action-danger mt-6"
               onClick={() => setConfirmDelete(true)}
               type="button"
             >
@@ -392,13 +395,13 @@ function QuickMemoDialog({ onClose, projectId, projectName, ownerId }: { onClose
             <div className="mt-3 flex items-center justify-between gap-3">
               <span className="text-xs text-text-muted">⌘/Ctrl + Enter で保存</span>
               <button
-                className="inline-flex h-11 items-center justify-center rounded-xl bg-brand px-5 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-50"
+                aria-busy={submitting}
+                className="action-primary"
                 disabled={!hasDraft || submitting}
                 onClick={() => void handleSave()}
                 type="button"
               >
-                {submitting ? <Loader2 aria-hidden className="h-4 w-4 animate-spin" /> : null}
-                {submitting ? "保存中..." : "保存する"}
+                <ActionLabel busy={submitting} pendingText="保存中…">保存する</ActionLabel>
               </button>
             </div>
 
@@ -414,16 +417,16 @@ function QuickMemoDialog({ onClose, projectId, projectName, ownerId }: { onClose
                 />
               </label>
               {!loaded ? (
-                <p className="mt-4 text-sm text-text-muted">メモを読み込み中…</p>
+                <LoadingRows label="メモを読み込み中…" className="mt-4" />
               ) : loadError ? (
                 <div className="mt-4 flex flex-wrap items-center gap-3">
                   <p className="text-sm text-status-failed">{loadError}</p>
                   <button
-                    className="inline-flex min-h-11 min-w-11 items-center justify-center text-sm font-semibold text-brand hover:underline md:min-h-0 md:min-w-0"
+                    className="action-secondary"
                     onClick={() => void loadMemos()}
                     type="button"
                   >
-                    再試行
+                    <RetryLabel />
                   </button>
                 </div>
               ) : visible.length === 0 ? (

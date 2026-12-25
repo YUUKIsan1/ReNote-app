@@ -2,6 +2,8 @@
 
 ReNote はプロジェクト、タスク、予定、ドキュメント、メモをまとめて扱えるアプリです。
 
+開発に参加する方は [変更の提出方法](CONTRIBUTING.md) を確認してください。通常の PR の宛先は `integration/prod-phase2` です。
+
 ## ローカルでの確認
 
 Node.js 22.23.5 と pnpm 10.28.1 を使用します。ルートのワークスペースには frontend と workers-api が含まれます。

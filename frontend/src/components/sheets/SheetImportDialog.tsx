@@ -1,4 +1,5 @@
 'use client'
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import {useEffect,useMemo,useRef,useState} from 'react'
 import {TaskDetailDialog} from '@/components/tasks/TaskDetailDialog'
 import {readFreshBrowserSessionUserId} from '@/lib/api/client'
@@ -81,7 +82,7 @@ export function SheetImportDialog({owner,existing,documentId,onApply,onClose}:{o
     </section>}
    </fieldset>
    {replaceConfirm&&existing&&plan.data&&<section role="alert" className="space-y-3 rounded-lg border border-status-pending/40 bg-card p-4"><h3 className="font-semibold text-text-primary">今の内容を置き換えますか？</h3><p className="text-sm leading-6 text-text-secondary">{existing.columns.length}列・{existing.rows.length}行 → {plan.data.columns.length}列・{plan.data.rows.length}行。版履歴からは戻せません。必要なら先にCSVの控えを保存してください。</p><button className={SHEET_BUTTON} type="button" disabled={offline||checking} onClick={()=>void backup()}>今の内容をCSVで書き出す</button><button className={`${SHEET_BUTTON} ml-2`} type="button" disabled={checking} onClick={()=>setReplaceConfirm(false)}>置き換えをやめる</button></section>}
-   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2"><button type="button" className={SHEET_BUTTON} disabled={checking} onClick={onClose}>キャンセル</button><button type="button" className={SHEET_PRIMARY_BUTTON} disabled={!plan.data||offline||checking||reading||accountChanged} onClick={()=>void apply()}>{checking?'確認しています…':replaceConfirm?'置き換えて保存する':existing?(append?'追記して保存する':'置き換えを確認する'):'この内容を使う'}</button></div>
+   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2"><button type="button" className={SHEET_BUTTON} disabled={checking} onClick={onClose}>キャンセル</button><button aria-busy={checking} type="button" className={SHEET_PRIMARY_BUTTON} disabled={!plan.data||offline||checking||reading||accountChanged} onClick={()=>void apply()}><ActionLabel busy={checking} pendingText="確認中…">{replaceConfirm?'置き換えて保存する':existing?(append?'追記して保存する':'置き換えを確認する'):'この内容を使う'}</ActionLabel></button></div>
    <p className="text-xs leading-5 text-text-muted">{existing?'確定後は自動保存します。保存できなかった場合も手元の内容を残します。':'この画面では保存しません。シート名を入力し「スプシを作成する」で保存します。'}</p>
   </div>
  </TaskDetailDialog>

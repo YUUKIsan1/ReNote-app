@@ -1,6 +1,8 @@
 import assert from "node:assert/strict"
 import { describe, it, test } from "node:test"
 import {
+  isMascotEnabled,
+  isPostsEnabled,
   isBotConnectionsEnabled,
   isBotInboxEnabled,
   isBotStyleNoteEnabled,
@@ -13,6 +15,36 @@ import {
 } from "./launch-flags.ts"
 
 describe("launch flags", () => {
+  it("shows the mascot only for the exact string true", t => {
+    const previous = process.env.NEXT_PUBLIC_MASCOT_ENABLED
+    t.after(() => {
+      if (previous === undefined) delete process.env.NEXT_PUBLIC_MASCOT_ENABLED
+      else process.env.NEXT_PUBLIC_MASCOT_ENABLED = previous
+    })
+    delete process.env.NEXT_PUBLIC_MASCOT_ENABLED
+    assert.equal(isMascotEnabled(), false)
+    for (const value of ["", "false", "TRUE", "1", " true", "true "])
+      assert.equal(isMascotEnabled(value), false)
+    assert.equal(isMascotEnabled("true"), true)
+    process.env.NEXT_PUBLIC_MASCOT_ENABLED = "true"
+    assert.equal(isMascotEnabled(), true)
+  })
+
+  it("shows post entrances only for the exact string true", t => {
+    const previous = process.env.NEXT_PUBLIC_POSTS_ENABLED
+    t.after(() => {
+      if (previous === undefined) delete process.env.NEXT_PUBLIC_POSTS_ENABLED
+      else process.env.NEXT_PUBLIC_POSTS_ENABLED = previous
+    })
+    delete process.env.NEXT_PUBLIC_POSTS_ENABLED
+    assert.equal(isPostsEnabled(), false)
+    for (const value of ["", "false", "TRUE", "1", " true", "true "])
+      assert.equal(isPostsEnabled(value), false)
+    assert.equal(isPostsEnabled("true"), true)
+    process.env.NEXT_PUBLIC_POSTS_ENABLED = "true"
+    assert.equal(isPostsEnabled(), true)
+  })
+
   it("hides Bot request screens unless the exact true value enables them", () => {
     for (const value of [undefined, "", "false", "TRUE", "1"])
       assert.equal(isBotRequestsUiEnabled(value), false)

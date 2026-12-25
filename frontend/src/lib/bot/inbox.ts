@@ -3,6 +3,14 @@
 export const INBOX_VISIBLE = 5
 export const REVIEW_NOTE_MAX_CHARS = 500
 export const UNDO_MS = 5000
+export const REDO_SHORTCUTS = ["もっと短く", "冒頭を強く", "具体例を足す", "トーンを柔らかく", "構成を整理"] as const
+
+export function appendRedoNote(current: string, suggestion: string): string | null {
+  if (current.includes(suggestion)) return current
+  const separator = current.trim() && !/[、。\s]$/u.test(current) ? "、" : ""
+  const next = current + separator + suggestion
+  return reviewNoteLength(next) <= REVIEW_NOTE_MAX_CHARS ? next : null
+}
 
 export type BotInboxItem = {
   id: string

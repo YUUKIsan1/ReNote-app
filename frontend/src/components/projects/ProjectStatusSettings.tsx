@@ -1,7 +1,8 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import { useState } from "react"
-import { GripVertical, Loader2, Plus, Settings2, Trash2, X } from "lucide-react"
+import { GripVertical, Plus, Settings2, Trash2, X } from "lucide-react"
 import {
   createProjectStatusOption,
   deleteProjectStatusOption,
@@ -86,7 +87,7 @@ export function ProjectStatusSettings({ projectId }: { projectId: string }) {
 
   return (
     <>
-      <button className="inline-flex h-11 items-center gap-2 rounded-md border border-border-default px-3 text-sm font-medium text-text-secondary md:h-9 transition-colors hover:bg-hover hover:text-text-primary" onClick={() => setOpen(true)} type="button">
+      <button className="action-secondary" onClick={() => setOpen(true)} type="button">
         <Settings2 aria-hidden className="h-4 w-4" />
         ステータス設定
       </button>
@@ -98,7 +99,7 @@ export function ProjectStatusSettings({ projectId }: { projectId: string }) {
                 <h2 className="text-lg font-semibold text-text-primary" id="project-status-settings-title">ステータス</h2>
                 <p className="mt-1 text-xs leading-5 text-text-muted">名前・カテゴリ・色を変更できます。ドラッグで並び順を変更します。</p>
               </div>
-              <button aria-label="閉じる" className="grid h-11 w-11 shrink-0 place-items-center rounded-md text-text-muted hover:bg-hover hover:text-text-primary md:h-9 md:w-9" onClick={() => setOpen(false)} type="button"><X aria-hidden className="h-4 w-4" /></button>
+              <button aria-label="閉じる" className="action-icon shrink-0" onClick={() => setOpen(false)} type="button"><X aria-hidden className="h-4 w-4" /></button>
             </header>
             <div className="mt-5 min-h-0 flex-1 space-y-2 overflow-y-auto">
               {statusOptions.options.map((option) => (
@@ -111,15 +112,14 @@ export function ProjectStatusSettings({ projectId }: { projectId: string }) {
                   <select aria-label={`${option.name}の色`} className="h-11 w-20 rounded-md border border-border-default bg-card px-2 py-1.5 text-xs text-text-secondary md:h-9" onChange={(event) => void updateOption(option, { color: event.target.value as ProjectStatusColor })} value={option.color}>
                     {COLORS.map((color) => <option key={color} value={color}>{color}</option>)}
                   </select>
-                  <button aria-label={`${option.name}を削除`} className="grid h-11 w-11 shrink-0 place-items-center rounded-md text-text-muted hover:bg-hover hover:text-status-failed md:h-9 md:w-9" onClick={() => void removeOption(option)} type="button"><Trash2 aria-hidden className="h-4 w-4" /></button>
+                  <button aria-label={`${option.name}を削除`} className="action-icon-danger shrink-0" onClick={() => void removeOption(option)} type="button"><Trash2 aria-hidden className="h-4 w-4" /></button>
                 </div>
               ))}
             </div>
             <div className="mt-4 flex gap-2">
               <input className="h-11 min-w-0 flex-1 rounded-md border border-border-default bg-primary px-3 py-2 text-sm text-text-primary outline-none focus:border-brand/60 md:h-10" onChange={(event) => setDraftName(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") void addOption() }} placeholder="新しいステータス名" value={draftName} />
-              <button className="inline-flex h-11 items-center gap-2 rounded-md bg-brand px-3 text-sm font-semibold text-brand-foreground md:h-10 disabled:opacity-50" disabled={!draftName.trim() || saving} onClick={() => void addOption()} type="button">
-                {saving ? <Loader2 aria-hidden className="h-4 w-4 animate-spin" /> : <Plus aria-hidden className="h-4 w-4" />}
-                追加
+              <button aria-busy={saving} className="action-primary action-compact" disabled={!draftName.trim() || saving} onClick={() => void addOption()} type="button">
+                <ActionLabel busy={saving} pendingText="追加中…" icon={<Plus aria-hidden className="h-4 w-4" />}>追加</ActionLabel>
               </button>
             </div>
             {error && <p className="mt-3 text-sm text-status-failed" role="alert">{error}</p>}

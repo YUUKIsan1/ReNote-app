@@ -58,7 +58,7 @@ export function HomeNotices({
               </div>
               <button
                 aria-label="運営からのお知らせを閉じる"
-                className="grid h-11 w-11 shrink-0 place-items-center rounded-lg text-text-muted transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+                className="action-icon shrink-0"
                 onClick={() => dismissAnnouncement(visibleAnnouncement)}
                 type="button"
               >
@@ -97,7 +97,7 @@ export function HomeNotices({
                     {selectedAnnouncement?.title}
                   </Modal.Heading>
                 </div>
-                <Button aria-label="閉じる" onPress={() => setSelectedAnnouncement(null)} size="sm" variant="ghost">
+                <Button className="action-secondary" aria-label="閉じる" onPress={() => setSelectedAnnouncement(null)} size="sm" variant="ghost">
                   閉じる
                 </Button>
               </Modal.Header>
@@ -113,7 +113,7 @@ export function HomeNotices({
                 {selectedAnnouncement?.href && (
                   <div className="mt-6 flex justify-end">
                     <Link
-                      className="inline-flex h-10 items-center gap-2 rounded-lg bg-brand px-4 text-sm font-medium text-brand-foreground transition-colors hover:bg-brand-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+                      className="action-primary"
                       href={selectedAnnouncement.href}
                       onClick={() => setSelectedAnnouncement(null)}
                     >

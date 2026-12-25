@@ -1,21 +1,17 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useCallback, useEffect, useId, useRef, useState } from "react"
 import { CircleAlert, CircleCheck, Inbox, X } from "lucide-react"
 import { ApiException, apiFetchForOwner, readBrowserSessionUserId } from "@/lib/api/client"
-import { BOT_BUTTON } from "@/lib/bot/contracts"
 import {
-  acceptedBody, inboxArrivalLabel, inboxView, redoBody, reviewErrorMessage, reviewNoteLength,
+  acceptedBody, appendRedoNote, REDO_SHORTCUTS, inboxArrivalLabel, inboxView, redoBody, reviewErrorMessage, reviewNoteLength,
   reviewNoteValid, reviewResultMessage, REVIEW_NOTE_MAX_CHARS, INBOX_VISIBLE, UNDO_MS,
   type BotInbox, type BotInboxItem, type BotReviewResponse,
 } from "@/lib/bot/inbox"
 import { SectionHeading } from "@/components/dashboard/SectionHeading"
 
-const primary = `${BOT_BUTTON} bg-brand text-brand-foreground hover:bg-brand-hover`
-const secondary = `${BOT_BUTTON} border border-border-default text-text-secondary hover:bg-hover hover:text-text-primary`
-// Card actions: three in one row at 375px without wrapping.
-const cardAction = "!min-h-11 !px-2 !py-2 whitespace-nowrap"
 type Toast = { text: string; failed?: boolean } | null
 type PendingAcceptance = { item: BotInboxItem; timer: ReturnType<typeof setTimeout>; send: () => Promise<BotReviewResponse> }
 
@@ -165,7 +161,7 @@ export function BotInboxSection({ initial, now }: { initial?: BotInbox; now?: nu
       {waiting.length > 0 && <div className="mb-3 max-h-[45dvh] space-y-2 overflow-y-auto">
         {waiting.map(item => <div key={item.id} role="status" className="flex items-center justify-between gap-3 rounded-xl border border-border-default bg-card px-4 py-3 text-sm text-text-primary">
           <span className="min-w-0 break-words">{item.result_title ?? "結果"}：受け取りの保存待ちです。</span>
-          <button type="button" className="min-h-11 shrink-0 rounded-md px-3 text-sm font-semibold text-brand hover:bg-hover" onClick={() => undo(item.id)} aria-label={`元に戻す：${item.result_title ?? "結果"}`}>元に戻す</button>
+          <button type="button" className="action-secondary shrink-0" onClick={() => undo(item.id)} aria-label={`元に戻す：${item.result_title ?? "結果"}`}>元に戻す</button>
         </div>)}
       </div>}
       <ul className="app-surface space-y-1 rounded-2xl p-2 sm:p-3">
@@ -180,20 +176,21 @@ export function BotInboxSection({ initial, now }: { initial?: BotInbox; now?: nu
           </div>
           <div className="mt-2 grid grid-cols-3 gap-2 sm:ml-auto sm:max-w-[360px]">
             {item.result_href
-              ? <Link className={`${secondary} ${cardAction}`} href={item.result_href}>開く</Link>
-              : <span className={`${secondary} ${cardAction} opacity-50`} aria-disabled="true">開く</span>}
-            <button type="button" className={`${primary} ${cardAction}`} onClick={() => accept(item)} disabled={!owner} aria-label={`OK：${item.result_title ?? "結果"}`}>OK</button>
-            <button type="button" className={`${secondary} ${cardAction}`} onClick={() => setRedoFor(item)}>やり直し</button>
+              ? <Link className="action-secondary action-compact" href={item.result_href}>開く</Link>
+              : <span className="action-secondary action-compact" aria-disabled="true">開く</span>}
+            <button type="button" className="action-primary action-compact" onClick={() => accept(item)} disabled={!owner} aria-label={`OK：${item.result_title ?? "結果"}`}>OK</button>
+            <button type="button" className="action-secondary action-compact" onClick={() => setRedoFor(item)}>やり直し</button>
           </div>
         </li>)}
         {more > 0 && <li className="px-3 py-2">
-          <button type="button" className={`${secondary} w-full`} disabled={loadingMore || !owner} onClick={() => void showMore()} aria-label="ほかの結果を表示">{loadingMore ? "読み込み中…" : `ほか ${more} 件を表示`}</button>
+          <button aria-busy={loadingMore} type="button" className="action-secondary w-full" disabled={loadingMore || !owner} onClick={() => void showMore()} aria-label="ほかの結果を表示"><ActionLabel busy={loadingMore} pendingText="読み込み中…">{`ほか ${more} 件を表示`}</ActionLabel></button>
         </li>}
         {pageError && <li role="alert" className="px-3 py-2 text-sm text-status-failed">{pageError}</li>}
       </ul>
     </section>}
     {toast && (
       <div
+        data-home-toast
         className="glass-surface glass-enter fixed inset-x-3 bottom-[calc(9.5rem+env(safe-area-inset-bottom))] z-[55] mx-auto flex max-w-md items-center gap-3 py-2 pl-4 pr-2 text-sm text-text-primary md:bottom-6"
         onKeyDown={event => {
           if (event.key === "Escape") setToast(null)
@@ -209,7 +206,7 @@ export function BotInboxSection({ initial, now }: { initial?: BotInbox; now?: nu
           type="button"
           aria-label="通知を閉じる"
           onClick={() => setToast(null)}
-          className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-text-secondary hover:bg-white/5 hover:text-text-primary"
+          className="action-icon shrink-0"
         >
           <X aria-hidden className="h-4 w-4" />
         </button>
@@ -232,21 +229,36 @@ function RedoSheet({ item, onClose, onSubmit }: { item: BotInboxItem; onClose: (
   const [error, setError] = useState<string | null>(null)
   const length = reviewNoteLength(note)
   return <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40" onClick={busy ? undefined : onClose}>
-    <div role="dialog" aria-modal="true" aria-labelledby={titleId} className="w-full max-w-[560px] rounded-t-2xl border border-border-default bg-card p-4 pb-8 shadow-xl" onClick={event => event.stopPropagation()}>
+    <div role="dialog" aria-modal="true" aria-labelledby={titleId} className="max-h-[90dvh] w-full max-w-[560px] overflow-y-auto overscroll-contain rounded-t-2xl border border-border-default bg-card p-4 pb-8 shadow-xl" onClick={event => event.stopPropagation()}>
       <h2 id={titleId} className="text-base font-semibold text-text-primary">やり直しを頼む</h2>
       <p className="mt-1 truncate text-xs text-text-secondary">{item.result_title ?? "結果のドキュメント"}・{item.bot_name}</p>
       <label htmlFor={noteId} className="mt-3 block text-sm text-text-primary">一言（必須）</label>
-      <textarea id={noteId} value={note} onChange={event => setNote(event.target.value)} rows={3} autoFocus disabled={busy}
+      <div role="group" aria-label="修正の候補" className="mt-2 flex flex-wrap gap-2">
+        {REDO_SHORTCUTS.map(text => (
+          <button key={text} type="button" disabled={busy || note.includes(text)}
+            className="min-h-11 rounded-full border border-border-default bg-card px-3 py-2 text-xs text-text-secondary hover:bg-hover focus-visible:outline-2 focus-visible:outline-brand disabled:opacity-50"
+            onClick={() => {
+              const next = appendRedoNote(note, text)
+              if (next === null) {
+                setError(`追加すると${REVIEW_NOTE_MAX_CHARS}文字を超えます。一言を短くしてから追加してください。`)
+                return
+              }
+              setNote(next)
+              setError(null)
+            }}>{text}</button>
+        ))}
+      </div>
+      <textarea id={noteId} value={note} onChange={event => { setNote(event.target.value); setError(null) }} rows={3} disabled={busy}
         className="mt-1 w-full rounded-lg border border-border-default bg-transparent p-3 text-base text-text-primary focus-visible:outline-2 focus-visible:outline-brand"
         placeholder="例：もっと短く、冒頭を強く" aria-describedby={`${noteId}-count`} />
       <p id={`${noteId}-count`} className={`mt-1 text-right text-xs ${length > REVIEW_NOTE_MAX_CHARS ? "text-status-failed" : "text-text-muted"}`}>{length}/{REVIEW_NOTE_MAX_CHARS}</p>
       {error && <p role="alert" className="mt-1 text-sm text-status-failed">{error}</p>}
       <div className="mt-3 grid grid-cols-2 gap-2">
-        <button type="button" className={secondary} onClick={onClose} disabled={busy}>やめる</button>
-        <button type="button" className={primary} disabled={busy || !reviewNoteValid(note)} onClick={() => {
+        <button type="button" className="action-secondary" onClick={onClose} disabled={busy}>やめる</button>
+        <button aria-busy={busy} type="button" className="action-primary" disabled={busy || !reviewNoteValid(note)} onClick={() => {
           setBusy(true); setError(null)
           void onSubmit(note).catch(err => { setError(reviewErrorMessage(errorCode(err))); setBusy(false) })
-        }}>{busy ? "送信中…" : "やり直しを送る"}</button>
+        }}><ActionLabel busy={busy} pendingText="送信中…">やり直しを送る</ActionLabel></button>
       </div>
     </div>
   </div>

@@ -1,8 +1,9 @@
 "use client"
 
+import { LoadingRows } from "@/components/common/LoadingRows"
 import Link from "next/link"
 import { useEffect, useState } from "react"
-import { Loader2, Users } from "lucide-react"
+import { Users } from "lucide-react"
 import { createLoginPath } from "@/lib/auth/redirects"
 import { fetchInvitePreview, type InvitePreview } from "@/lib/api/invites"
 import { FollowButton } from "@/components/people/FollowButton"
@@ -61,10 +62,7 @@ export function InviteClient({ publicId }: { publicId: string }) {
 
       <section className="mt-8 rounded-2xl border border-border-default bg-card p-6">
         {phase === "loading" && (
-          <div className="flex items-center gap-3 text-sm text-text-secondary">
-            <Loader2 className="h-4 w-4 animate-spin" />
-            プロフィールを確認しています…
-          </div>
+          <LoadingRows label="プロフィールを確認しています…" rows={1} className="p-3" />
         )}
 
         {invite && phase === "ready" && (
@@ -89,14 +87,14 @@ export function InviteClient({ publicId }: { publicId: string }) {
                 />
               ) : (
                 <Link
-                  className="inline-flex h-10 w-full items-center justify-center rounded-lg bg-brand text-sm font-medium text-brand-foreground transition-colors hover:bg-brand-hover"
+                  className="action-primary w-full"
                   href={loginHref}
                 >
                   ログインしてフォローする
                 </Link>
               )}
               <Link
-                className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-border-default text-sm font-medium text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
+                className="action-secondary w-full"
                 href={profileHref}
               >
                 <Users className="h-4 w-4" />
@@ -112,7 +110,7 @@ export function InviteClient({ publicId }: { publicId: string }) {
               {error ?? "プロフィールを開けませんでした"}
             </p>
             <Link
-              className="inline-flex h-10 w-full items-center justify-center rounded-lg border border-border-default text-sm font-medium text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
+              className="action-secondary w-full"
               href="/people"
             >
               People へ戻る

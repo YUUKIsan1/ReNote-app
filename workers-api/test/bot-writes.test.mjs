@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  botWriteHint, BotWriteError, LinkedRequestIdMismatch, linkedRequestIdHint,
   draftWriteSchema,
   statusWriteSchema,
   botWritesEnabled,
@@ -66,4 +67,16 @@ test("strict Bot write inputs reject approval/publication/mass assignment and ov
       draftWriteSchema.safeParse({ ...draft, ...change }).success,
       false,
     );
+});
+
+test("recovery hints neither invent read permissions nor replace the linked ID guidance", () => {
+  const none = { tasks: false, documents: false, received: false };
+  for (const [tool, code] of [["set_task_status","version_conflict"],["append_sheet_rows","invalid_rows"],
+    ["append_document_section","version_conflict"],["create_document_draft","request_expired"]]) {
+    const hint = botWriteHint(new BotWriteError(code), tool, none);
+    assert.match(hint, /利用者/);
+    assert.doesNotMatch(hint, /get_document|list_tasks|list_bot_requests/);
+  }
+  assert.equal(botWriteHint(new LinkedRequestIdMismatch(), "create_document_draft", { ...none, received: true }), linkedRequestIdHint);
+  assert.equal(botWriteHint(new BotWriteError("target_unavailable"), "set_task_status", none), undefined);
 });

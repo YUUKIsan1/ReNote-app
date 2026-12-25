@@ -1,4 +1,5 @@
 'use client'
+import { RetryLabel } from "@/components/common/ActionFeedback"
 import {useCallback,useEffect,useState} from 'react'
 import {TaskDetailDialog} from '@/components/tasks/TaskDetailDialog'
 import {apiFetchForOwner} from '@/lib/api/client'
@@ -53,14 +54,14 @@ export function SheetRowLinksDialog({data,row,index,onApply,onClose,canSelect=tr
  const fields=[{kind:'document',name:'ドキュメント',items:index.documents,value:documentId,set:setDocumentId},{kind:'task',name:'タスク',items:index.tasks,value:taskId,set:setTaskId}] as const
  const apply=(documentRef:string,taskRef:string)=>{try{onApply(withSheetRowLinks(data,row.id,documentRef,taskRef,window.location.origin));onClose()}catch{setError('関連付けを変更できませんでした。列数上限（20列）と他のセルの入力を確認してください。')}}
  const clear=()=>apply('','')
- if(!canSelect)return <TaskDetailDialog presentation="modal" size="compact" title="行の関連付け" onClose={onClose}><div className="space-y-4"><p className="text-sm leading-6 text-text-secondary">プロジェクトが未設定のため、新しい関連付けは選べません。残っている関連付けを解除して保存できます。</p>{error&&<p role="alert" className="text-sm text-status-failed">{error}</p>}<button className={`${SHEET_BUTTON} w-full`} type="button" onClick={clear}>この行の関連付けを解除する</button></div></TaskDetailDialog>
+ if(!canSelect)return <TaskDetailDialog presentation="modal" size="compact" title="行の関連付け" onClose={onClose}><div className="space-y-4"><p className="text-sm leading-6 text-text-secondary">プロジェクトが未設定のため、新しい関連付けは選べません。残っている関連付けを解除して保存できます。</p>{error&&<p role="alert" className="text-sm text-status-failed">{error}</p>}<button className="action-danger w-full" type="button" onClick={clear}>この行の関連付けを解除する</button></div></TaskDetailDialog>
  return <TaskDetailDialog presentation="modal" size="compact" title="行の関連付け" onClose={onClose}><form className="space-y-4" onSubmit={e=>{e.preventDefault();apply(documentId,taskId)}}>
   <p className="text-sm leading-6 text-text-secondary">同じプロジェクトのドキュメントとタスクを1つずつ選びます。URL列として保存し、対象は変更しません。</p>
   {index.loading&&<p role="status" className="text-sm text-text-secondary">候補を確認しています…</p>}
-  {index.error&&<div role="alert" className="space-y-2 text-sm text-text-secondary"><p>候補を取得できません。接続を確認して再取得してください。</p><button className={SHEET_BUTTON} type="button" onClick={index.reload}>候補を再取得</button></div>}
+  {index.error&&<div role="alert" className="space-y-2 text-sm text-text-secondary"><p>候補を取得できません。接続を確認して再取得してください。</p><button className={SHEET_BUTTON} type="button" onClick={index.reload}><RetryLabel /></button></div>}
   {fields.map(field=><label key={field.kind} className="block text-sm text-text-secondary">{field.name}<select aria-label={`関連${field.name}`} className={`${SHEET_FIELD} mt-2`} disabled={index.loading||index.error} value={field.value} onChange={e=>field.set(e.target.value)}><option value="">紐付けなし</option>{field.value&&!field.items.some(i=>i.id===field.value)&&<option value={field.value}>無効な関連付け（選び直すか解除してください）</option>}{field.items.map(item=><option key={item.id} value={item.id}>{item.title}</option>)}</select></label>)}
-  {(current.document||current.task)&&<button className={`${SHEET_BUTTON} w-full`} type="button" onClick={clear}>この行の関連付けを解除する</button>}
+  {(current.document||current.task)&&<button className="action-danger w-full" type="button" onClick={clear}>この行の関連付けを解除する</button>}
   {error&&<p role="alert" className="text-sm text-status-failed">{error}</p>}
-  <button className={`${SHEET_BUTTON} w-full border-brand bg-brand text-brand-foreground hover:bg-brand-hover`} disabled={index.loading||index.error} type="submit">関連付けを保存する</button>
+  <button className="action-primary w-full" disabled={index.loading||index.error} type="submit">関連付けを保存する</button>
  </form></TaskDetailDialog>
 }

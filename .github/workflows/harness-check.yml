@@ -36,10 +36,12 @@ jobs:
         run: pnpm -C frontend test:api-routing
       - name: Check authentication forms and Bot OAuth account confirmation
         run: pnpm -C frontend test:auth
-      - name: Check Project-scoped Document creation
-        run: pnpm -C frontend exec node --experimental-strip-types --test src/lib/documents/document-create.test.ts src/lib/documents/implicit-submit.test.ts
+      - name: Check Project-scoped Document creation and the Document popup
+        run: pnpm -C frontend exec node --experimental-strip-types --test src/lib/documents/document-create.test.ts src/lib/documents/implicit-submit.test.ts src/lib/documents/document-popup.test.ts
       - name: Check mobile tabs, sidebar links, journal draft protection and schedule navigation
-        run: pnpm -C frontend exec node --experimental-strip-types --test src/lib/home/daily-document-entry-ui.test.ts src/lib/navigation/mobile-tabs.test.ts src/lib/navigation/sidebar-ui.test.ts
+        run: |
+          pnpm test:navigation
+          pnpm -C frontend exec node --experimental-strip-types --test src/lib/home/daily-document-entry-ui.test.ts
       - name: Check global search interactions
         run: pnpm -C frontend exec node --experimental-strip-types --test src/lib/home/global-search.test.ts
       - name: Type-check service worker source
@@ -58,6 +60,8 @@ jobs:
         run: pnpm -C frontend test:google-calendar
       - name: Check calendar sharing, event creation and mobile agenda
         run: pnpm -C frontend test:calendar
+      - name: Check Channel invite, visibility and join
+        run: pnpm -C frontend test:channel
       - name: Check Sentry privacy and invite token masking
         run: pnpm -C frontend test:observability
       - name: Check Project list views and overview progress

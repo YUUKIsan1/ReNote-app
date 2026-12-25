@@ -1,6 +1,7 @@
 "use client"
 
-
+import { isPostsEnabled } from "@/lib/launch-flags";
+import { LoadingRows } from "@/components/common/LoadingRows"
 import { useEffect, useState, type ComponentType } from "react";
 import {
   isSettingsSectionLinkActive,
@@ -279,7 +280,7 @@ function ProjectsPanel() {
           <SectionLabel>最近</SectionLabel>
           <div className="space-y-1">
             {showLoading ? (
-              <p className="px-2.5 py-2 text-xs text-text-muted">読み込み中...</p>
+              <LoadingRows label="読み込み中..." rows={1} className="px-2.5 py-2" />
             ) : projects.length === 0 ? (
               <p className="px-2.5 py-2 text-xs text-text-muted">プロジェクトはありません</p>
             ) : (
@@ -693,7 +694,9 @@ export function Sidebar() {
   const [userExpanded, setUserExpanded] = useState(true);
   const isExpanded = isGuest ? false : userExpanded;
   const [channelsOpen, setChannelsOpen] = useState(true);
-  const activeRailItem = getRailIdFromPath(pathname);
+  const postsEnabled = isPostsEnabled();
+  const railId = getRailIdFromPath(pathname);
+  const activeRailItem = !postsEnabled && railId === "posts" ? "home" : railId;
   const activeRail = railItems.find((item) => item.id === activeRailItem) ?? railItems[0];
   const ActiveRailIcon = activeRail.icon;
   const activeRailLabel = activeRail.label;
@@ -717,7 +720,7 @@ export function Sidebar() {
             />
           </button>
           <div className="mt-2 flex flex-col items-center gap-1">
-            {railItems.map((item) => {
+            {railItems.filter((item) => postsEnabled || item.id !== "posts").map((item) => {
               const Icon = item.icon;
               const isActive = activeRailItem === item.id;
               const className = `group relative grid h-9 w-9 place-items-center rounded-md transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 ${
@@ -831,7 +834,7 @@ export function TopBar() {
         </Link>
         <div className="flex min-w-0 flex-1 items-center justify-end gap-3 pl-6">
           <button
-            className="inline-flex h-8 shrink-0 items-center justify-center rounded-lg bg-brand px-3.5 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover"
+            className="action-primary shrink-0 action-compact"
             onClick={() => openRegisterGate(guestRegisterReturnPath(pathname))}
             type="button"
           >

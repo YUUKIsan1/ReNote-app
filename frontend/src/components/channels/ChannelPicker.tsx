@@ -1,5 +1,6 @@
 "use client"
 
+import { LoadingRows } from "@/components/common/LoadingRows"
 import Link from "next/link"
 import { useEffect, useMemo, useState } from "react"
 import { Hash, Plus } from "lucide-react"
@@ -62,7 +63,7 @@ export function ChannelPicker({
         {allowCreate && (
           <Link
             href="/channels/new"
-            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border-default px-3 text-xs font-medium text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
+            className="action-secondary action-compact"
           >
             <Plus className="h-3.5 w-3.5" />
             新規
@@ -85,7 +86,7 @@ export function ChannelPicker({
 
       <div className="mt-3 grid gap-2 sm:grid-cols-2">
         {loading ? (
-          <p className="col-span-full text-xs text-text-muted">読み込み中...</p>
+          <LoadingRows label="読み込み中..." rows={1} className="col-span-full" />
         ) : error ? (
           <p className="col-span-full text-xs text-status-failed">{error}</p>
         ) : channels.length === 0 ? (
@@ -96,7 +97,7 @@ export function ChannelPicker({
             {allowCreate && (
               <Link
                 href="/channels/new"
-                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border-default px-3 text-xs font-medium text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
+                className="action-secondary action-compact"
               >
                 <Plus className="h-3.5 w-3.5" />
                 追加

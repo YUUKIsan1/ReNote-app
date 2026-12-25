@@ -1,6 +1,6 @@
 "use client"
 
-import { ListTodo, X } from "lucide-react"
+import { FileText, ListTodo, X } from "lucide-react"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 
 type CloseGuard = () => boolean | Promise<boolean>
@@ -8,7 +8,13 @@ const TaskDialogContext = createContext<{
   register: (guard: CloseGuard) => () => void
   setSaving: (saving: boolean) => void
   requestClose: () => Promise<boolean>
+  confirmLeave: () => Promise<boolean>
 } | null>(null)
+
+/** Runs the editor's close guard without closing, for moves that stay inside the dialog. */
+export function useTaskDetailConfirmLeave() {
+  return useContext(TaskDialogContext)?.confirmLeave
+}
 
 export function useTaskDetailCloseGuard(guard: CloseGuard, saving: boolean) {
   const dialog = useContext(TaskDialogContext)
@@ -48,7 +54,7 @@ export function TaskDetailDialog({
   children: ReactNode
   onClose: () => void
   presentation?: "drawer" | "modal"
-  appearance?: "standard" | "task"
+  appearance?: "standard" | "task" | "document"
   returnFocusSelector?: string
   size?: "default" | "wide" | "compact"
   title?: string
@@ -56,7 +62,8 @@ export function TaskDetailDialog({
   id?: string
   headerAction?: ReactNode
 }) {
-  const taskModal = presentation === "modal" && appearance === "task"
+  const glassModal = presentation === "modal" && appearance !== "standard"
+  const TitleIcon = appearance === "document" ? FileText : ListTodo
   const onCloseRef = useRef(onClose)
   useEffect(() => { onCloseRef.current = onClose }, [onClose])
   const closeButtonRef = useRef<HTMLButtonElement>(null)
@@ -78,7 +85,14 @@ export function TaskDetailDialog({
       return true
     } finally { closePending.current = false }
   }, [])
-  const context = useMemo(() => ({ register, setSaving, requestClose }), [register, requestClose])
+  const confirmLeave = useCallback(async () => {
+    if (closePending.current) return false
+    closePending.current = true
+    try {
+      return closeGuard.current ? await closeGuard.current() : true
+    } finally { closePending.current = false }
+  }, [])
+  const context = useMemo(() => ({ register, setSaving, requestClose, confirmLeave }), [register, requestClose, confirmLeave])
 
   useEffect(() => {
     previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -132,7 +146,7 @@ export function TaskDetailDialog({
 
   const modalWidth = size === "wide" ? "max-w-6xl" : size === "compact" ? "max-w-2xl" : "max-w-4xl"
   // Keep the panel opaque even when the optional glass styles are missing.
-  const panelClass = taskModal
+  const panelClass = glassModal
     ? "glass-enter isolate max-h-full max-w-5xl rounded-3xl bg-card"
     : presentation === "modal"
       ? `max-h-full rounded-xl border border-border-default bg-primary shadow-xl ${modalWidth}`
@@ -141,7 +155,7 @@ export function TaskDetailDialog({
   return (
     <div
       className={`fixed inset-0 ${layer === "bot" ? "z-[90]" : "z-[70]"} flex ${
-        taskModal
+        glassModal
           ? "items-center justify-center px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-[max(0.5rem,env(safe-area-inset-top))] sm:px-6 sm:py-6"
           : presentation === "modal" ? "items-center justify-center p-4 sm:p-6" : "justify-end"
       }`}
@@ -149,7 +163,7 @@ export function TaskDetailDialog({
     >
       <button
         aria-hidden
-        className={`absolute inset-0 cursor-default bg-black/45 ${taskModal ? "glass-scrim" : "backdrop-blur-[1px]"}`}
+        className={`absolute inset-0 cursor-default bg-black/45 ${glassModal ? "glass-scrim" : "backdrop-blur-[1px]"}`}
         disabled={saving}
         onClick={() => void requestClose()}
         tabIndex={-1}
@@ -163,16 +177,16 @@ export function TaskDetailDialog({
         className={`relative flex w-full min-w-0 flex-col ${panelClass}`}
         role="dialog"
       >
-        {taskModal && <div aria-hidden className="glass-surface pointer-events-none absolute inset-0 -z-10" />}
+        {glassModal && <div aria-hidden className="glass-surface pointer-events-none absolute inset-0 -z-10" />}
         <header className={`relative flex h-14 shrink-0 items-center border-b border-border-default px-4 sm:px-6 ${layer === "bot" ? "justify-center" : "justify-between"}`}>
           <p className={`flex min-w-0 items-center gap-2 text-sm font-semibold text-text-primary ${layer === "bot" ? "px-11 text-center" : "pr-4"}`}>
-            {taskModal && <ListTodo aria-hidden className="h-5 w-5 shrink-0 text-brand" />}
+            {glassModal && <TitleIcon aria-hidden className="h-5 w-5 shrink-0 text-brand" />}
             <span className="truncate">{title}</span>
           </p>
           <button
             ref={closeButtonRef}
             aria-label="閉じる"
-            className={`grid h-11 w-11 shrink-0 place-items-center ${taskModal ? "rounded-full bg-white/5" : "rounded-md"} text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 ${layer === "bot" ? "absolute left-2 sm:left-4" : "md:h-9 md:w-9"}`}
+            className={`action-icon shrink-0 ${layer === "bot" ? "absolute left-2 sm:left-4" : ""}`}
             disabled={saving}
             onClick={() => void requestClose()}
             type="button"
@@ -183,7 +197,7 @@ export function TaskDetailDialog({
         </header>
         <div
           className={`min-h-0 flex-1 overflow-y-auto overscroll-contain ${
-            taskModal ? "rounded-b-3xl" : presentation === "modal" ? "p-4 sm:p-6" : ""
+            glassModal ? "rounded-b-3xl" : presentation === "modal" ? "p-4 sm:p-6" : ""
           }`}
         >
           <TaskDialogContext.Provider value={context}>{children}</TaskDialogContext.Provider>

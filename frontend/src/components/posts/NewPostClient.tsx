@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { FormEvent, KeyboardEvent, useEffect, useState } from "react"
@@ -63,13 +64,13 @@ export function NewPostClient({
         </p>
         <div className="mt-6 flex flex-wrap gap-3">
           <Link
-            className="inline-flex h-10 items-center justify-center rounded-md bg-brand px-4 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover"
+            className="action-primary"
             href={createLoginPath("/posts/new")}
           >
             無料登録 / ログイン
           </Link>
           <Link
-            className="inline-flex h-10 items-center justify-center rounded-md border border-border-default px-4 text-sm font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
+            className="action-secondary"
             href="/posts"
           >
             公開タイムラインを見る
@@ -202,7 +203,7 @@ export function NewPostClient({
         <PostComposerHeader
           action={
             <Link
-              className="inline-flex h-10 items-center justify-center gap-2 rounded-md border border-border-default px-3 text-sm font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+              className="action-secondary"
               href="/posts/manage?returnTo=%2Fposts%2Fnew"
             >
               <FileText aria-hidden className="h-4 w-4" />
@@ -300,19 +301,21 @@ export function NewPostClient({
             </div>
           )}
           <button
-            className="h-12 w-full rounded-md border border-border-default text-sm font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:cursor-not-allowed disabled:opacity-50"
+            aria-busy={savingDraft}
+            className="action-primary w-full"
             disabled={busy}
             type="submit"
           >
-            {savingDraft ? "保存中…" : "下書きを保存"}
+            <ActionLabel busy={savingDraft} pendingText="保存中…">下書きを保存</ActionLabel>
           </button>
           <button
-            className="h-12 w-full rounded-md bg-brand text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:cursor-not-allowed disabled:opacity-50"
+            aria-busy={publishing}
+            className="action-primary w-full"
             disabled={busy}
             onClick={() => void handlePublish()}
             type="button"
           >
-            {publishing ? "公開中…" : "承認して公開"}
+            <ActionLabel busy={publishing} pendingText="公開中…">承認して公開</ActionLabel>
           </button>
         </div>
       </form>

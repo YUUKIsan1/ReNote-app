@@ -1,3 +1,5 @@
+import { isPostsEnabled } from "../launch-flags.ts"
+
 export const HOME_VIEW_TYPES = ["today", "focus", "project", "channel", "learn"] as const
 export const ADDABLE_VIEW_TYPES = ["focus", "project", "channel", "learn"] as const
 
@@ -72,8 +74,12 @@ export const HOME_VIEW_CATALOG: Record<HomeViewType, HomeViewDefinition> = {
     type: "learn",
     title: "学びを形にする",
     tabLabel: "学び",
-    description: "Journalと投稿を見返す",
-    confirm: "Journalと投稿を見返す入口を置きます。下書きは削除されません。",
+    get description() {
+      return isPostsEnabled() ? "Journalと投稿を見返す" : "Journalを見返す"
+    },
+    get confirm() {
+      return isPostsEnabled() ? "Journalと投稿を見返す入口を置きます。下書きは削除されません。" : "Journalを見返す入口を置きます。"
+    },
   },
 }
 

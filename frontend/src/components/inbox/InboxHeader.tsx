@@ -19,7 +19,7 @@ export function InboxHeader() {
         type="button"
         onClick={markAllAsRead}
         disabled={disabled}
-        className="inline-flex h-9 shrink-0 items-center gap-2 rounded-md border border-border-default bg-card px-3 text-xs font-medium text-text-primary transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-card"
+        className="action-secondary shrink-0 action-compact"
       >
         <CheckCheck aria-hidden="true" className="h-4 w-4" />
         すべて既読にする

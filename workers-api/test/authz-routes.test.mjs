@@ -20,6 +20,9 @@ import test from "node:test";
 const CLASSES = new Set(["internal", "public", "authenticated", "owner", "member", "boundary"]);
 
 const ROUTE_CLASSES = new Map([
+  ["/api/v1/events/:param", "public"],
+  ["/api/v1/events/:param/registrations", "authenticated"],
+  ["/api/v1/calendar/events/:id/registration", "owner"],
   ["/api/v1/calendar-list-invites/:param/join", "boundary"],
   ["/api/v1/calendar-list-invites/:param", "boundary"],
   ["/api/v1/calendar/lists/:id/memos", "member"],
@@ -103,6 +106,10 @@ const ROUTE_CLASSES = new Map([
   // GET members is member-scoped; POST/DELETE member management is channel-owner only.
   ["/api/v1/channels/:param/members(?:/:id)?", "member"],
   ["/api/v1/channels/:param/invite", "owner"],
+  ["/api/v1/channels/:param/membership", "member"],
+  // Introductions of channels whose owner opened them; joining one grants membership.
+  ["/api/v1/open-channels", "authenticated"],
+  ["/api/v1/open-channels/:param/join", "authenticated"],
 ]);
 
 function normalizeRegexSource(src) {
@@ -152,6 +159,9 @@ test("every classification uses a known class", () => {
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 const ROUTE_CONTRACTS = new Map([
+  ["/api/v1/events/:param", ["authz-event-registrations.test.mjs: publication is creator-only and disabled links stop working without losing seats"]],
+  ["/api/v1/events/:param/registrations", ["authz-event-registrations.test.mjs: concurrent last seat, idempotence, cancellation, reactivation, cutoff and withdrawal"]],
+  ["/api/v1/calendar/events/:id/registration", ["authz-event-registrations.test.mjs: publication is creator-only and disabled links stop working without losing seats"]],
   ["/api/v1/calendar-list-invites/:param/join", [
     "worker.test.mjs: calendar sharing requires authentication and handles invite and member operations",
     "authz-calendar-sharing.test.mjs: calendar invite management, simultaneous joins, revocation and repeat joins",
@@ -484,6 +494,18 @@ const ROUTE_CONTRACTS = new Map([
     "authz-contract.test.mjs: channel member removal: only channel owner",
     "channels.test.mjs: channel member removal rejects the owner and scopes missing users to the channel",
     "authz-http.test.mjs: router: channel member sees the channel but gets 403 on owner-only member add",
+  ]],
+  ["/api/v1/channels/:param/membership", [
+    "authz-open-channels.test.mjs: members can leave and rejoin while open; closing keeps members and stops new joins",
+    "worker.test.mjs: open channel routes authenticate and dispatch listing, joining and leaving",
+  ]],
+  ["/api/v1/open-channels", [
+    "authz-open-channels.test.mjs: an open channel shows only its introduction before joining and its contents after",
+    "worker.test.mjs: open channel routes authenticate and dispatch listing, joining and leaving",
+  ]],
+  ["/api/v1/open-channels/:param/join", [
+    "authz-open-channels.test.mjs: channels stay invite-only unless the owner opens them, and only owners can change it",
+    "authz-open-channels.test.mjs: a join that waits for the owner to close the channel is refused",
   ]],
   ["/api/v1/channels/:param/invite", [
     "authz-contract.test.mjs: channel invite: owner manages, preview public, join grants membership",

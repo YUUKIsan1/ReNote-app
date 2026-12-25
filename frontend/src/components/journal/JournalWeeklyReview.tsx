@@ -1,5 +1,6 @@
 "use client"
 
+import { RetryLabel } from "@/components/common/ActionFeedback"
 import { useEffect, useMemo, useState } from "react"
 import {
   Bell,
@@ -228,7 +229,7 @@ export function JournalWeeklyReview({
         <div className="ml-auto flex items-center gap-1">
           <button
             aria-label="前の週"
-            className="grid h-10 w-10 place-items-center rounded-lg text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/50 disabled:cursor-not-allowed disabled:opacity-30"
+            className="action-icon"
             disabled={!canGoBack}
             onClick={() => setWeekStart((current) => addDays(current, -7))}
             type="button"
@@ -237,7 +238,7 @@ export function JournalWeeklyReview({
           </button>
           {!isCurrentWeek && (
             <button
-              className="h-10 rounded-lg px-3 text-sm font-medium text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/50"
+              className="action-secondary action-compact"
               onClick={() => setWeekStart(currentWeekStart)}
               type="button"
             >
@@ -246,7 +247,7 @@ export function JournalWeeklyReview({
           )}
           <button
             aria-label="次の週"
-            className="grid h-10 w-10 place-items-center rounded-lg text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/50 disabled:cursor-not-allowed disabled:opacity-30"
+            className="action-icon"
             disabled={isCurrentWeek}
             onClick={() => setWeekStart((current) => addDays(current, 7))}
             type="button"
@@ -265,11 +266,11 @@ export function JournalWeeklyReview({
         <div className="mt-6 rounded-lg border border-border-default bg-card p-5">
           <p className="text-sm text-status-failed">{error}</p>
           <button
-            className="mt-4 h-10 rounded-lg border border-border-default px-4 text-sm font-medium text-text-primary transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/50"
+            className="action-secondary mt-4"
             onClick={() => setReloadKey((key) => key + 1)}
             type="button"
           >
-            再読み込み
+            <RetryLabel />
           </button>
         </div>
       ) : (
@@ -358,7 +359,7 @@ export function JournalWeeklyReview({
               <div className="mt-4 rounded-lg border border-border-default bg-card p-6 text-center">
                 <p className="text-sm text-text-secondary">この週の記録はまだありません。</p>
                 <button
-                  className="mt-4 h-10 rounded-lg bg-brand px-4 text-sm font-semibold text-brand-foreground transition-colors enabled:hover:bg-brand-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/50 disabled:cursor-wait disabled:opacity-40"
+                  className="action-primary mt-4"
                   disabled={dateSelectionDisabled}
                   onClick={() => onSelectDate(today)}
                   type="button"

@@ -1,7 +1,7 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import { useId, useState } from "react"
-import { BOT_BUTTON } from "@/lib/bot/contracts"
 import { botMcpEndpoint } from "@/lib/bot/mcp-endpoint"
 import { grokConnectPromptUrl } from "@/lib/bot/grok-connect"
 
@@ -40,7 +40,7 @@ export function BotConnectGuide() {
                 target="_blank"
                 rel="noopener noreferrer"
                 aria-describedby={grokHelpId}
-                className={`${BOT_BUTTON} w-full bg-brand text-brand-foreground hover:bg-brand-hover sm:w-auto`}
+                className="action-primary w-full sm:w-auto"
               >
                 Grok Botで接続
               </a>
@@ -60,12 +60,13 @@ export function BotConnectGuide() {
             />
           </label>
           <button
+            aria-busy={copyState === "copying"}
             type="button"
             disabled={copyState === "copying"}
             onClick={() => void copyUrl()}
-            className={`${BOT_BUTTON} border border-border-default hover:bg-hover`}
+            className="action-secondary"
           >
-            {copyState === "copying" ? "コピーしています…" : "MCP URLをコピー"}
+            <ActionLabel busy={copyState === "copying"} pendingText="コピー中…">MCP URLをコピー</ActionLabel>
           </button>
           {copyState === "copied" && <p role="status" className="text-sm leading-6">MCP URLをコピーしました。接続先のアプリに貼り付けてください。</p>}
           {copyState === "error" && <p role="alert" className="text-sm leading-6">コピーできませんでした。上のURLを選択して手動でコピーしてください。</p>}
@@ -86,7 +87,7 @@ export function BotConnectGuide() {
       )}
       <div className="space-y-2 border-t border-border-default pt-4">
         <p className="text-sm leading-6 text-text-secondary">パスキーが未登録の場合は、先に下の「Bot用パスキー」から登録してください。最初の登録では認証アプリの6桁コードで確認します。</p>
-        <a href="#bot-passkey-title" className={`${BOT_BUTTON} border border-border-default hover:bg-hover`}>Bot用パスキーを確認・登録</a>
+        <a href="#bot-passkey-title" className="action-secondary">Bot用パスキーを確認・登録</a>
       </div>
     </section>
   )

@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import { useState } from "react"
 import { LogIn } from "lucide-react"
 import { googleOAuthAuthorizationUrl } from "@/lib/auth/google-oauth"
@@ -44,13 +45,13 @@ export function GoogleLoginButton({ nextPath = "/dashboard" }: { nextPath?: stri
   return (
     <div className="space-y-3">
       <button
-        className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-brand px-4 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-60"
+        aria-busy={loading}
+        className="action-primary w-full"
         disabled={loading}
         onClick={signInWithGoogle}
         type="button"
       >
-        <LogIn className="h-4 w-4" />
-        {loading ? "Redirecting..." : "Continue with Google"}
+        <ActionLabel busy={loading} pendingText="Redirecting…" icon={<LogIn className="h-4 w-4" />}>Continue with Google</ActionLabel>
       </button>
       {error && (
         <p className="rounded-lg border border-status-failed/30 bg-status-failed/10 px-3 py-2 text-xs leading-5 text-status-failed">

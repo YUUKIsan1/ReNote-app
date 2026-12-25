@@ -27,3 +27,5 @@ add-bot-request-reviews-production.sql
 create-bot-style-settings-production.sql
 create-calendar-list-sharing-production.sql
 add-calendar-memos-production.sql
+add-calendar-event-registrations-production.sql
+add-channel-visibility-production.sql

@@ -159,7 +159,7 @@ export async function queryCalendar(
   await client.query(`INSERT INTO calendar_lists (user_id, name, color, visible, created_at, updated_at)
     VALUES ($1::bigint, 'マイカレンダー', 'brand', TRUE, NOW(), NOW())
     ON CONFLICT (user_id, name) DO NOTHING`, [userId]);
-  const { sharing, memos } = await calendarFeatures(client);
+  const { sharing, memos, registrations } = await calendarFeatures(client);
   const lists = (await client.query(sharing ? `SELECT l.id,l.name,l.color,l.visible,
       CASE WHEN l.user_id=$1 THEN 'owner' ELSE 'member' END AS role,
       m.user_id IS NOT NULL AS shared
@@ -213,7 +213,10 @@ export async function queryCalendar(
     ORDER BY f.created_at DESC LIMIT 100`, [userId])).rows.map((row) => ({
       id: String(row.id), connected_at: iso(row.connected_at), user: participant(row),
     }));
-  const detailed = [...own, ...shared].map(event => memos ? { ...event, memos_enabled: true } : event);
+  const detailed = [...own, ...shared].map(event => ({
+    ...event, ...(memos ? { memos_enabled: true } : {}),
+    ...(registrations && event.can_edit ? { can_manage_registration: true } : {}),
+  }));
   return { lists, events: [...detailed, ...tasks, ...busy], connections };
 }
 

@@ -1,11 +1,13 @@
 "use client"
 
+import { ActionLabel, RetryLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { Table2 } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { Archive, ArrowRight, BookOpen, Clock, Presentation, Search, Sparkles } from "lucide-react"
 import { DocumentCreateLink } from "@/components/documents/DocumentCreateLink"
 import { fetchDocumentPage } from "@/lib/api/documents"
+import { useDocumentListRevision } from "@/lib/documents/events"
 import type { DocumentFilters, DocumentItem, DocumentType } from "@/types/document"
 import { DOCUMENT_TYPE_META, DOCUMENT_TYPE_OPTIONS, formatDocumentTime } from "@/components/documents/documentMeta"
 
@@ -16,8 +18,12 @@ export function DocumentsClient({ embedded = false, projectId = "" }: { embedded
   const [closedFilter, setClosedFilter] = useState<"exclude" | "only" | "include">("exclude")
   const [loadedFilters, setLoadedFilters] = useState<DocumentFilters | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [refreshFailed, setRefreshFailed] = useState(false)
+  const [attempt, setAttempt] = useState(0)
 
   const generation = useRef({ value: 0 })
+  const revision = useDocumentListRevision()
+  const shown = useRef<{ filters: DocumentFilters | null; count: number }>({ filters: null, count: 0 })
   const [nextCursor, setNextCursor] = useState<string | null>(null)
   const [loadingMore, setLoadingMore] = useState(false)
   const [moreError, setMoreError] = useState<string | null>(null)
@@ -31,8 +37,19 @@ export function DocumentsClient({ embedded = false, projectId = "" }: { embedded
     let active = true
     const requestState = generation.current
     const currentGeneration = ++requestState.value
+    // After an edit in the popup, re-read as many rows as were on screen so the scroll position holds.
+    const keep = shown.current.filters === filters ? shown.current.count : 0
+    async function readShownPages() {
+      const page = await fetchDocumentPage(filters)
+      while (active && page.next_cursor && page.documents.length < keep) {
+        const next = await fetchDocumentPage({ ...filters, cursor: page.next_cursor })
+        page.documents = [...page.documents, ...next.documents.filter((document) => !page.documents.some((item) => item.id === document.id))]
+        page.next_cursor = next.next_cursor
+      }
+      return page
+    }
     const timer = window.setTimeout(() => {
-      fetchDocumentPage(filters)
+      readShownPages()
         .then((nextDocuments) => {
           if (!active) return
           setDocuments(nextDocuments.documents)
@@ -40,10 +57,18 @@ export function DocumentsClient({ embedded = false, projectId = "" }: { embedded
           setLoadingMore(false)
           setMoreError(null)
           setError(null)
+          setRefreshFailed(false)
         })
         .catch((fetchError: unknown) => {
           if (!active) return
           console.error("[documents] failed to fetch documents", fetchError)
+          if (keep > 0) {
+            setLoadingMore(false)
+            setRefreshFailed(true)
+            return
+          }
+          setDocuments([])
+          setRefreshFailed(false)
           setError("ドキュメントを取得できませんでした")
         })
         .finally(() => {
@@ -56,7 +81,8 @@ export function DocumentsClient({ embedded = false, projectId = "" }: { embedded
       if (requestState.value === currentGeneration) requestState.value++
       window.clearTimeout(timer)
     }
-  }, [filters, query])
+  }, [filters, query, revision, attempt])
+  useEffect(() => { shown.current = { filters: loadedFilters, count: documents.length } }, [documents, loadedFilters])
 
   async function loadMore() {
     if (!nextCursor || loadingMore || loading) return
@@ -90,7 +116,7 @@ export function DocumentsClient({ embedded = false, projectId = "" }: { embedded
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Link
-              className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-md border border-border-default px-4 text-sm font-semibold text-text-primary transition-colors hover:bg-hover md:h-10"
+              className="action-secondary shrink-0"
               href={projectId ? `/documents/import?project_id=${projectId}` : "/documents/import"}
             >
               Obsidian から取り込む
@@ -145,6 +171,13 @@ export function DocumentsClient({ embedded = false, projectId = "" }: { embedded
         </div>
       )}
 
+      {!loading && refreshFailed && (
+        <div role="alert" className="mt-4 flex flex-wrap items-center gap-3 rounded-lg border border-status-failed/30 bg-status-failed/10 p-4 text-sm text-status-failed">
+          <p>一覧を更新できませんでした。更新前の内容を表示しています。</p>
+          <button type="button" className="action-secondary" onClick={() => setAttempt((value) => value + 1)}><RetryLabel /></button>
+        </div>
+      )}
+
       <section className="mt-6">
         {loading ? (
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
@@ -165,8 +198,8 @@ export function DocumentsClient({ embedded = false, projectId = "" }: { embedded
       {!loading && !error && nextCursor && (
         <div className="mt-4">
           {moreError && <p role="alert" className="mb-2 text-sm text-status-failed">{moreError}</p>}
-          <button type="button" disabled={loadingMore} onClick={() => void loadMore()} className="h-11 rounded-md border border-border-default px-4 text-sm text-text-primary disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-brand md:h-10">
-            {loadingMore ? "読み込み中…" : "さらに読み込む"}
+          <button aria-busy={loadingMore} type="button" disabled={loadingMore} onClick={() => void loadMore()} className="action-secondary">
+            <ActionLabel busy={loadingMore} pendingText="読み込み中…">さらに読み込む</ActionLabel>
           </button>
         </div>
       )}

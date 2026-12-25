@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import { FormEvent, useId, useState } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import { Eye, EyeOff, Mail, UserPlus } from "lucide-react"
@@ -267,12 +268,12 @@ export function EmailAuthForm({ initialMode = "login", nextPath = "/dashboard" }
         )}
 
         <button
-          className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-brand px-4 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-60"
+          aria-busy={loading}
+          className="action-primary w-full"
           disabled={loading}
           type="submit"
         >
-          {isSignup ? <UserPlus className="h-4 w-4" /> : <Mail className="h-4 w-4" />}
-          {loading ? "処理中..." : isSignup ? "アカウントを作成" : isReset ? "再設定メールを送る" : "ログインする"}
+          <ActionLabel busy={loading} pendingText="処理中…" icon={isSignup ? <UserPlus className="h-4 w-4" /> : <Mail className="h-4 w-4" />}>{isSignup ? "アカウントを作成" : isReset ? "再設定メールを送る" : "ログインする"}</ActionLabel>
         </button>
       </form>
 

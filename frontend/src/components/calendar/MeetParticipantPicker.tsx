@@ -1,5 +1,6 @@
 "use client"
 
+import { LoadingRows } from "@/components/common/LoadingRows"
 import { useEffect, useState } from "react"
 import { Search, UserPlus, Users, X } from "lucide-react"
 import { searchPeople } from "@/lib/api/people"
@@ -127,7 +128,7 @@ export function MeetParticipantPicker({
       {showSearchResults ? (
         <div className="overflow-hidden rounded-md border border-border-default bg-primary">
           {loading ? (
-            <p className="p-3 text-sm text-text-muted">検索中…</p>
+            <LoadingRows label="検索中…" rows={2} className="p-3" />
           ) : results.length === 0 ? (
             <p className="p-3 text-sm text-text-muted">該当するユーザーがいません。</p>
           ) : (

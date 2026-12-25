@@ -7,6 +7,7 @@
   },
   "scripts": {
     "check": "bin/check",
+    "test:navigation": "node --experimental-strip-types --test frontend/src/lib/navigation/*.test.ts frontend/src/lib/mascot-ui.test.ts",
     "dev": "pnpm -C frontend dev",
     "build": "pnpm -C frontend build",
     "lint": "pnpm -C frontend lint",

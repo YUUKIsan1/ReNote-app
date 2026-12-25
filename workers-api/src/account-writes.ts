@@ -1,4 +1,4 @@
-import { withdrawCalendarShares } from "./calendar-sharing.ts";
+import { calendarFeatures, withdrawCalendarShares } from "./calendar-sharing.ts";
 import { Pool, type PoolClient } from "pg";
 import { logUnhandledError, logUpstreamError } from "./log.ts";
 import {
@@ -84,6 +84,10 @@ export async function deleteAccount(client: QueryClient, subject: string, email?
     }
     const userId = user.rows[0].id;
     await withdrawCalendarShares(client, String(userId));
+    if ((await calendarFeatures(client)).registrations) {
+      // Hosted events cascade on deletion, including registrations committed during withdrawal.
+      await client.query("DELETE FROM calendar_event_registrations WHERE user_id=$1", [userId]);
+    }
     for (const statement of DEPENDENT_STATEMENTS) await client.query(statement, [userId]);
     await client.query("DELETE FROM users WHERE id = $1::bigint", [userId]);
     await client.query("COMMIT");

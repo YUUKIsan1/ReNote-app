@@ -35,7 +35,7 @@ export function GoogleCalendarEventPanel({
           <button
             aria-label="閉じる"
             autoFocus
-            className="grid h-9 w-9 place-items-center rounded-md text-text-muted transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+            className="action-icon"
             onClick={onClose}
             type="button"
           >

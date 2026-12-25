@@ -1,5 +1,5 @@
 import { CalendarClient } from "@/components/calendar/CalendarClient"
-import { GoogleCalendarNotice, GoogleCalendarPanel } from "@/components/calendar/GoogleCalendarPanel"
+import { GoogleCalendarCalendarStatus } from "@/components/calendar/GoogleCalendarCalendarStatus"
 import { googleCalendarCallbackNotice } from "@/lib/google-calendar/contracts"
 
 export default async function CalendarPage({
@@ -13,18 +13,13 @@ export default async function CalendarPage({
   const projectId = typeof params.project_id === "string" && /^\d+$/.test(params.project_id)
     ? params.project_id
     : undefined
-  const dateKey =
-    date && /^\d{4}-\d{2}-\d{2}$/.test(date)
-      ? date
-      : new Date().toISOString().slice(0, 10)
 
   return (
     <div className="space-y-4">
       <CalendarClient initialDate={date} projectId={projectId} />
       {!projectId && (
-        <div id="google-calendar" className="mx-auto w-full max-w-[1120px] scroll-mt-4 px-5 pb-8 md:px-8">
-          {notice && <GoogleCalendarNotice message={notice} />}
-          <GoogleCalendarPanel dateKey={dateKey} />
+        <div className="mx-auto w-full max-w-[1120px] px-5 pb-8 md:px-8">
+          <GoogleCalendarCalendarStatus notice={notice} />
         </div>
       )}
     </div>

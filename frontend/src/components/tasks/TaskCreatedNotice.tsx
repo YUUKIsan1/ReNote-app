@@ -55,7 +55,7 @@ export function TaskCreatedNotice({
       </div>
       <div className="flex shrink-0 flex-wrap items-center gap-2">
         <Link
-          className="inline-flex h-11 items-center gap-2 rounded-md border border-border-default bg-card px-3 text-sm font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary md:h-9"
+          className="action-secondary"
           href={`/tasks/${taskId}`}
         >
           詳細を開く
@@ -63,7 +63,7 @@ export function TaskCreatedNotice({
         </Link>
         <button
           aria-label="通知を閉じる"
-          className="inline-flex h-11 w-11 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-hover hover:text-text-primary md:h-9 md:w-9"
+          className="action-icon"
           onClick={dismiss}
           type="button"
         >

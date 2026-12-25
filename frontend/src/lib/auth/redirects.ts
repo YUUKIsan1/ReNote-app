@@ -40,6 +40,7 @@ export function createRejoinPath(nextPath: string) {
 export function isPublicReaderPath(pathname: string) {
   return (
     pathname === "/posts" ||
+    pathname.startsWith("/e/") ||
     pathname.startsWith("/p/") ||
     pathname === "/p" ||
     pathname.startsWith("/u/") ||
@@ -52,7 +53,7 @@ export function isPublicReaderPath(pathname: string) {
  * return to the post they were on (or the posts feed) — never the HP `/`.
  */
 export function guestRegisterReturnPath(pathname: string) {
-  if (pathname.startsWith("/p/") || pathname.startsWith("/u/")) return pathname
+  if (pathname.startsWith("/e/") || pathname.startsWith("/p/") || pathname.startsWith("/u/")) return pathname
   if (pathname === "/posts" || pathname.startsWith("/posts/")) return pathname
   if (isPublicReaderPath(pathname)) return "/posts"
   return "/posts"

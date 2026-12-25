@@ -1,5 +1,7 @@
 "use client"
 
+import { LoadingRows } from "@/components/common/LoadingRows"
+import { ActionLabel, RetryLabel } from "@/components/common/ActionFeedback"
 import { useCallback, useEffect, useState } from "react"
 import { Bell, BellOff } from "lucide-react"
 import {
@@ -33,7 +35,8 @@ type PanelState =
 
 export function PushNotificationSettings() {
   const [panel, setPanel] = useState<PanelState>({ status: "loading" })
-  const [busy, setBusy] = useState(false)
+  const [pendingAction, setPendingAction] = useState<"subscribe" | "unsubscribe" | "test" | null>(null)
+  const busy = pendingAction !== null
   const [error, setError] = useState<string | null>(null)
   const [info, setInfo] = useState<string | null>(null)
 
@@ -77,7 +80,7 @@ export function PushNotificationSettings() {
   }, [refresh])
 
   const handleSubscribe = async () => {
-    setBusy(true)
+    setPendingAction("subscribe")
     setError(null)
     setInfo(null)
     try {
@@ -90,13 +93,13 @@ export function PushNotificationSettings() {
         setError("通知を有効にできませんでした。時間をおいて再度お試しください")
       }
     } finally {
-      setBusy(false)
+      setPendingAction(null)
       void refresh()
     }
   }
 
   const handleUnsubscribe = async () => {
-    setBusy(true)
+    setPendingAction("unsubscribe")
     setError(null)
     setInfo(null)
     try {
@@ -105,13 +108,13 @@ export function PushNotificationSettings() {
     } catch {
       setError("通知をオフにできませんでした。時間をおいて再度お試しください")
     } finally {
-      setBusy(false)
+      setPendingAction(null)
       void refresh()
     }
   }
 
   const handleTest = async () => {
-    setBusy(true)
+    setPendingAction("test")
     setError(null)
     setInfo(null)
     try {
@@ -127,7 +130,7 @@ export function PushNotificationSettings() {
     } catch {
       setError("テスト通知を送信できませんでした。サーバー設定を確認してください")
     } finally {
-      setBusy(false)
+      setPendingAction(null)
     }
   }
 
@@ -154,7 +157,7 @@ export function PushNotificationSettings() {
 
       <div className="mt-3">
         {panel.status === "loading" && (
-          <p className="text-xs text-text-muted">通知の状態を確認しています…</p>
+          <LoadingRows label="通知の状態を確認しています…" rows={1} />
         )}
 
         {panel.status === "unsupported" && (
@@ -177,11 +180,11 @@ export function PushNotificationSettings() {
               通知の状態を確認できませんでした。時間をおいて再度お試しください。
             </p>
             <button
-              className="inline-flex h-9 items-center rounded-md border border-border-default px-3 text-xs font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+              className="action-secondary"
               onClick={() => void refresh()}
               type="button"
             >
-              再試行する
+              <RetryLabel />
             </button>
           </div>
         )}
@@ -203,32 +206,33 @@ export function PushNotificationSettings() {
                     このブラウザで通知オン
                   </span>
                   <button
-                    className="inline-flex h-9 items-center gap-2 rounded-md border border-border-default px-3 text-xs font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary disabled:opacity-40"
+                    aria-busy={pendingAction === "unsubscribe"}
+                    className="action-secondary"
                     disabled={busy}
                     onClick={() => void handleUnsubscribe()}
                     type="button"
                   >
-                    <BellOff aria-hidden className="h-3.5 w-3.5" />
-                    通知をオフにする
+                    <ActionLabel busy={pendingAction === "unsubscribe"} pendingText="設定中…" icon={<BellOff aria-hidden className="h-3.5 w-3.5" />}>通知をオフにする</ActionLabel>
                   </button>
                   <button
-                    className="inline-flex h-9 items-center rounded-md border border-border-default px-3 text-xs font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary disabled:opacity-40"
+                    aria-busy={pendingAction === "test"}
+                    className="action-secondary"
                     disabled={busy || !panel.serverConfigured}
                     onClick={() => void handleTest()}
                     type="button"
                   >
-                    テスト通知を送る
+                    <ActionLabel busy={pendingAction === "test"} pendingText="送信中…">テスト通知を送る</ActionLabel>
                   </button>
                 </>
               ) : (
                 <button
-                  className="inline-flex h-9 items-center gap-2 rounded-md bg-brand px-4 text-xs font-semibold text-brand-foreground transition-colors hover:bg-brand-hover disabled:opacity-40"
+                  aria-busy={pendingAction === "subscribe"}
+                  className="action-primary"
                   disabled={busy || panel.permission === "denied"}
                   onClick={() => void handleSubscribe()}
                   type="button"
                 >
-                  <Bell aria-hidden className="h-3.5 w-3.5" />
-                  {busy ? "設定しています…" : "通知を有効にする"}
+                  <ActionLabel busy={pendingAction === "subscribe"} pendingText="設定中…" icon={<Bell aria-hidden className="h-3.5 w-3.5" />}>通知を有効にする</ActionLabel>
                 </button>
               )}
             </div>

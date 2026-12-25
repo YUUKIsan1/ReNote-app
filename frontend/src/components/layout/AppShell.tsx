@@ -18,8 +18,10 @@ import { TaskCreateDock } from "@/components/tasks/TaskCreateDock"
 import { isPublicReaderPath } from "@/lib/auth/redirects"
 import { createSupabaseBrowserClient } from "@/lib/supabase/client"
 import { useIsDesktop } from "@/lib/use-is-desktop"
+import { useMobileKeyboardOpen } from "@/lib/navigation/mobile-keyboard"
 import { JournalReminderProvider } from "@/components/journal/JournalReminderProvider"
 import { isShelllessPath } from "@/lib/app-shell-paths"
+import { RouteLoadingSkeleton } from "@/components/common/RouteLoadingSkeleton"
 import { OutboxStatusBar } from "@/components/common/OutboxStatusBar"
 
 const CreateFab = dynamic(
@@ -32,6 +34,7 @@ const QUICK_MEMO_HIDDEN_PATHS = ["/calendar", "/journal"]
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname()
   const isDesktop = useIsDesktop()
+  const keyboardOpen = useMobileKeyboardOpen()
   const [hasSession, setHasSession] = useState<boolean | null>(null)
   const [sessionUserId, setSessionUserId] = useState<string | null>(null)
 
@@ -72,8 +75,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     }
   }, [isShelllessPage])
 
+  // A streaming fallback would send HTTP 200 before the event lookup can
+  // return notFound(). Keep the loading skeleton for all other routes.
+  const content = pathname.startsWith("/e/") ? children : (
+    <Suspense fallback={<RouteLoadingSkeleton />}>{children}</Suspense>
+  )
   if (isShelllessPage) {
-    return <>{children}</>
+    return <>{content}</>
   }
 
   // Only public reader routes start locked while the session is unresolved.
@@ -88,9 +96,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <JournalReminderProvider active={!isGuest && Boolean(sessionUserId)} userId={sessionUserId}>
               <BotRequestDockProvider owner={isGuest ? null : sessionUserId}>
               <TaskPopupProvider>
-              <div className="app-japanese-copy flex h-dvh max-h-dvh min-h-0 w-screen max-w-screen flex-col overflow-hidden bg-primary text-text-primary">
+              <div data-keyboard-open={keyboardOpen || undefined} className="app-japanese-copy flex h-dvh max-h-dvh min-h-0 w-screen max-w-screen flex-col overflow-hidden bg-primary text-text-primary">
               <TopBar />
-              <MobileHeader />
+              {!isDesktop && <MobileHeader key={sessionUserId} />}
               {/* ヘッダーの下に流し込む（ヘッダーや safe-area を隠さない）。 */}
               <OutboxStatusBar placement="inline" />
               <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -119,7 +127,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     aria-hidden
                     className="pointer-events-none fixed inset-x-0 top-14 h-64 bg-[radial-gradient(circle_at_70%_0%,rgba(130,213,170,0.07),transparent_48%)] md:top-[3.75rem]"
                   />
-                  {children}
+                  {content}
                 </main>
               </div>
               {!isGuest ? (

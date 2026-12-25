@@ -29,9 +29,9 @@ function ProjectTasksContent() {
   return <ProjectShell activeView="inbox" projectId={projectId} projectName={project?.name ?? ""} outcome={project?.outcome ?? ""} metadataLoading={!project} canManageInvite={project?.can_manage_invite} statusOptions={project?.status_options}>
     {isDesktop ? <WorkListSurface key={projectId} projectId={projectId} metadataLoading={!project} /> : <div className="space-y-4">
       {createdTask && <TaskCreatedNotice taskId={createdTask.id} taskTitle={createdTask.title} task={createdTask} />}
-      <div className="flex flex-wrap items-center justify-between gap-2"><div aria-label="タスクの絞り込み" className="flex gap-1">{([
+      <div className="flex flex-wrap items-center justify-between gap-2"><div aria-label="タスクの絞り込み" className="flex flex-wrap gap-1">{([
         ["all", "すべて"], ["active", "進行中"], ["done", "完了"],
-      ] as const).map(([value, label]) => <button key={value} aria-label={label + " " + (tasks.error ? "件数未確認" : tasks.loading ? "読み込み中" : counts[value] + "件")} aria-pressed={filter === value} className={`${PROJECT_CONTROL} ${filter === value ? "border-brand bg-sidebar-active text-brand" : ""}`} onClick={() => { setFilter(value); setVisibleCount(20) }}>{label}<span aria-hidden className="text-xs tabular-nums">{tasks.error ? "—" : tasks.loading ? "…" : counts[value]}</span></button>)}</div><Link className={PROJECT_CONTROL} href={projectNewPath(projectId)}>＋ タスク追加</Link></div>
+      ] as const).map(([value, label]) => <button key={value} aria-label={label + " " + (tasks.error ? "件数未確認" : tasks.loading ? "読み込み中" : counts[value] + "件")} aria-pressed={filter === value} className={`${PROJECT_CONTROL} action-compact ${filter === value ? "border-brand bg-sidebar-active text-brand" : ""}`} onClick={() => { setFilter(value); setVisibleCount(20) }}>{label}<span aria-hidden className="text-xs tabular-nums">{tasks.error ? "—" : tasks.loading ? "…" : counts[value]}</span></button>)}</div><Link className="action-primary" href={projectNewPath(projectId)}>＋ タスク追加</Link></div>
       <ProjectCollectionNotice collection={tasks} kind="tasks" />
       {shown.slice(0, visibleCount).map((task) => <ProjectTaskRow key={task.id} task={task} />)}
       {shown.length > visibleCount && <button className={`${PROJECT_CONTROL} w-full`} onClick={() => setVisibleCount((n) => n + 20)}>さらに表示する</button>}

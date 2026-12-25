@@ -1,9 +1,10 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { SheetCreateLink } from "@/components/sheets/SheetCreateLink"
 import { useRouter } from "next/navigation"
-import { FormEvent, KeyboardEvent, useEffect, useId, useRef, useState } from "react"
+import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from "react"
 import { ArrowLeft, Bot, Check, Hash } from "lucide-react"
 import { projectDocumentsPath } from "@/lib/projects/project-view"
 import { createDocument } from "@/lib/api/documents"
@@ -20,7 +21,6 @@ import {
   readSidebarFolders,
   writeDocumentFolderAssignments,
 } from "@/lib/documents/sidebarStorage"
-import { DOCUMENT_BODY_TEMPLATES, documentHeadingTemplate } from "@/lib/documents/body-templates"
 import { DocumentDraftRecovery, type DocumentDraftFields } from "./DocumentDraftRecovery"
 import { DocumentOwner } from "./DocumentOwner"
 import type { OwnedDraft } from "@/lib/documents/unsaved-draft"
@@ -49,9 +49,6 @@ function NewDocumentForm({ initialProjectId = "", returnToProject = false, owner
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const isOffline = useIsOffline()
   const [bodyMode, setBodyMode] = useState<DocumentBodyMode>("write")
-  const templateHelpId = useId()
-  const selectedTemplate = documentHeadingTemplate(excerpt)
-  const canSelectTemplate = !excerpt.trim() || Boolean(selectedTemplate)
 
   const draftKey = projectContext ? `renote:doc-draft:new:project:${initialProjectId}` : "renote:doc-draft:new"
   const { markSaved, draftSaveError } = useUnsavedChangesGuard(dirty, draftKey, {
@@ -177,7 +174,7 @@ function NewDocumentForm({ initialProjectId = "", returnToProject = false, owner
   return (
     <main className="mx-auto w-full max-w-5xl px-5 py-5 md:px-8">
       {recoverable && <DocumentDraftRecovery savedAt={recoverable.savedAt} onRestore={restoreDraft} onDiscard={() => { clearUnsavedDraft(draftKey); setRecoverable(null) }} />}
-      {draftSaveError && <p role="alert" className="my-4 text-sm text-status-failed">端末に書きかけを保存できません。画面を閉じる前に保存してください。</p>}
+      {draftSaveError && <p role="alert" className="my-4 text-sm text-status-failed">端末に書きかけを保存できません。画面を閉じる前に「作成する」を押してください。</p>}
       <form inert={Boolean(recoverable)} onKeyDown={handleInputKeyDown} onSubmit={handleSubmit}>
         <div className="flex flex-col gap-3 border-b border-border-default pb-4 sm:flex-row sm:items-center sm:justify-between">
           <Link
@@ -189,7 +186,7 @@ function NewDocumentForm({ initialProjectId = "", returnToProject = false, owner
           </Link>
           <div className="flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto">
             <button
-              className="hidden h-10 items-center justify-center gap-2 rounded-md border border-border-default px-3 text-sm font-semibold text-text-muted opacity-70 sm:inline-flex"
+              className="action-secondary hidden sm:inline-flex"
               disabled
               type="button"
             >
@@ -230,13 +227,13 @@ function NewDocumentForm({ initialProjectId = "", returnToProject = false, owner
               </select>
             </label>
             <button
-              className="inline-flex h-11 items-center justify-center gap-2 rounded-md bg-brand px-4 text-sm font-semibold text-brand-foreground md:h-10 transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-50"
+              aria-busy={submitting}
+              className="action-primary max-md:hidden"
               disabled={submitting || isOffline}
               title={isOffline ? OFFLINE_ACTION_REASON : undefined}
               type="submit"
             >
-              <Check className="h-4 w-4" />
-              作成する
+              <ActionLabel busy={submitting} pendingText="作成中…" icon={<Check className="h-4 w-4" />}>作成する</ActionLabel>
             </button>
             {isOffline ? (
               <p className="w-full text-xs text-text-muted md:w-auto" role="status">{OFFLINE_ACTION_REASON}</p>
@@ -259,21 +256,6 @@ function NewDocumentForm({ initialProjectId = "", returnToProject = false, owner
             <SlideUrlField disabled={submitting} onChange={(v) => { setSlideUrl(v); setDirty(true) }} onError={setError} value={slideUrl} />
           </div>
 
-          <label className="mt-6 grid gap-2 text-sm font-semibold text-text-secondary">
-            空の見出しから始める
-            <select aria-label="空の見出しから始める" aria-describedby={templateHelpId} className="min-h-11 w-full min-w-0 rounded-lg border border-border-default bg-card px-3 text-base font-normal text-text-primary outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:opacity-50" disabled={!canSelectTemplate || submitting} value={canSelectTemplate ? selectedTemplate?.id ?? "" : "editing"} onChange={event => {
-              if (!canSelectTemplate || submitting) return
-              const template = DOCUMENT_BODY_TEMPLATES.find(item => item.id === event.target.value)
-              if (event.target.value && !template) return
-              setExcerpt(template?.body ?? ""); setDirty(true)
-            }}>
-              <option value="">見出しなし</option>
-              {!canSelectTemplate && <option value="editing" disabled>本文を編集中</option>}
-              {DOCUMENT_BODY_TEMPLATES.map(template => <option key={template.id} value={template.id}>{template.name}</option>)}
-            </select>
-          </label>
-          <p id={templateHelpId} className="mt-2 text-xs leading-5 text-text-muted">見出しだけの間は選び直せます。本文を書き始めると変更できません。入力を見出しだけに戻すと、再び選べます。</p>
-
           <DocumentBodyEditor
             mode={bodyMode}
             onModeChange={setBodyMode}
@@ -294,6 +276,7 @@ function NewDocumentForm({ initialProjectId = "", returnToProject = false, owner
 
         <DocumentEditToolbar
           saveDisabled={isOffline}
+          submitLabel="作成する"
           formattingDisabled={bodyMode === "preview"}
           onChange={(v) => { setExcerpt(v); setDirty(true) }}
           submitting={submitting}

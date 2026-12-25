@@ -1,7 +1,6 @@
 "use client"
 import { useState, useSyncExternalStore } from "react"
 import { passkeysSupported } from "@/lib/bot/passkeys"
-import { BOT_BUTTON } from "@/lib/bot/contracts"
 const subscribe = () => () => {}
 export function usePasskeySupport() {
   return useSyncExternalStore(subscribe, passkeysSupported, () => false)
@@ -15,7 +14,7 @@ export function PasskeyBrowserHelp({ path }: { path: string }) {
       </p>
       <button
         type="button"
-        className={`${BOT_BUTTON} border border-border-default hover:bg-hover`}
+        className="action-secondary"
         onClick={() => {
           void (async () => {
             try {

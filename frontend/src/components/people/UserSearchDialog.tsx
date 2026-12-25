@@ -1,5 +1,7 @@
 "use client"
 
+import { LoadingRows } from "@/components/common/LoadingRows"
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import { useEffect, useState } from "react"
 import { Search, UserPlus, X } from "lucide-react"
 import { createFollow, searchFollowCandidates } from "@/lib/api/follows"
@@ -80,7 +82,7 @@ export function UserSearchDialog({ onClose, onFollowed }: UserSearchDialogProps)
           </div>
           <button
             aria-label="Close search dialog"
-            className="grid h-8 w-8 place-items-center rounded-md text-text-muted transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+            className="action-icon"
             onClick={onClose}
             type="button"
           >
@@ -112,7 +114,7 @@ export function UserSearchDialog({ onClose, onFollowed }: UserSearchDialogProps)
                 @ユーザー名 または ユーザーID（rn_…）を2文字以上入力してください
               </p>
             ) : loading ? (
-              <p className="px-3 py-8 text-center text-sm text-text-muted">検索中...</p>
+              <LoadingRows label="検索中..." rows={2} className="px-3 py-8" />
             ) : results.length === 0 ? (
               <p className="px-3 py-8 text-center text-sm text-text-muted">
                 見つかりません。メールアドレスでは検索できません。
@@ -136,13 +138,13 @@ export function UserSearchDialog({ onClose, onFollowed }: UserSearchDialogProps)
                       </span>
                     </span>
                     <button
-                      className="inline-flex h-8 items-center gap-1.5 rounded-md bg-brand px-3 text-xs font-semibold text-brand-foreground transition-colors hover:bg-brand-hover disabled:opacity-40"
+                      aria-busy={busyPublicId !== null && busyPublicId === person.public_id}
+                      className="action-primary action-compact"
                       disabled={!person.public_id || busyPublicId === person.public_id}
                       onClick={() => void followPerson(person)}
                       type="button"
                     >
-                      <UserPlus className="h-3.5 w-3.5" />
-                      {busyPublicId === person.public_id ? "処理中…" : "フォロー"}
+                      <ActionLabel busy={busyPublicId !== null && busyPublicId === person.public_id} pendingText="処理中…" icon={<UserPlus className="h-3.5 w-3.5" />}>フォロー</ActionLabel>
                     </button>
                   </div>
                 ))}
@@ -158,7 +160,7 @@ export function UserSearchDialog({ onClose, onFollowed }: UserSearchDialogProps)
 
           <div className="flex justify-end">
             <button
-              className="inline-flex h-10 items-center rounded-lg border border-border-default px-4 text-sm font-medium text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
+              className="action-secondary"
               onClick={onClose}
               type="button"
             >

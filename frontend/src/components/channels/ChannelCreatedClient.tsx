@@ -48,7 +48,7 @@ export function ChannelCreatedClient({ channel }: { channel: Channel }) {
       </section>
 
       <Link
-        className="mt-6 inline-flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-brand text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover"
+        className="action-primary mt-6 w-full"
         href={`/channels/${channel.slug}/focus`}
       >
         <Timer aria-hidden className="h-4 w-4" />
@@ -57,7 +57,7 @@ export function ChannelCreatedClient({ channel }: { channel: Channel }) {
 
       <section className="mt-8">
         <h2 className="text-sm font-semibold text-text-primary">仲間を招待する</h2>
-        <ChannelInviteShareRow slug={channel.slug} />
+        <ChannelInviteShareRow slug={channel.slug} visibility={channel.visibility} />
         <Link
           className="mt-5 inline-flex w-full justify-center text-sm font-semibold text-text-secondary transition-colors hover:text-text-primary"
           href={`/channels/${channel.slug}`}

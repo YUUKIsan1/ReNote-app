@@ -1,5 +1,7 @@
 "use client"
 
+import { LoadingRows } from "@/components/common/LoadingRows"
+import { RetryLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useSearchParams } from "next/navigation"
 import { useTaskCreationKey } from "@/lib/tasks/use-task-creation-key"
@@ -13,13 +15,14 @@ import { PROJECTS_CHANGED_EVENT } from "@/lib/projects/events"
 import { projectLoadErrorMessage } from "@/lib/projects/project-error"
 import { trackProjectRevisited } from "@/lib/product-events"
 import { createSupabaseBrowserClient } from "@/lib/supabase/client"
+import { useDocumentListRevision } from "@/lib/documents/events"
 import { useTaskListRevision } from "@/lib/tasks/use-task-list-revision"
 import { ProjectLoadError } from "./ProjectLoadError"
 import type { DocumentItem } from "@/types/document"
 import type { ProjectDetail } from "@/types/project"
 import type { Task } from "@/types/task"
 
-export const PROJECT_CONTROL = "inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-lg border border-border-default px-3 text-sm font-medium text-text-primary hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+export const PROJECT_CONTROL = "action-secondary"
 export type ProjectCollection<T> = { items: T[]; loading: boolean; error: "access" | "temporary" | "created" | null }
 type ProjectData = {
   projectId: string; owner: string; collectionsEnabled: boolean; project: ProjectDetail | null; error: string | null
@@ -51,7 +54,7 @@ function ProjectOwner({ projectId, children, requireCollections }: { projectId: 
       .catch(() => { if (active && !changed) setOwner(null) })
     return () => { active = false; data.subscription.unsubscribe() }
   }, [])
-  if (owner === undefined) return <p role="status" className="p-4 text-sm text-text-secondary">ログイン状態を確認中…</p>
+  if (owner === undefined) return <LoadingRows label="ログイン状態を確認中…" className="p-4" />
   if (!owner) return <ProjectLoadError message="ログイン状態を確認できません。ログインし直してから開いてください。" />
   return <OwnedProject key={`${owner}:${projectId}`} owner={owner} projectId={projectId} requireCollections={requireCollections}>{children}</OwnedProject>
 }
@@ -102,6 +105,7 @@ function OwnedProject({ owner, projectId, children, requireCollections }: { owne
   const [documents, setDocuments] = useState<ProjectCollection<DocumentItem>>({ items: [], loading: true, error: null })
   const [attempt, setAttempt] = useState(0)
   const revision = useTaskListRevision()
+  const documentRevision = useDocumentListRevision()
   const tracked = useRef(false)
   const accessVersion = useRef(0)
   const completedCreation = useRef<string | null>(null)
@@ -164,15 +168,15 @@ function OwnedProject({ owner, projectId, children, requireCollections }: { owne
       return { items: page.documents.filter(item => item.project?.id === projectId), next_cursor: page.next_cursor }
     }, () => active && accessVersion.current === version, setDocuments)
     return () => { active = false }
-  }, [owner, projectId, attempt, collectionsEnabled])
+  }, [owner, projectId, attempt, documentRevision, collectionsEnabled])
   const retry = () => { setMetadata((previous) => ({ ...previous, error: null })); setAttempt((n) => n + 1) }
   async function saveProject(patch: Parameters<typeof updateProject>[1]) {
     const project = await updateProject(projectId, patch, owner)
     if (project.id !== projectId) throw new Error("Project mismatch")
     setMetadata({ project, error: null })
   }
-  if (metadata.error && !metadata.project) return <div><ProjectLoadError message={metadata.error} /><div className="px-4 text-center"><button className={PROJECT_CONTROL} onClick={retry}>再取得する</button></div></div>
-  if (!metadata.project) return <div role="status" aria-label="プロジェクト情報を読み込み中" className="mx-auto max-w-[1120px] space-y-4 p-4"><p className="text-sm text-text-muted">プロジェクトを読み込み中…</p><div aria-hidden className="h-24 animate-pulse rounded-lg bg-card" /><div aria-hidden className="h-40 animate-pulse rounded-lg bg-card" /></div>
+  if (metadata.error && !metadata.project) return <div><ProjectLoadError message={metadata.error} /><div className="px-4 text-center"><button className={PROJECT_CONTROL} onClick={retry}><RetryLabel /></button></div></div>
+  if (!metadata.project) return <LoadingRows label="プロジェクトを読み込み中…" className="mx-auto max-w-[1120px] p-4" />
   return <Context.Provider value={{ projectId, owner, collectionsEnabled, ...metadata, tasks, documents, retry, saveProject }}>{children}</Context.Provider>
 }
 
@@ -182,8 +186,8 @@ export function ProjectCollectionNotice({ collection, kind }: { collection: Proj
     <p>{kind === "documents" ? "このプロジェクトのドキュメントを表示する権限がないか、プロジェクトが削除されています。ドキュメント一覧はプロジェクトのオーナーのみ表示できます。" : "このプロジェクトのタスクを表示できません。アクセス権を確認してください。"}</p>
     <Link className={PROJECT_CONTROL} href="/projects?view=list">プロジェクト一覧へ戻る</Link>
   </div>
-  if (collection.error === "created") return <div role="alert" className="space-y-3 text-sm text-text-secondary"><p>追加したタスクをまだ一覧に表示できません。取得済みのタスクは残しています。</p><button className={PROJECT_CONTROL} onClick={retry}>追加したタスクを再取得</button></div>
-  if (collection.error) return <div role="alert" className="space-y-3 text-sm text-text-secondary"><p>一覧を取得できません。通信状態を確認して、もう一度お試しください。</p><button className={PROJECT_CONTROL} onClick={retry}>一覧を再取得</button></div>
-  if (collection.loading) return <p role="status" className="text-sm text-text-muted">読み込み中…</p>
+  if (collection.error === "created") return <div role="alert" className="space-y-3 text-sm text-text-secondary"><p>追加したタスクをまだ一覧に表示できません。取得済みのタスクは残しています。</p><button className={PROJECT_CONTROL} onClick={retry}><RetryLabel /></button></div>
+  if (collection.error) return <div role="alert" className="space-y-3 text-sm text-text-secondary"><p>一覧を取得できません。通信状態を確認して、もう一度お試しください。</p><button className={PROJECT_CONTROL} onClick={retry}><RetryLabel /></button></div>
+  if (collection.loading && !collection.items.length) return <LoadingRows label="読み込み中…" />
   return null
 }

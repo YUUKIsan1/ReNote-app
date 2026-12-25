@@ -68,7 +68,9 @@ describe("Project mobile density user paths", () => {
       shell,
       /activeTab === "outputs"[\s\S]*?<ProjectDocumentCreate projectId=\{projectId\} \/>/,
     )
-    assert.match(sheet, /Drawer.Trigger className="[^"\n]*min-h-12/)
+    assert.match(sheet, /Drawer.Trigger className="action-primary/)
+    const styles = readFileSync(new URL("../../app/globals.css", import.meta.url), "utf8")
+    assert.match(styles, /:is\(\.action-primary,[^{]+\{[^}]*\bmin-h-12\b/)
     assert.match(documents, /\{embedded \? null : \([\s\S]*?<DocumentCreateLink/)
   })
 

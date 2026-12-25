@@ -104,10 +104,62 @@ export function googleCalendarCallbackNotice(reason: string | string[] | undefin
   }
 }
 
+const GOOGLE_CALENDAR_EVENTS_SCOPE = "https://www.googleapis.com/auth/calendar.events"
+export const GOOGLE_CALENDAR_SETTINGS_HREF = "/settings/calendar#google-calendar"
+export const GOOGLE_CALENDAR_CHECK_FAILED = "Google カレンダーの接続を確認できませんでした"
+
+export type GoogleCalendarCalendarNotice =
+  | { kind: "link"; href: string; label: string }
+  | { kind: "retry"; label: string }
+
+type CalendarConnection = {
+  connected: boolean
+  scope?: string | null
+  last_sync_error?: string | null
+}
+
+export function googleCalendarHasWriteScope(scope: string | null | undefined) {
+  return (scope ?? "").split(/\s+/).includes(GOOGLE_CALENDAR_EVENTS_SCOPE)
+}
+
+export function googleCalendarCalendarNotices(
+  connection?: CalendarConnection | null,
+  error?: string | null,
+): GoogleCalendarCalendarNotice[] {
+  if (!connection) {
+    if (error) return [{ kind: "retry", label: GOOGLE_CALENDAR_CHECK_FAILED }]
+    return []
+  }
+  if (!connection.connected) {
+    return [{ kind: "link", href: GOOGLE_CALENDAR_SETTINGS_HREF, label: "Google カレンダーを接続 →" }]
+  }
+
+  const notices: GoogleCalendarCalendarNotice[] = []
+  if (connection.last_sync_error) {
+    notices.push({
+      kind: "link",
+      href: GOOGLE_CALENDAR_SETTINGS_HREF,
+      label: "Google カレンダーの予定を取得できません。再接続してください →",
+    })
+  }
+  if (!googleCalendarHasWriteScope(connection.scope)) {
+    notices.push({
+      kind: "link",
+      href: GOOGLE_CALENDAR_SETTINGS_HREF,
+      label: "Google カレンダーへの書き戻しには再接続が必要です →",
+    })
+  }
+  return notices
+}
+
 export function calendarUrlAfterNotice(href: string): string | null {
   const url = new URL(href)
   const reasons = url.searchParams.getAll("google_calendar")
-  if (url.pathname !== "/calendar" || reasons.length !== 1 || !googleCalendarCallbackNotice(reasons[0])) return null
+  if (
+    (url.pathname !== "/calendar" && url.pathname !== "/settings/calendar")
+    || reasons.length !== 1
+    || !googleCalendarCallbackNotice(reasons[0])
+  ) return null
   url.searchParams.delete("google_calendar")
   return url.pathname + url.search + url.hash
 }

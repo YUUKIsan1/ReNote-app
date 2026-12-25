@@ -1,11 +1,13 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import { ActionGlass } from "@/components/glass/Glass"
 import Link from "next/link"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { CalendarPlus, Check, ChevronDown, Clock } from "lucide-react"
 import { chooseCalendarEventSlot, fetchCalendar, respondToCalendarEvent, updateCalendarEvent } from "@/lib/api/calendar"
 import { fetchTasks, transitionTask } from "@/lib/api/tasks"
+import { useDocumentListRevision } from "@/lib/documents/events"
 import { useTaskListRevision } from "@/lib/tasks/use-task-list-revision"
 import { fetchDocuments } from "@/lib/api/documents"
 import { filterTodayShipments, type TodayShipmentRow } from "@/lib/home/today-shipments"
@@ -55,6 +57,7 @@ function sortByTime<T extends { scheduled_at: string | null }>(items: T[]) {
 
 export function TodayHome() {
   const taskListRevision = useTaskListRevision()
+  const documentListRevision = useDocumentListRevision()
   const today = useMemo(() => new Date(), [])
   const todayKey = dayKey(today)
   const googleCalendarVisible = useGoogleCalendarVisibility()
@@ -240,6 +243,15 @@ export function TodayHome() {
     return () => { active = false }
   }, [taskListRevision])
 
+  useEffect(() => {
+    if (documentListRevision === 0) return
+    let active = true
+    fetchDocuments({ ship_on: "today", closed: "exclude", limit: 30 })
+      .then((documents) => { if (active) setShipments(filterTodayShipments(documents, today)) })
+      .catch(() => { /* Keep the last known list; the change itself was saved. */ })
+    return () => { active = false }
+  }, [documentListRevision, today])
+
   function openEditEvent(event: CalendarEventItem) {
     if (event.source === "google_calendar") {
       setViewingGoogleEvent(event)
@@ -367,14 +379,14 @@ export function TodayHome() {
         </div>
         <div className="flex items-center gap-2">
           <Link
-            className="inline-flex h-11 items-center md:h-9 gap-1.5 rounded-md bg-brand px-3 text-sm font-semibold text-white transition-colors hover:bg-brand-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+            className="action-primary action-compact"
             href={`/calendar/events/new?date=${todayKey}`}
           >
             <CalendarPlus aria-hidden className="h-4 w-4" />
             予定を追加
           </Link>
           <Link
-            className="inline-flex h-11 items-center md:h-9 rounded-md border border-border-default px-3 text-sm font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+            className="action-secondary action-compact"
             href={`/calendar?date=${todayKey}`}
           >
             カレンダーで開く
@@ -478,7 +490,7 @@ export function TodayHome() {
               <p className="text-sm text-text-muted">今日の作業はまだありません。</p>
               <Link
                 data-glass-host=""
-                className="glass-action mt-4 h-11 px-5 text-sm"
+                className="action-primary glass-action mt-4"
                 href="/tasks/new"
               >
                 <ActionGlass />
@@ -592,14 +604,14 @@ function TaskRow({
         </p>
       </div>
       <button
+        aria-busy={completing}
         aria-label={`${task.title} を完了する`}
-        className="inline-flex h-11 shrink-0 items-center gap-1 rounded-md bg-brand px-2.5 text-xs font-semibold text-white md:h-8 transition-colors hover:bg-brand-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:opacity-50"
+        className="action-primary shrink-0 action-compact"
         disabled={completing}
         onClick={onComplete}
         type="button"
       >
-        <Check aria-hidden className="h-3.5 w-3.5" />
-        {completing ? "完了中…" : "完了する"}
+        <ActionLabel busy={completing} pendingText="完了中…" icon={<Check aria-hidden className="h-3.5 w-3.5" />}>完了する</ActionLabel>
       </button>
     </div>
   )

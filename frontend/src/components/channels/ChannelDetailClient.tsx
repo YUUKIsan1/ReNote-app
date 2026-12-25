@@ -1,18 +1,21 @@
 "use client"
 
+import { ActionSpinner } from "@/components/common/ActionFeedback"
 import Link from "next/link"
-import { useParams, useSearchParams } from "next/navigation"
+import { useParams, useRouter, useSearchParams } from "next/navigation"
 import { useEffect, useMemo, useState } from "react"
 import { Hash, Search, Send, Settings, Timer, Trash2, UserPlus, Users } from "lucide-react"
 import { ChannelCreatedClient } from "@/components/channels/ChannelCreatedClient"
 import { ChannelInviteShareRow } from "@/components/channels/ChannelInviteShareRow"
 import { ChannelScreenHeader } from "@/components/channels/ChannelScreenHeader"
 import { PageLoading } from "@/components/common/PageLoading"
+import { useConfirmDialog } from "@/components/common/ConfirmDialogProvider"
 import {
   addChannelMember,
   fetchChannel,
   fetchChannelMembers,
   fetchChannelMemos,
+  leaveChannel,
   removeChannelMember,
 } from "@/lib/api/channels"
 import { createMemo } from "@/lib/api/memos"
@@ -110,7 +113,7 @@ export function ChannelDetailClient() {
 
   if (!channel) {
     return (
-      <main className="mx-auto w-full max-w-6xl px-5 py-6 md:px-8">
+      <main className="mx-auto w-full max-w-6xl px-5 py-6 pb-28 md:px-8 md:pb-6">
         <ChannelScreenHeader backHref="/channels" backLabel="Channelへ戻る" title="Channel" />
         <p className="mt-8 rounded-lg border border-border-default bg-card p-8 text-center text-sm text-text-muted">
           {error ?? "チャンネルが見つかりません"}
@@ -122,21 +125,21 @@ export function ChannelDetailClient() {
   const activeMembers = focusState?.active_members ?? []
 
   return (
-    <main className="mx-auto w-full max-w-6xl px-5 py-6 md:px-8">
+    <main className="mx-auto w-full max-w-6xl px-5 py-6 pb-28 md:px-8 md:pb-6">
       <ChannelScreenHeader
         actions={
           <>
             {channel.current_user_role === "owner" && (
               <Link
                 aria-label="チャンネルを編集"
-                className="grid h-10 w-10 place-items-center rounded-md border border-border-default text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
+                className="action-icon"
                 href={`/channels/${channel.slug}/edit`}
               >
                 <Settings aria-hidden className="h-4 w-4" />
               </Link>
             )}
             <Link
-              className="inline-flex h-10 items-center gap-2 rounded-md bg-brand px-3 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover"
+              className="action-primary"
               href={`/channels/${channel.slug}/focus`}
             >
               <Timer aria-hidden className="h-4 w-4" />
@@ -211,13 +214,14 @@ export function ChannelDetailClient() {
                 value={composerText}
               />
               <button
+                aria-busy={posting}
                 aria-label="一言を送る"
-                className="grid h-11 w-11 shrink-0 place-items-center rounded-md bg-brand md:h-9 md:w-9 text-brand-foreground transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-40"
+                className="action-icon-primary shrink-0"
                 disabled={!composerText.trim() || posting}
                 onClick={() => void handlePost()}
                 type="button"
               >
-                <Send aria-hidden className="h-4 w-4" />
+                {posting ? <ActionSpinner /> : <Send aria-hidden className="h-4 w-4" />}
               </button>
             </div>
             <p className="mt-2 px-1 text-[11px] text-text-muted">⌘/Ctrl + Enter で送る</p>
@@ -283,7 +287,10 @@ function ChannelMembersPanel({
 }) {
   const [query, setQuery] = useState("")
   const [results, setResults] = useState<Person[]>([])
+  const router = useRouter()
+  const confirmLeave = useConfirmDialog()
   const [savingId, setSavingId] = useState<string | null>(null)
+  const [leaving, setLeaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -315,6 +322,26 @@ function ChannelMembersPanel({
       setError("メンバーを追加できませんでした")
     } finally {
       setSavingId(null)
+    }
+  }
+
+  async function leave() {
+    if (leaving) return
+    const confirmed = await confirmLeave({
+      title: "このChannelから退出しますか？",
+      description: "退出しても、これまでの投稿はChannelに残ります。",
+      confirmLabel: "退出する",
+    })
+    if (!confirmed) return
+    setLeaving(true)
+    setError(null)
+    try {
+      await leaveChannel(channel.slug)
+      router.push("/channels")
+    } catch (leaveError) {
+      console.error("[channels] failed to leave channel", leaveError)
+      setError("退出できませんでした")
+      setLeaving(false)
     }
   }
 
@@ -360,13 +387,14 @@ function ChannelMembersPanel({
             </div>
             {channel.current_user_role === "owner" && membership.role !== "owner" && (
               <button
+                aria-busy={savingId === membership.user.id}
                 aria-label={`${membership.user.display_name ?? membership.user.username}を削除`}
-                className="grid h-11 w-11 place-items-center rounded-md text-text-muted transition-colors hover:bg-primary hover:text-status-failed md:h-7 md:w-7 disabled:opacity-40"
+                className="action-icon-danger"
                 disabled={savingId === membership.user.id}
                 onClick={() => void removeMember(membership)}
                 type="button"
               >
-                <Trash2 aria-hidden className="h-3.5 w-3.5" />
+                {savingId === membership.user.id ? <ActionSpinner /> : <Trash2 aria-hidden className="h-3.5 w-3.5" />}
               </button>
             )}
           </div>
@@ -375,7 +403,26 @@ function ChannelMembersPanel({
 
       {channel.current_user_role === "owner" && (
         <div className="mt-4 border-t border-border-default pt-1">
-          <ChannelInviteShareRow slug={channel.slug} />
+          <ChannelInviteShareRow slug={channel.slug} visibility={channel.visibility} />
+        </div>
+      )}
+
+      {channel.current_user_role === "member" && (
+        <div className="mt-4 border-t border-border-default pt-4">
+          <button
+            aria-busy={leaving}
+            className="action-secondary w-full"
+            disabled={leaving}
+            onClick={() => void leave()}
+            type="button"
+          >
+            {leaving ? "退出中…" : "退出する"}
+          </button>
+          {error && (
+            <p className="mt-2 text-xs text-status-failed" role="alert">
+              {error}
+            </p>
+          )}
         </div>
       )}
 

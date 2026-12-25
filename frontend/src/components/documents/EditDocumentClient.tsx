@@ -1,9 +1,10 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { DocumentSheetClient } from "@/components/sheets/DocumentSheetClient"
 import { useRouter } from "next/navigation"
-import { FormEvent, useEffect, useRef, useState } from "react"
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react"
 import { ArrowLeft, Bot, Check, Hash } from "lucide-react"
 import { fetchDocument, updateDocument } from "@/lib/api/documents"
 import { ApiException } from "@/lib/api/client"
@@ -20,12 +21,21 @@ import { clearUnsavedDraft, DocumentEditToolbar, readUnsavedDraftRecord, useUnsa
 import type { DocumentType, DocumentDetail } from "@/types/document"
 import type { Project } from "@/types/project"
 import { PageLoading } from "@/components/common/PageLoading"
+import { useConfirmDialog } from "@/components/common/ConfirmDialogProvider"
+import { useTaskDetailCloseGuard } from "@/components/tasks/TaskDetailDialog"
+import { usePopupEditGuard } from "@/lib/navigation/use-popup-edit-guard"
 
-type EditDocumentProps = { documentId: string; projectContextId?: string }
-export function EditDocumentClient(props: EditDocumentProps) {
+type EditDocumentProps = {
+  documentId: string
+  projectContextId?: string
+  /** Set inside DocumentPopup: saving and cancelling return to the detail instead of navigating. */
+  popup?: { onCancel: () => void; onSaved: (document: DocumentDetail) => void }
+}
+export function EditDocumentClient({ owner: knownOwner, ...props }: EditDocumentProps & { owner?: string }) {
+  if (knownOwner) return <EditDocumentForm key={`${knownOwner}:${props.documentId}`} {...props} owner={knownOwner} />
   return <DocumentOwner>{owner => <EditDocumentForm key={`${owner}:${props.documentId}`} {...props} owner={owner} />}</DocumentOwner>
 }
-function EditDocumentForm({ documentId, projectContextId, owner }: EditDocumentProps & { owner: string }) {
+function EditDocumentForm({ documentId, projectContextId, owner, popup }: EditDocumentProps & { owner: string }) {
   const router = useRouter()
   const [isSheet, setIsSheet] = useState(false)
   const [title, setTitle] = useState("")
@@ -64,7 +74,23 @@ function EditDocumentForm({ documentId, projectContextId, owner }: EditDocumentP
     slideUrl,
     shipOn,
     baseUpdatedAt,
-  }, owner)
+  }, owner, !popup)
+  usePopupEditGuard(Boolean(popup) && dirty)
+  const confirm = useConfirmDialog()
+  const confirmLeave = useCallback(() => {
+    if (saveInFlight.current) return false
+    if (!dirty) return true
+    return confirm({
+      title: "編集を終了しますか？",
+      description: draftSaveError
+        ? "保存していない変更は失われます。端末にも書きかけを残せていません。"
+        : "変更はまだ保存されていません。書きかけはこの端末に残り、次に編集を開いたときに復元できます。",
+      confirmLabel: "保存せずに終了",
+    })
+  }, [confirm, dirty, draftSaveError])
+  useTaskDetailCloseGuard(confirmLeave, submitting)
+  const popupHeading = useRef<HTMLHeadingElement>(null)
+  useEffect(() => { if (!loading) popupHeading.current?.focus() }, [loading])
 
   useEffect(() => {
     let active = true
@@ -193,6 +219,10 @@ function EditDocumentForm({ documentId, projectContextId, owner }: EditDocumentP
       }, owner)
       markSaved()
       clearUnsavedDraft(draftKey)
+      if (popup) {
+        popup.onSaved(document)
+        return
+      }
       const contextQuery = projectContextId ? `?project_id=${encodeURIComponent(projectContextId)}` : ""
       router.push(`/documents/${document.id}${contextQuery}`)
     } catch (updateError) {
@@ -213,14 +243,16 @@ function EditDocumentForm({ documentId, projectContextId, owner }: EditDocumentP
 
   if (isSheet) return <DocumentSheetClient documentId={documentId} projectId={projectContextId} />
 
+  const Root = popup ? "div" : "main"
   return (
-    <main className="mx-auto w-full max-w-5xl px-5 py-5 md:px-8">
+    <Root className={popup ? undefined : "mx-auto w-full max-w-5xl px-5 py-5 md:px-8"}>
+      {popup && <h2 className="sr-only" ref={popupHeading} tabIndex={-1}>ドキュメントを編集</h2>}
       {recoverable && <DocumentDraftRecovery savedAt={recoverable.savedAt} newer={Boolean(serverUpdatedAt && recoverable.value.baseUpdatedAt !== serverUpdatedAt)} onRestore={restoreDraft} onDiscard={() => { clearUnsavedDraft(draftKey); setRecoverable(null) }} />}
       {draftSaveError && <p role="alert" className="my-4 text-sm text-status-failed">端末に書きかけを保存できません。画面を閉じる前に保存してください。</p>}
       {conflict && <p role="alert" className="my-4 rounded-lg border border-status-failed/30 bg-status-failed/10 p-4 text-sm text-status-failed">{error}</p>}
       {conflict && <section aria-label="保存競合の確認" className="my-4 space-y-4 rounded-lg border border-border-default bg-card p-4 text-sm">
         <p className="leading-6 text-text-secondary">最新と手元の内容を見比べて、下の編集欄を修正してください。確認後も、保存ボタンを押すまではサーバーの内容を変更しません。</p>
-        <button type="button" className="min-h-11 rounded-md border border-border-default px-3 text-text-primary hover:bg-hover disabled:opacity-50" disabled={readingLatest || isOffline} onClick={() => void readLatest()}>{readingLatest ? "最新を確認しています…" : "最新をこの画面で確認"}</button>
+        <button aria-busy={readingLatest} type="button" className="action-secondary" disabled={readingLatest || isOffline} onClick={() => void readLatest()}><ActionLabel busy={readingLatest} pendingText="確認中…">最新をこの画面で確認</ActionLabel></button>
         {reviewError && <p role="alert" className="text-status-failed">{reviewError}</p>}
         {latestForReview && <div className="space-y-3">
           <h2 className="font-semibold text-text-primary">保存済みの最新の内容</h2>
@@ -233,21 +265,30 @@ function EditDocumentForm({ documentId, projectContextId, owner }: EditDocumentP
           </dl>
           <label className="block text-text-secondary">最新の本文<textarea aria-label="最新の本文" readOnly className="mt-2 min-h-32 max-h-64 w-full rounded-md border border-border-default bg-card p-3 text-base text-text-primary" value={latestForReview.body ?? ""} /></label>
           <p className="leading-6 text-text-secondary">次の操作は手元のタイトル・本文・属性を残したまま、保存の基準をこの版に更新します。その後の「保存」で編集欄の内容に置き換えます。もう一度更新があれば再び競合を確認します。</p>
-          <button type="button" className="min-h-11 rounded-md bg-brand px-3 font-semibold text-brand-foreground hover:bg-brand-hover disabled:opacity-50" disabled={readingLatest} onClick={acknowledgeLatest}>この版を確認して編集を続ける</button>
+          <button type="button" className="action-primary" disabled={readingLatest} onClick={acknowledgeLatest}>この版を確認して編集を続ける</button>
         </div>}
       </section>}
       <form inert={Boolean(recoverable)} onSubmit={handleSubmit}>
         <div className="flex flex-col gap-3 border-b border-border-default pb-4 sm:flex-row sm:items-center sm:justify-between">
-          <Link
+          {popup ? <button
+            className="inline-flex h-11 items-center gap-2 self-start rounded-md px-2 text-sm font-semibold text-text-secondary md:h-10 transition-colors hover:bg-hover hover:text-text-primary disabled:opacity-50"
+            disabled={submitting}
+            onClick={async () => { if (await confirmLeave()) popup.onCancel() }}
+            type="button"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            詳細に戻る
+          </button> : <Link
             className="inline-flex h-11 items-center gap-2 rounded-md px-2 text-sm font-semibold text-text-secondary md:h-10 transition-colors hover:bg-hover hover:text-text-primary"
+            data-task-popup="false"
             href={projectContextId ? `/documents/${documentId}?project_id=${encodeURIComponent(projectContextId)}` : `/documents/${documentId}`}
           >
             <ArrowLeft className="h-4 w-4" />
             {projectContextId ? "プロジェクトのドキュメント" : "ドキュメント"}
-          </Link>
+          </Link>}
           <div className="flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto">
             <button
-              className="hidden h-10 items-center justify-center gap-2 rounded-md border border-border-default px-3 text-sm font-semibold text-text-muted opacity-70 sm:inline-flex"
+              className="action-secondary hidden sm:inline-flex"
               disabled
               type="button"
             >
@@ -284,13 +325,13 @@ function EditDocumentForm({ documentId, projectContextId, owner }: EditDocumentP
               </select>
             </label>
             <button
-              className="inline-flex h-11 items-center justify-center gap-2 rounded-md bg-brand px-4 text-sm font-semibold text-brand-foreground md:h-10 transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-50"
+              aria-busy={submitting}
+              className="action-primary"
               disabled={submitting || isOffline || conflict}
               title={isOffline ? OFFLINE_ACTION_REASON : undefined}
               type="submit"
             >
-              <Check className="h-4 w-4" />
-              保存
+              <ActionLabel busy={submitting} pendingText="保存中…" icon={<Check className="h-4 w-4" />}>保存</ActionLabel>
             </button>
             {isOffline ? (
               <p className="w-full text-xs text-text-muted md:w-auto" role="status">{OFFLINE_ACTION_REASON}</p>
@@ -298,7 +339,7 @@ function EditDocumentForm({ documentId, projectContextId, owner }: EditDocumentP
           </div>
         </div>
 
-        <article className="mx-auto mt-6 max-w-3xl pb-[calc(8.5rem+env(safe-area-inset-bottom))] md:mt-10 md:pb-0">
+        <article className={`mx-auto mt-6 max-w-3xl md:pb-0 ${popup ? "pb-6 md:mt-8" : "pb-[calc(8.5rem+env(safe-area-inset-bottom))] md:mt-10"}`}>
           <label className="block">
             <span className="sr-only">タイトル</span>
             <input
@@ -343,6 +384,7 @@ function EditDocumentForm({ documentId, projectContextId, owner }: EditDocumentP
         )}
 
         <DocumentEditToolbar
+          inDialog={Boolean(popup)}
           saveDisabled={isOffline || conflict}
           formattingDisabled={bodyMode === "preview"}
           onChange={(v) => { setExcerpt(v); setDirty(true) }}
@@ -351,6 +393,6 @@ function EditDocumentForm({ documentId, projectContextId, owner }: EditDocumentP
           value={excerpt}
         />
       </form>
-    </main>
+    </Root>
   )
 }

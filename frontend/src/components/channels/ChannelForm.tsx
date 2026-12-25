@@ -1,9 +1,11 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import { useState } from "react"
 import type { FormEvent } from "react"
 import { CHANNEL_COLORS, CHANNEL_COLOR_CLASSES, CHANNEL_COLOR_LABELS } from "@/lib/channel-colors"
-import type { Channel, ChannelColor, ChannelFormValues } from "@/types/channel"
+import { CHANNEL_VISIBILITY_OPTIONS, channelVisibility } from "@/lib/channels/visibility"
+import type { Channel, ChannelColor, ChannelFormValues, ChannelVisibility } from "@/types/channel"
 
 export function ChannelForm({
   initialChannel,
@@ -19,6 +21,7 @@ export function ChannelForm({
   const [name, setName] = useState(initialChannel?.name ?? "")
   const [description, setDescription] = useState(initialChannel?.description ?? "")
   const [color, setColor] = useState<ChannelColor>(initialChannel?.color ?? "indigo")
+  const [visibility, setVisibility] = useState<ChannelVisibility>(channelVisibility(initialChannel?.visibility))
   const [pinned, setPinned] = useState(initialChannel?.pinned ?? true)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -36,6 +39,7 @@ export function ChannelForm({
         name: name.trim(),
         description: description.trim(),
         color,
+        visibility,
         pinned: isCreate ? true : pinned,
       })
     } catch (submitError) {
@@ -70,18 +74,42 @@ export function ChannelForm({
         />
       </label>
 
-      {isCreate ? (
-        <section className="mt-6">
-          <h3 className="text-sm text-text-secondary">参加方法</h3>
-          <div className="mt-2.5 rounded-2xl bg-card px-4 py-4">
-            <p className="text-sm font-semibold text-text-primary">招待制で始める</p>
-            <p className="mt-1 text-xs leading-5 text-text-muted">作成後に招待リンクを共有できます</p>
-          </div>
-          <p className="mt-3 text-xs leading-5 text-text-muted">
-            公開範囲はあとから変更できます。最初は、同じ熱量の仲間だけを招待しましょう。
-          </p>
-        </section>
-      ) : (
+      <fieldset className="mt-6">
+        <legend className="text-sm text-text-secondary">参加方法</legend>
+        <div className="mt-2.5 grid gap-2">
+          {CHANNEL_VISIBILITY_OPTIONS.map((option) => {
+            const selected = visibility === option.value
+            return (
+              <label
+                className={`flex min-h-11 cursor-pointer items-start gap-3 rounded-2xl border px-4 py-4 ${
+                  selected
+                    ? "border-brand bg-brand/10"
+                    : "border-border-default bg-card"
+                }`}
+                key={option.value}
+              >
+                <input
+                  checked={selected}
+                  className="mt-1 h-4 w-4 shrink-0 accent-brand focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
+                  name="channel-visibility"
+                  onChange={() => setVisibility(option.value)}
+                  type="radio"
+                  value={option.value}
+                />
+                <span className="min-w-0">
+                  <span className="block text-sm font-semibold text-text-primary">{option.label}</span>
+                  <span className="mt-1 block text-xs leading-5 text-text-muted">{option.description}</span>
+                </span>
+              </label>
+            )
+          })}
+        </div>
+        <p className="mt-3 text-xs leading-5 text-text-muted">
+          参加方法はあとから変更できます。
+        </p>
+      </fieldset>
+
+      {isCreate ? null : (
         <>
           <div className="mt-6">
             <p className="text-sm text-text-secondary">色</p>
@@ -132,11 +160,12 @@ export function ChannelForm({
 
       <div className="mt-auto pt-8">
         <button
-          className="inline-flex h-12 w-full items-center justify-center rounded-2xl bg-brand px-4 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-40"
+          aria-busy={submitting}
+          className="action-primary w-full"
           disabled={!name.trim() || submitting}
           type="submit"
         >
-          {submitting ? "保存中…" : submitLabel}
+          <ActionLabel busy={submitting} pendingText="保存中…">{submitLabel}</ActionLabel>
         </button>
       </div>
     </form>

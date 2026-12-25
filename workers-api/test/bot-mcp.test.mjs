@@ -516,8 +516,8 @@ test("bot request tools stay hidden unless the dedicated flag and scope are both
   assert.match(requestTool.description,/Task本文は目的・判断\/問題\/成果・作成時の説明だけ/);
   assert.match(requestTool.description,/関連資料は含まない/);
   assert.match(requestTool.description,/MCPから作る依頼は添付しない/);
-  assert.match(requestTool.description,/Documentはget_documentを利用できる場合に開き直/);
-  assert.match(requestTool.description,/Taskの不足分やDocumentの読取権限がない場合は利用者へ確認/);
+  assert.doesNotMatch(requestTool.description,/get_document|reply_to_result_id/);
+  assert.match(requestTool.description,/不足分は利用者へ確認/);
   const unscoped = fixture(["tasks:read", "documents:draft:create"]);
   Object.assign(unscoped.env, enabled.env);
   assert.deepEqual(await names(unscoped.env, unscoped.run), ["list_tasks", "create_document_draft"]);
@@ -618,6 +618,7 @@ test('Document get carries a full 64KiB UTF-8 body through JSON escaping without
   f.client.query=async()=>({rows:[{id:'8',body:null,body_bytes:65537}]});
   const tooLarge=await message(await handleBotMcp(rpc('tools/call',{name:'get_document',arguments:{id:'8'}}),f.env,f.run));
   assert.equal(tooLarge.result.isError,true);assert.equal(tooLarge.result.content[0].text,'document_too_large');
+  assert.match(tooLarge.result.content[1].text, /64KiB.*利用者/);
   f.client.query=async()=>({rows:[]});
   const unavailable=await message(await handleBotMcp(rpc('tools/call',{name:'get_document',arguments:{id:'9'}}),f.env,f.run));
   assert.equal(unavailable.result.content[0].text,'target_unavailable');
@@ -731,6 +732,101 @@ test("linked draft and status tools explain write_request_id in tools/list and o
     assert.match(mismatch.content[1].text, /bot_request_id.*request_id.*write_request_id/);
     assert.ok(!JSON.stringify(mismatch).includes(expected));
     delete args.bot_request_id;
-    assert.deepEqual((await call()).content, [{ type: "text", text: "request_id_conflict" }]);
+    const conflict = await call();
+    assert.equal(conflict.isError, true);
+    assert.deepEqual(conflict.content[0], { type: "text", text: "request_id_conflict" });
+    assert.match(conflict.content[1].text, /別.*UUID.*request_id/);
+    assert.doesNotMatch(conflict.content[1].text, /write_request_id/);
   }
+});
+
+function workflowFixture(scopes) {
+  const f = fixture(scopes);
+  enableRequestCreation(f.env);
+  Object.assign(f.env, { MCP_DOCUMENT_READ_ENABLED: "true", MCP_DOCUMENT_APPEND_ENABLED: "true",
+    MCP_STYLE_NOTE_ENABLED: "true", BOT_REQUEST_CONVERSATIONS_ENABLED: "true" });
+  return f;
+}
+async function discover(f) {
+  const { result } = await message(await handleBotMcp(rpc("initialize", {
+    protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "sample", version: "1" },
+  }, "2025-11-25"), f.env, f.run));
+  const { tools } = (await message(await handleBotMcp(rpc("tools/list"), f.env, f.run))).result;
+  return { instructions: result.instructions, tools };
+}
+
+test("initialize describes available steps only, including the previous draft and explicit references", async () => {
+  const scopes = ["tasks:read", "documents:read", "documents:append", "bot_requests:read", "documents:draft:create", "tasks:status:update"];
+  const { instructions, tools } = await discover(workflowFixture(scopes));
+  for (const part of ["get_style_note","style_note","metrics","recent_feedback","list_bot_requests","reply_to_result_id",
+    "get_document","参考資料：[...](/documents/<id>)","truncated","body_omitted","source_snapshot_truncated",
+    "create_document_draft","set_task_status","write_request_id","bot_request_id","append_document_section","Botの学び（提案）","自動上書きせず"])
+    assert.ok(instructions.includes(part), part);
+  assert.match(instructions, /形式や文体は利用者の指定を優先.*指定がなければ依頼の目的・読者・内容に合わせて選んで/);
+  assert.match(tools.find(t => t.name === "list_bot_requests").description, /reply_to_result_id.*get_document/);
+
+  for (const [grant, disabled, hidden] of [
+    [["tasks:read"], {}, /get_style_note|metrics|reply_to_result_id|source_snapshot|body_omitted|bot_request_id|学び/],
+    [["bot_requests:create"], {}, /reply_to_result_id|source_snapshot|write_request_id|未処理/],
+    [["bot_requests:read"], {}, /get_document|参考資料|body_omitted|write_request_id/],
+    [scopes, { BOT_REQUEST_CONVERSATIONS_ENABLED: "false" }, /reply_to_result_id/],
+    [scopes, { MCP_DOCUMENT_READ_ENABLED: "false" }, /get_style_note|metrics|get_document|body_omitted|参考資料/],
+    [scopes, { MCP_STYLE_NOTE_ENABLED: "false" }, /style_note|recent_feedback|metrics|スタイルノート/],
+    [scopes, { MCP_WRITE_ENABLED: "false" }, /bot_request_id|body_omitted|学び|write_request_id/],
+    [scopes, { MCP_BOT_REQUESTS_ENABLED: "false" }, /reply_to_result_id|source_snapshot|bot_request_id|write_request_id/],
+    [scopes, { MCP_DOCUMENT_APPEND_ENABLED: "false" }, /body_omitted|学び/],
+  ]) {
+    const f = workflowFixture(grant);
+    Object.assign(f.env, disabled);
+    const current = await discover(f);
+    assert.doesNotMatch(current.instructions, hidden);
+    assert.equal(current.instructions.includes("下書きの形式や文体"), current.tools.some(t => t.name === "create_document_draft"));
+    for (const tool of tools) {
+      if (!current.tools.some(item => item.name === tool.name)) assert.ok(!current.instructions.includes(tool.name), tool.name);
+    }
+    assert.equal(f.calls.length, 0);
+  }
+});
+
+test("write and append failures preserve the code, with safe operation-specific recovery", async () => {
+  const f = workflowFixture(["documents:draft:create","documents:read","documents:append","tasks:read","tasks:status:update","bot_requests:read"]);
+  const version = "1:2026-10-19T00:00:00.000000Z";
+  const draft = { title: "sample", body: "sample" };
+  const section = { document_id: "8", heading: "sample", body: "sample", expected_version: version };
+  const rows = { document_id: "8", rows: [{ unknown: "sample" }], expected_revision: 1 };
+  const status = { task_id: "8", status: "pending", expected_version: version };
+  const check = async (name, fields, code, pattern) => {
+    const request_id = crypto.randomUUID();
+    f.client.query = async sql => {
+      if (sql.includes("FROM bot_requests WHERE")) return { rows: [{
+        write_request_id: request_id, operation: name, state: "pending", actionable: false,
+      }] };
+      if (sql.includes("FROM tasks")) return { rows: [{ status: "pending", version: "changed" }] };
+      if (sql.includes("d.content_format,d.publication_status")) return { rows: [{
+        content_format: name === "append_sheet_rows" ? "sheet" : "page", publication_status: "draft",
+      }] };
+      if (sql.includes("AS body_bytes")) return { rows: [{ version: code === "version_conflict" ? "changed" : version, body_bytes: 65535 }] };
+      if (sql.includes("to_regclass")) return { rows: [{ ready: true }] };
+      if (sql.includes("FOR UPDATE OF d")) return { rows: [{ id: "8" }] };
+      if (sql.includes("SELECT data,revision")) return { rows: [{
+        revision: code === "version_conflict" ? 2 : 1, data: { columns: [{ id: "title", name: "Title", type: "text" }], rows: [] },
+      }] };
+      return { rows: [] };
+    };
+    const call = rpc("tools/call", { name, arguments: { request_id, ...fields } });
+    const { result } = await message(await handleBotMcp(call, f.env, f.run));
+    assert.equal(result.isError, true);
+    assert.deepEqual(result.content[0], { type: "text", text: code });
+    assert.match(result.content[1].text, pattern);
+    assert.doesNotMatch(JSON.stringify(result.content), /sample|bot_write_receipts|document_sheets/);
+    assert.ok(!JSON.stringify(result).includes(request_id));
+  };
+  await check("create_document_draft", { ...draft, body: "あ".repeat(22000) }, "document_too_large", /64KiB/);
+  await check("create_document_draft", { ...draft, bot_request_id: crypto.randomUUID() }, "request_expired", /list_bot_requests.*pending/);
+  await check("set_task_status", status, "version_conflict", /list_tasks.*version.*同じrequest_id/);
+  await check("append_document_section", section, "version_conflict", /get_document.*version.*同じrequest_id/);
+  await check("append_document_section", section, "document_too_large", /16KiB.*64KiB/);
+  await check("append_document_section", { ...section, body: "あ".repeat(5500) }, "document_too_large", /16KiB.*64KiB/);
+  await check("append_sheet_rows", rows, "version_conflict", /get_document.*revision.*同じrequest_id/);
+  await check("append_sheet_rows", rows, "invalid_rows", /get_document.*sheet.columns.*列ID.*型.*選択肢/);
 });

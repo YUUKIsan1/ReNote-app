@@ -6,8 +6,7 @@ import { useGuestGate } from "@/lib/auth/guest-gate"
 
 export type PostsWorkspaceView = "feed" | "drafts"
 
-const createButtonClass =
-  "inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-brand px-3 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+const createButtonClass = "action-primary shrink-0"
 
 export function PostsWorkspaceHeader({
   view,
@@ -24,7 +23,7 @@ export function PostsWorkspaceHeader({
         {backHref ? (
           <Link
             aria-label="投稿作成へ戻る"
-            className="grid h-10 w-10 shrink-0 place-items-center rounded-md border border-border-default text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+            className="action-icon shrink-0"
             href={backHref}
           >
             <ChevronLeft aria-hidden className="h-4 w-4" />

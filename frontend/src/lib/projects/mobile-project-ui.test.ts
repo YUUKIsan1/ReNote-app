@@ -24,6 +24,7 @@ const mocks = {
   "@/components/tasks/WorkListSurface": "import React from 'react';export const WorkListSurface=()=>React.createElement('p',null,globalThis.__mobileProject.params.get('view')==='story'?'既存story':'既存PC一覧')",
 }
 await build({
+  define: { "process.env.NEXT_PUBLIC_MASCOT_ENABLED": JSON.stringify("true") },
   absWorkingDir: frontend, outfile, platform: "node", format: "cjs", bundle: true, logLevel: "silent",
   stdin: { resolveDir: frontend, loader: "tsx", contents: "import React from'react';import{CreateFab}from'./src/components/dashboard/CreateFab';import{QuickMemoProvider,useQuickMemo}from'./src/components/memos/QuickMemoProvider';import{ProjectWorkClient}from'./src/components/projects/ProjectWorkClient';export{act,createElement}from'react';export{createRoot}from'react-dom/client';export{createMemo}from'./src/lib/api/memos';export{TASKS_CHANGED_EVENT,createTaskDocument}from'./src/lib/api/tasks';export{PROJECTS_CHANGED_EVENT}from'./src/lib/projects/events';export function TestApp(){return <QuickMemoProvider><Entries/>{globalThis.__mobileProject.showFab&&<CreateFab/>}<ProjectWorkClient projectId='41'/></QuickMemoProvider>}function Entries(){const{openQuickMemo}=useQuickMemo();return <button onClick={openQuickMemo}>共通メモ入口</button>}" },
   plugins: [{ name: "project-ui", setup(b) {
@@ -312,7 +313,7 @@ test("Project access denial clears old lists and invalidates in-flight collectio
   assert.doesNotMatch(f.container.textContent, /進行中の調査|拒否前の遅延データ/)
   const renewed = pendingResponse()
   f.state.beforeRequest = async url => url.pathname.endsWith("/tasks") ? renewed.promise : undefined
-  await f.click("再取得する"); await f.flush()
+  await f.click("もう一度試す"); await f.flush()
   assert.doesNotMatch(f.container.textContent, /拒否前の遅延データ|進行中の調査/)
   await act(async () => renewed.resolve(jsonResponse({ project: { id: "41" }, tasks: [], next_cursor: null })))
 })
@@ -376,6 +377,9 @@ test("completion stays disabled while saving and a late response cannot overwrit
   await f.click("✓ 完了")
   const saving = [...f.container.querySelectorAll('button')].find(e => e.textContent === "保存中…")
   assert.ok(saving?.disabled)
+  assert.equal(saving.getAttribute("aria-busy"), "true")
+  assert.ok(saving.querySelector('[aria-hidden="true"].motion-safe\\:animate-spin'))
+  assert.equal(saving.querySelector("[data-label]")?.getAttribute("data-label"), "✓ 完了")
   await act(async () => saving.click()); await f.flush()
   assert.equal(f.state.calls.filter(c => c.method === "PATCH").length, 1)
   await f.owner("owner-b")

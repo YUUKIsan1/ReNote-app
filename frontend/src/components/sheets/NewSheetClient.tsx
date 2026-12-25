@@ -1,4 +1,5 @@
 'use client'
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from 'next/link'
 import {useRouter} from 'next/navigation'
 import {useEffect,useRef,useState} from 'react'
@@ -52,7 +53,7 @@ function OwnedNewSheet({owner,initialProjectId,returnToProject}:{owner:string;in
    {data.rows.length===0&&<fieldset disabled={saving} className="space-y-3"><legend className="mb-2 text-sm font-medium text-text-primary">はじめの構成</legend>{SHEET_TEMPLATES.map(({id:kind,name,description})=><label key={kind} className={`flex min-h-16 cursor-pointer items-center gap-3 rounded-lg border bg-card p-4 ${template===kind?'border-brand':'border-border-default'}`}><input type="radio" name="sheet-template" value={kind} checked={template===kind} onChange={()=>{setTemplate(kind);setData(createSheetTemplate(kind));if(!attempted.current)setOperation(crypto.randomUUID());setDirty(true)}}/><span><span className="block text-sm font-semibold text-text-primary">{name}</span><span className="mt-1 block text-xs leading-5 text-text-secondary">{description}</span></span></label>)}</fieldset>}
    {data.rows.length>0?<p role="status" className="text-sm text-text-secondary">取込済み：{data.columns.length}列・{data.rows.length}行。シート名を入力して作成してください。</p>:<p className="text-xs leading-5 text-text-muted">空のシートを作成するか、CSV / TSVを取り込めます。列は後から追加・編集できます。数式は実行しません。</p>}
    {offline&&<p role="status" className="text-sm text-text-secondary">オンラインに戻ってから、作成や取り込みを行ってください。</p>}
-   <button className={`${SHEET_PRIMARY_BUTTON} w-full`} disabled={ready!==true||saving||offline||!title.trim()} type="submit">{saving?'作成しています…':'スプシを作成する'}</button>
+   <button aria-busy={saving} className={`${SHEET_PRIMARY_BUTTON} w-full`} disabled={ready!==true||saving||offline||!title.trim()} type="submit"><ActionLabel busy={saving} pendingText="作成中…">スプシを作成する</ActionLabel></button>
   </form>
   {importOpen&&<SheetImportDialog owner={owner} onClose={()=>setImportOpen(false)} onApply={next=>{if(saving||offline||attempted.current)return;setData(next);setTemplate('custom');setOperation(crypto.randomUUID());setDirty(true);setImportOpen(false)}}/>}
  </main>

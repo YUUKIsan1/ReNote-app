@@ -38,6 +38,7 @@ export interface CalendarEventItem {
   can_edit: boolean
   busy_only: boolean
   memos_enabled?: boolean
+  can_manage_registration?: boolean
   google_event_id?: string | null
   meet_candidates?: string[] | null
 }

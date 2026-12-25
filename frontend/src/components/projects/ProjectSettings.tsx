@@ -1,9 +1,10 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import { useState } from "react"
 import { Button } from "@heroui/react/button"
 import { Modal } from "@heroui/react/modal"
-import { Loader2, Settings2, Trash2 } from "lucide-react"
+import { Settings2, Trash2 } from "lucide-react"
 import { useConfirmDialog } from "@/components/common/ConfirmDialogProvider"
 import { ApiException } from "@/lib/api/client"
 import { deleteProject, updateProject } from "@/lib/api/projects"
@@ -94,7 +95,7 @@ export function ProjectSettings({
           </div>
           {!editingName && (
             <button
-              className="inline-flex h-11 shrink-0 items-center rounded-lg border border-border-default px-3 text-sm font-medium text-text-secondary md:h-10 transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+              className="action-secondary shrink-0 action-compact"
               onClick={() => {
                 setName(savedName)
                 setEditingName(true)
@@ -126,7 +127,7 @@ export function ProjectSettings({
             </label>
             <div className="mt-3 flex flex-wrap justify-end gap-2">
               <button
-                className="inline-flex h-11 items-center rounded-lg border border-border-default px-4 text-sm font-medium text-text-secondary md:h-10 transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+                className="action-secondary"
                 disabled={saving || deleting}
                 onClick={() => {
                   setName(savedName)
@@ -137,12 +138,12 @@ export function ProjectSettings({
                 キャンセル
               </button>
               <button
-                className="inline-flex h-11 items-center gap-2 rounded-lg bg-brand px-4 text-sm font-semibold text-brand-foreground md:h-10 transition-colors hover:bg-brand-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:cursor-not-allowed disabled:opacity-50"
+                aria-busy={saving}
+                className="action-primary"
                 disabled={saving || deleting || !name.trim() || name.trim() === savedName}
                 type="submit"
               >
-                {saving && <Loader2 aria-hidden className="h-4 w-4 animate-spin" />}
-                {saving ? "保存中…" : "名前を保存"}
+                <ActionLabel busy={saving} pendingText="保存中…">名前を保存</ActionLabel>
               </button>
             </div>
           </form>
@@ -156,13 +157,13 @@ export function ProjectSettings({
         </p>
 
         <Button
-          className="mt-3 inline-flex h-11 items-center gap-2 rounded-lg border border-status-failed/40 px-4 text-sm font-medium text-status-failed md:h-10 transition-colors hover:bg-status-failed/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-status-failed/40"
+          aria-busy={deleting}
+          className="action-danger mt-3"
           isDisabled={saving || deleting}
           onPress={() => void requestDelete()}
           variant="ghost"
         >
-          {deleting ? <Loader2 aria-hidden className="h-4 w-4 animate-spin" /> : <Trash2 aria-hidden className="h-4 w-4" />}
-          {deleting ? "削除中…" : "プロジェクトを削除"}
+          <ActionLabel busy={deleting} pendingText="削除中…" icon={<Trash2 aria-hidden className="h-4 w-4" />}>プロジェクトを削除</ActionLabel>
         </Button>
       </div>
 
@@ -179,7 +180,7 @@ export function ProjectSettings({
   return (
     <>
       <button
-        className="inline-flex h-11 items-center gap-2 rounded-md border border-border-default px-3 text-sm font-medium text-text-secondary md:h-9 transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+        className="action-secondary"
         onClick={() => {
           setName(savedName)
           setEditingName(false)
@@ -212,7 +213,7 @@ export function ProjectSettings({
                 </div>
                 <Button
                   aria-label="閉じる"
-                  className="h-11 md:h-9"
+                  className="action-secondary"
                   isDisabled={saving || deleting}
                   onPress={close}
                   size="sm"

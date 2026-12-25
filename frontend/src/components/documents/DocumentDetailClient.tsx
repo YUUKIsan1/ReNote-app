@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { useEffect, useRef, useState } from "react"
@@ -67,13 +68,21 @@ import { SlidePreview } from "@/components/documents/SlidePreview"
 import { useConfirmDialog } from "@/components/common/ConfirmDialogProvider"
 import { PageLoading } from "@/components/common/PageLoading"
 
-const menuActionClassName = "flex min-h-11 w-full items-center gap-2 rounded-md px-3 py-2 text-left text-sm font-medium text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:cursor-not-allowed disabled:opacity-50"
+const menuActionClassName = "action-menu"
 
-export function DocumentDetailClient({ documentId, projectId }: { documentId: string; projectId?: string }) {
-  return <PrivateOwner>{owner => <OwnedDocumentDetail key={`${owner}:${documentId}`} owner={owner} documentId={documentId} projectId={projectId} />}</PrivateOwner>
+/** Set when the detail is shown inside DocumentPopup, which owns the open and edit state. */
+type DocumentPopupControl = {
+  editing: boolean
+  renderEditor: (owner: string, onSaved: (document: DocumentDetail) => void) => ReactNode
+  onClose: () => void
+}
+type DocumentDetailProps = { documentId: string; projectId?: string; popup?: DocumentPopupControl }
+
+export function DocumentDetailClient(props: DocumentDetailProps) {
+  return <PrivateOwner>{owner => <OwnedDocumentDetail key={`${owner}:${props.documentId}`} {...props} owner={owner} />}</PrivateOwner>
 }
 
-function OwnedDocumentDetail({ documentId, projectId, owner }: { documentId: string; projectId?: string; owner: string }) {
+function OwnedDocumentDetail({ documentId, projectId, owner, popup }: DocumentDetailProps & { owner: string }) {
   const alive = useRef(true)
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   const router = useRouter()
@@ -93,6 +102,8 @@ function OwnedDocumentDetail({ documentId, projectId, owner }: { documentId: str
   const [favorite, setFavorite] = useState(false)
   const [relatedOpen, setRelatedOpen] = useState(false)
   const readingBodyRef = useRef<HTMLElement>(null)
+  const headingRef = useRef<HTMLHeadingElement>(null)
+  const leftEditor = useRef(false)
   const isOffline = useIsOffline()
   const [markdownCopied, setMarkdownCopied] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -175,7 +186,16 @@ function OwnedDocumentDetail({ documentId, projectId, owner }: { documentId: str
     }
   }, [documentId])
 
-  useReadingChrome(Boolean(document) && document?.content_format !== "sheet" && !loading)
+  const editing = popup?.editing ?? false
+  useEffect(() => {
+    if (editing) { leftEditor.current = true; return }
+    if (!leftEditor.current) return
+    leftEditor.current = false
+    headingRef.current?.focus({ preventScroll: true })
+    headingRef.current?.scrollIntoView({ block: "nearest" })
+  }, [editing])
+
+  useReadingChrome(!popup && Boolean(document) && document?.content_format !== "sheet" && !loading)
 
   // Post の Document（公開面と同じ見た目にする）では Obsidian 記法を解釈しない。
   const wikiLinks = useDocumentWikiLinks(
@@ -187,24 +207,27 @@ function OwnedDocumentDetail({ documentId, projectId, owner }: { documentId: str
     return <PageLoading label="ドキュメントを読み込み中…" />
   }
 
+  const Root = popup ? "div" : "main"
   if (!document || error) {
     return (
-      <main className="mx-auto w-full max-w-4xl px-6 py-8 md:px-8">
-        <Link
+      <Root className={popup ? undefined : "mx-auto w-full max-w-4xl px-6 py-8 md:px-8"}>
+        {!popup && <Link
           className="inline-flex items-center gap-2 text-sm font-semibold text-text-secondary hover:text-text-primary"
           href={projectId ? `/documents?project_id=${encodeURIComponent(projectId)}` : "/documents"}
         >
           <ArrowLeft className="h-4 w-4" />
           {projectId ? "プロジェクトのドキュメント" : "ドキュメント"}
-        </Link>
+        </Link>}
         <div className="mt-6 rounded-lg border border-status-failed/30 bg-status-failed/10 p-5 text-sm text-status-failed">
           {error ?? "ドキュメントが見つかりません"}
         </div>
-      </main>
+      </Root>
     )
   }
 
-  if (document.content_format === "sheet") return <DocumentSheetClient documentId={documentId} projectId={projectId} owner={owner} />
+  if (document.content_format === "sheet") return <DocumentSheetClient documentId={documentId} projectId={projectId} owner={owner} embedded={Boolean(popup)} onClose={popup?.onClose} />
+
+  if (popup?.editing) return popup.renderEditor(owner, setDocument)
 
   const meta = DOCUMENT_TYPE_META[document.document_type]
   const Icon = meta.icon
@@ -248,7 +271,8 @@ function OwnedDocumentDetail({ documentId, projectId, owner }: { documentId: str
       const nextAssignments = { ...readDocumentFolderAssignments() }
       delete nextAssignments[documentIdToDelete]
       writeDocumentFolderAssignments(nextAssignments)
-      router.push(backHref)
+      if (popup) popup.onClose()
+      else router.push(backHref)
     } catch (deleteError) {
       console.error("[documents] failed to delete document", deleteError)
       setError("ドキュメントを削除できませんでした")
@@ -414,16 +438,16 @@ function OwnedDocumentDetail({ documentId, projectId, owner }: { documentId: str
   }
 
   return (
-    <main className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-6 sm:py-8 md:px-8">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <Link className="inline-flex items-center gap-2 text-sm font-semibold text-text-secondary hover:text-text-primary" href={backHref}>
+    <Root className={popup ? undefined : "mx-auto w-full max-w-6xl px-4 py-6 sm:px-6 sm:py-8 md:px-8"}>
+      <div className={`flex flex-col gap-3 sm:flex-row sm:items-center ${popup ? "sm:justify-end" : "sm:justify-between"}`}>
+        {!popup && <Link className="inline-flex items-center gap-2 text-sm font-semibold text-text-secondary hover:text-text-primary" href={backHref}>
           <ArrowLeft className="h-4 w-4" />
           {backLabel}
-        </Link>
+        </Link>}
         <div className="flex min-w-0 flex-col items-start gap-2 sm:items-end">
-          <div className="flex w-full items-center justify-end gap-2">
+          <div className="flex w-full flex-wrap items-center justify-end gap-2">
             <Link
-              className={`inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-md px-4 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 ${isPostDocument ? "border border-border-default text-text-secondary hover:bg-hover hover:text-text-primary" : "bg-brand text-brand-foreground hover:bg-brand-hover"}`}
+              className="action-secondary action-compact shrink-0"
               href={editHref}
             >
               <Pencil aria-hidden className="h-4 w-4" />
@@ -431,14 +455,14 @@ function OwnedDocumentDetail({ documentId, projectId, owner }: { documentId: str
             </Link>
             {isPostDocument && document.publication_status !== "published" && (
               <button
-                className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-md bg-brand px-3 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:cursor-not-allowed disabled:opacity-60"
+                aria-busy={publishing}
+                className="action-primary shrink-0"
                 disabled={publishing || isOffline}
                 title={isOffline ? OFFLINE_ACTION_REASON : undefined}
                 onClick={() => void handlePublish()}
                 type="button"
               >
-                {publishing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Globe2 aria-hidden className="h-4 w-4" />}
-                承認して公開
+                <ActionLabel busy={publishing} pendingText="公開中…" icon={<Globe2 aria-hidden className="h-4 w-4" />}>承認して公開</ActionLabel>
               </button>
             )}
             <DocumentActionsMenu>
@@ -501,14 +525,14 @@ function OwnedDocumentDetail({ documentId, projectId, owner }: { documentId: str
               )}
               <div className="mt-1 border-t border-border-default pt-1">
                 <button
-                  className="flex min-h-11 w-full items-center gap-2 rounded-md px-3 py-2 text-left text-sm font-medium text-status-failed transition-colors hover:bg-status-failed/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-status-failed/40 disabled:cursor-not-allowed disabled:opacity-50"
+                  aria-busy={deleting}
+                  className="action-menu-danger"
                   disabled={deleting || isOffline}
                   title={isOffline ? OFFLINE_ACTION_REASON : undefined}
                   onClick={handleDelete}
                   type="button"
                 >
-                  <Trash2 aria-hidden className="h-4 w-4 shrink-0" />
-                  削除
+                  <ActionLabel busy={deleting} pendingText="削除中…" icon={<Trash2 aria-hidden className="h-4 w-4 shrink-0" />}>削除</ActionLabel>
                 </button>
               </div>
             </DocumentActionsMenu>
@@ -556,7 +580,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner }: { documentId: str
                 {formatDocumentTime(document.published_at ?? document.generated_at)}
               </time>
             </div>
-            <h1 className="mt-5 break-words text-3xl font-semibold leading-tight text-text-primary sm:text-4xl">
+            <h1 className={`mt-5 break-words font-semibold leading-tight text-text-primary outline-none ${popup ? "text-2xl sm:text-3xl" : "text-3xl sm:text-4xl"}`} ref={headingRef} tabIndex={-1}>
               {document.title}
             </h1>
             <p className="mt-3 max-w-2xl text-sm leading-6 text-text-secondary">
@@ -586,7 +610,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner }: { documentId: str
                 obsidian={wikiLinks}
               />
             </section>
-            <ReadingToc bodyRef={readingBodyRef} contentKey={document.body} />
+            <ReadingToc bodyRef={readingBodyRef} contentKey={document.body} inDialog={Boolean(popup)} />
           </section>
           </div>
         </article>
@@ -609,17 +633,17 @@ function OwnedDocumentDetail({ documentId, projectId, owner }: { documentId: str
             </p>
             <div className="mt-3 flex flex-wrap gap-2">
               <button
-                className="inline-flex h-11 md:h-9 items-center justify-center gap-2 rounded-md bg-brand px-3 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-60"
+                aria-busy={shipping}
+                className="action-primary action-compact"
                 disabled={shipping}
                 onClick={() => void handleShipOn(tokyoDateKey(new Date()))}
                 type="button"
               >
-                {shipping ? <Loader2 className="h-4 w-4 animate-spin" /> : <CalendarClock className="h-4 w-4" />}
-                今日にする
+                <ActionLabel busy={shipping} pendingText="保存中…" icon={<CalendarClock className="h-4 w-4" />}>今日にする</ActionLabel>
               </button>
               {document.ship_on && (
                 <button
-                  className="inline-flex h-11 md:h-9 items-center justify-center rounded-md border border-border-default px-3 text-sm font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-60"
+                  className="action-secondary action-compact"
                   disabled={shipping}
                   onClick={() => void handleShipOn(null)}
                   type="button"
@@ -709,17 +733,13 @@ function OwnedDocumentDetail({ documentId, projectId, owner }: { documentId: str
                 </p>
               ) : (
                 <button
-                  className="mt-4 inline-flex h-11 md:h-10 items-center gap-2 rounded-md bg-brand px-4 text-sm font-semibold text-brand-foreground transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-60"
+                  aria-busy={notionPushing}
+                  className="action-primary mt-4"
                   disabled={notionPushing}
                   onClick={() => void handlePushToNotion()}
                   type="button"
                 >
-                  {notionPushing ? (
-                    <Loader2 aria-hidden className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Database aria-hidden className="h-4 w-4" />
-                  )}
-                  Notion に反映
+                  <ActionLabel busy={notionPushing} pendingText="反映中…" icon={<Database aria-hidden className="h-4 w-4" />}>Notion に反映</ActionLabel>
                 </button>
               )}
               {notionPushError && (
@@ -747,17 +767,13 @@ function OwnedDocumentDetail({ documentId, projectId, owner }: { documentId: str
             </summary>
             <p className="mt-3 text-xs leading-6 text-text-secondary">保存済みの内容を書き出します。NotionにはPC・Web版の「設定 → インポート → Text &amp; Markdown」から取り込めます。</p>
             <button
-              className="mt-4 inline-flex h-11 md:h-9 items-center justify-center gap-2 rounded-md border border-border-default px-3 text-sm font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-60"
+              aria-busy={markdownLoading}
+              className="action-secondary mt-4"
               disabled={markdownLoading || isOffline}
               onClick={() => void handleMarkdownExport("preview")}
               type="button"
             >
-              {markdownLoading ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <FileText className="h-4 w-4" />
-              )}
-              Markdownを表示
+              <ActionLabel busy={markdownLoading} pendingText="読み込み中…" icon={<FileText className="h-4 w-4" />}>Markdownを表示</ActionLabel>
             </button>
             {markdownError && (
               <p role="alert" className="mt-3 rounded-md border border-status-failed/30 bg-status-failed/10 px-3 py-2 text-sm text-status-failed">
@@ -769,7 +785,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner }: { documentId: str
                 <p className="break-words text-xs font-semibold text-text-muted">{markdownExport.filename}</p>
                 <div className="mt-2 flex flex-wrap gap-2">
                   <button
-                    className="inline-flex h-11 md:h-8 items-center justify-center gap-2 rounded-md border border-border-default px-3 text-xs font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-60"
+                    className="action-secondary"
                     disabled={markdownLoading || isOffline}
                     onClick={() => void handleMarkdownExport("copy")}
                     type="button"
@@ -782,7 +798,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner }: { documentId: str
                     {markdownCopied ? "コピー済み" : "コピー"}
                   </button>
                   <button
-                    className="inline-flex h-11 md:h-8 items-center justify-center gap-2 rounded-md border border-border-default px-3 text-xs font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-60"
+                    className="action-secondary"
                     disabled={markdownLoading || isOffline}
                     onClick={() => void handleMarkdownExport("download")}
                     type="button"
@@ -799,7 +815,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner }: { documentId: str
           </details>
         </aside>
       </div>
-    </main>
+    </Root>
   )
 }
 

@@ -34,7 +34,7 @@ await build({
   bundle: true,
   logLevel: "silent",
   stdin: {
-    contents: `export { act, createElement } from "react"; export { createRoot } from "react-dom/client"; export { BotConnectionsPanel } from "./src/components/bot/BotConnectionsPanel"; export { BotRequestPanel } from "./src/components/bot/BotRequestPanel"; import React from "react"; import {BotRequestPanel} from "./src/components/bot/BotRequestPanel"; import {BotRequestSourceStateContext} from "./src/components/bot/BotRequestSourceStateContext"; export function SourceReadyPanel({documentId,revision,blockedReason}){return <BotRequestSourceStateContext.Provider value={{revision,blockedReason}}><BotRequestPanel sourceKind="document" sourceId={documentId}/></BotRequestSourceStateContext.Provider>}; export { BotPendingRequests } from "./src/components/bot/BotPendingRequests"; export { BotRequestPendingGuide } from "./src/components/bot/BotRequestPendingGuide"; export { BotConversationHistory } from "./src/components/bot/BotConversationHistory"; export { CONNECTION_EXPIRY_NOTICE_DAYS } from "./src/lib/bot/contracts"; import {BotAccountGate} from "./src/components/bot/BotAccountGate"; import {BotPendingRequests} from "./src/components/bot/BotPendingRequests"; export function OwnerPendingOverview(){return <BotAccountGate>{owner=><BotPendingRequests key={owner} owner={owner}/>}</BotAccountGate>};`,
+    contents: `export { act, createElement } from "react"; export { createRoot } from "react-dom/client"; export { BotConnectionsPanel } from "./src/components/bot/BotConnectionsPanel"; export { BotRequestPanel } from "./src/components/bot/BotRequestPanel"; import React from "react"; import {BotRequestPanel} from "./src/components/bot/BotRequestPanel"; import {BotRequestSourceStateContext} from "./src/components/bot/BotRequestSourceStateContext"; export function SourceReadyPanel({documentId,revision,blockedReason}){return <BotRequestSourceStateContext.Provider value={{revision,blockedReason}}><BotRequestPanel sourceKind="document" sourceId={documentId}/></BotRequestSourceStateContext.Provider>}; export { BotRequestPendingGuide } from "./src/components/bot/BotRequestPendingGuide"; export { BotConversationHistory } from "./src/components/bot/BotConversationHistory"; export { CONNECTION_EXPIRY_NOTICE_DAYS } from "./src/lib/bot/contracts";`,
     resolveDir: frontend,
     loader: "tsx",
   },
@@ -64,7 +64,7 @@ for (const name of ["window", "document", "navigator", "HTMLElement", "Event", "
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 after(() => win.happyDOM.close())
 
-const { act, createElement, createRoot, BotConnectionsPanel, BotRequestPanel, SourceReadyPanel, BotPendingRequests, BotRequestPendingGuide, BotConversationHistory, OwnerPendingOverview, CONNECTION_EXPIRY_NOTICE_DAYS } = createRequire(import.meta.url)(outfile)
+const { act, createElement, createRoot, BotConnectionsPanel, BotRequestPanel, SourceReadyPanel, BotRequestPendingGuide, BotConversationHistory, CONNECTION_EXPIRY_NOTICE_DAYS } = createRequire(import.meta.url)(outfile)
 const requestId = "33333333-3333-4333-8333-333333333333"
 
 function item(instruction: string, patch: Record<string, unknown> = {}) {
@@ -114,7 +114,7 @@ function sessionFor(owner: "a" | "b") {
   }
 }
 
-async function mount(element: unknown, { holdSave = false, holdCancel = false, holdOwnerA = false, rejectBinding = false, bindingNetworkError = false, bindingError = null as {status:number;code:string} | null, holdBinding = false, pendingElsewhere = "", revealHistoryOnSave = false, assigneesAvailable = true, previewStatus = 200, previewBytes = 0, taskBodySupported = true, previewConnections = undefined as Record<string, unknown>[] | undefined, previewConnectionsByOwner = undefined as Record<string, Record<string, unknown>[]> | undefined, savedWake = "reserved", overviewStatus = 200, saveError = undefined as { status: number; code: string; message: string } | undefined } = {}) {
+async function mount(element: unknown, { holdSave = false, holdCancel = false, holdOwnerA = false, rejectBinding = false, bindingNetworkError = false, bindingError = null as {status:number;code:string} | null, holdBinding = false, pendingElsewhere = "", revealHistoryOnSave = false, assigneesAvailable = true, previewStatus = 200, previewBytes = 0, taskBodySupported = true, previewConnections = undefined as Record<string, unknown>[] | undefined, previewConnectionsByOwner = undefined as Record<string, Record<string, unknown>[]> | undefined, savedWake = "reserved", saveError = undefined as { status: number; code: string; message: string } | undefined } = {}) {
   win.sessionStorage.clear()
   const calls: { path: string; search: string; auth: string; method: string; body: string }[] = []
   const held: Array<() => void> = []
@@ -159,13 +159,12 @@ async function mount(element: unknown, { holdSave = false, holdCancel = false, h
       return json(body)
     }
     if (path === "/api/v1/bot/requests" && method === "GET") {
-      if (!parsed.searchParams.has("source_kind")) {
-        if (overviewStatus !== 200) return new Response(JSON.stringify({ error: { code: "unavailable", message: "fixture error" } }), { status: overviewStatus, headers: { "content-type": "application/json" } })
-        const page = globalThis.__botOverview ?? { requests: [], truncated: false }
-        if (!auth.includes("token-b") && holdOwnerA) return new Promise(resolve => held.push(() => resolve(json(page))))
-        return json(page)
-      }
       const instruction = auth.includes("token-b") ? "Bの依頼文" : "Aの依頼文"
+      if (parsed.searchParams.has("conversation_id")) {
+        const thread = globalThis.__botHistoryPatch
+        const matches = thread?.conversation_id === parsed.searchParams.get("conversation_id")
+        return json({ requests: matches ? [item(instruction, thread)] : [], truncated: false })
+      }
       const sourceKind = parsed.searchParams.get("source_kind")
       const matches = (sourceKind === "task" || sourceKind === "document" && revealHistoryOnSave) && ["1", "2"].includes(parsed.searchParams.get("source_id") ?? "") && !(revealHistoryOnSave && !globalThis.__botHistoryReady)
       const body = { requests: matches ? [item(instruction, { source_kind: sourceKind, source_href: `/${sourceKind}s/${parsed.searchParams.get("source_id")}`, ...globalThis.__botHistoryPatch ?? {} })] : [], truncated: false }
@@ -322,14 +321,14 @@ test("item history stays in its own view instead of continuing under the request
 })
 
 for (const sourceKind of ["task", "document"]) for (const conversation of [false, true]) test(`${sourceKind}: history keeps its guide with the form open (conversation=${conversation})`, async () => {
-  globalThis.__botOverview = { requests: [item("別の未処理依頼", { id: crypto.randomUUID(), source_href: "/tasks/2" })], truncated: false }
+
   globalThis.__botHistoryReady = true
   if (conversation) globalThis.__botHistoryPatch = { conversation_id: requestId }
   const ui = await mount(createElement(BotRequestPanel, { sourceKind, sourceId: "1", status: "pending" }), { revealHistoryOnSave: sourceKind === "document" })
   try {
     await ui.click("Botに頼む")
     await enterInstruction(ui.container, "切り替えても残す依頼文")
-    assert.match(visibleText(ui.container), /自動通知の受付は確認できていません/)
+    assert.doesNotMatch(visibleText(ui.container), /自動通知の受付は確認できていません/)
     assert.doesNotMatch(visibleText(ui.container), /コピー|未処理の依頼を開く/)
     await ui.click("履歴一覧")
     assert.match(visibleText(ui.container), conversation ? /Aの依頼文/ : /未処理の依頼があります/)
@@ -342,7 +341,7 @@ for (const sourceKind of ["task", "document"]) for (const conversation of [false
     assert.match(visibleText(ui.container), /自動通知の受付は確認できていません/)
     assert.doesNotMatch(visibleText(ui.container), /コピー|未処理の依頼を開く/)
     assert.equal(ui.calls.some(c => c.method !== "GET"), false)
-  } finally { await ui.close(); delete globalThis.__botOverview; delete globalThis.__botHistoryReady; delete globalThis.__botHistoryPatch }
+  } finally { await ui.close(); delete globalThis.__botHistoryReady; delete globalThis.__botHistoryPatch }
 })
 
 test("conversation history is listed only from the history view", async () => {
@@ -438,7 +437,7 @@ test("pending save error retains the instruction without a link to another item"
       area.dispatchEvent(new win.Event("input", { bubbles: true }))
     })
     await ui.click("この内容でBotに依頼する")
-    assert.match(ui.container.querySelector('[role="alert"]')?.textContent ?? "", /未処理の依頼/)
+    assert.match(ui.container.querySelector('[role="alert"]')?.textContent ?? "", /前の依頼が完了してから/)
     assert.equal(ui.container.querySelector('a[href="/tasks/9"]'), null)
     assert.equal(ui.container.querySelector("textarea")?.value, "別の依頼")
     assert.doesNotMatch(ui.container.textContent ?? "", /依頼を保存しました/)
@@ -685,50 +684,14 @@ test("an oversized saved snapshot explains how to fix it before any request is s
   } finally { await ui.close() }
 })
 
-for (const standalone of [false, true]) test(`pending requests are visible in the request screen or overview (standalone=${standalone})`, async () => {
-  globalThis.__botOverview = { requests: [item("先に確認する依頼", { source_href: "/documents/9" })], truncated: false }
-  const ui = await mount(standalone ? createElement(OwnerPendingOverview) : createElement(BotRequestPanel, { sourceKind: "document", sourceId: "1" }))
+for (const sourceKind of ["task", "document"]) test(`${sourceKind}: the request form does not fetch or display a pending overview`, async () => {
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind, sourceId: "1" }))
   try {
-    if (!standalone) await ui.click("Botに頼む")
-    assert.match(ui.container.textContent ?? "", /先に確認する依頼/)
-    const link = [...ui.container.querySelectorAll("a")].find(a => a.getAttribute("href") === "/documents/9")
-    assert.equal(link, undefined)
+    await ui.click("Botに頼む")
+    assert.doesNotMatch(visibleText(ui.container), /未処理|出力形式|トーン/)
+    assert.equal(ui.calls.some(c => c.path === "/api/v1/bot/requests" && !c.search), false)
     assert.equal(ui.calls.some(c => c.method !== "GET"), false)
-    assert.doesNotMatch(ui.container.textContent ?? "", /この接続には未処理がありません|保存可能です/)
-  } finally { await ui.close(); delete globalThis.__botOverview }
-})
-
-test("the owner can refresh the overview after a pending request is resolved", async () => {
-  globalThis.__botOverview = { requests: [item("確認後に完了した依頼")], truncated: false }
-  const ui = await mount(createElement(OwnerPendingOverview))
-  try {
-    assert.match(ui.container.textContent ?? "", /確認後に完了した依頼/)
-    globalThis.__botOverview = { requests: [], truncated: false }
-    await ui.click("未処理を再確認")
-    assert.doesNotMatch(ui.container.textContent ?? "", /確認後に完了した依頼/)
-    assert.equal(ui.calls.filter(c => c.path === "/api/v1/bot/requests" && c.method === "GET").length, 2)
-  } finally { await ui.close(); delete globalThis.__botOverview }
-})
-
-test("the pending overview discards a late response from the former owner", async () => {
-  globalThis.__botOverview = { requests: [item("Aだけの未処理")], truncated: false }
-  const ui = await mount(createElement(OwnerPendingOverview), { holdOwnerA: true })
-  try {
-    globalThis.__botOverview = { requests: [item("Bだけの未処理")], truncated: false }
-    await ui.switchToB()
-    await ui.releaseA()
-    assert.match(ui.container.textContent ?? "", /Bだけの未処理/)
-    assert.doesNotMatch(ui.container.textContent ?? "", /Aだけの未処理/)
-  } finally { await ui.close(); delete globalThis.__botOverview }
-})
-
-test("a truncated overview never declares that no pending request exists", async () => {
-  globalThis.__botOverview = { requests: [], truncated: true }
-  const ui = await mount(createElement(OwnerPendingOverview))
-  try {
-    assert.match(ui.container.textContent ?? "", /表示範囲外にも依頼がある場合があります/)
-    assert.doesNotMatch(ui.container.textContent ?? "", /未処理の依頼はありません|保存可能です/)
-  } finally { await ui.close(); delete globalThis.__botOverview }
+  } finally { await ui.close() }
 })
 
 test("connection cards show human states and capabilities with details behind disclosure", async () => {
@@ -755,24 +718,6 @@ test("the snapshot at the exact limit can still be saved", async () => {
     await ui.click("この内容でBotに依頼する")
     assert.equal(ui.calls.filter(c => c.path === "/api/v1/bot/requests" && c.method === "POST").length, 1)
   } finally { await ui.close() }
-})
-
-for (const overviewStatus of [404, 503]) test(`the pending overview handles unavailable status ${overviewStatus} without claiming no pending`, async () => {
-  const ui = await mount(createElement(OwnerPendingOverview), { overviewStatus })
-  try {
-    assert.doesNotMatch(ui.container.textContent ?? "", /未処理の依頼はありません|保存可能です/)
-    assert.equal(Boolean([...ui.container.querySelectorAll("button")].find(b => b.textContent === "未処理の依頼を再取得")), overviewStatus === 503)
-    assert.equal(ui.calls.some(c => c.method !== "GET"), false)
-  } finally { await ui.close() }
-})
-
-test("pending overview links reject external targets and hide expired items", async () => {
-  globalThis.__botOverview = { requests: [item("悪いリンク", { source_href: "https://outside.example/" }), item("期限切れの本文", { expires_at: "2000-01-01T00:00:00Z" })], truncated: false }
-  const ui = await mount(createElement(OwnerPendingOverview))
-  try {
-    assert.doesNotMatch(ui.container.textContent ?? "", /悪いリンク|期限切れの本文/)
-    assert.equal([...ui.container.querySelectorAll("a")].some(a => a.href.includes("outside.example")), false)
-  } finally { await ui.close(); delete globalThis.__botOverview }
 })
 
 test("switching source clears the previous instruction before attaching the new snapshot", async () => {
@@ -877,7 +822,7 @@ test("history refresh cannot strand a failed cancellation in its busy state", as
   try {
     await ui.click("依頼の履歴")
     await ui.click("取り消す")
-    assert.ok([...ui.container.querySelectorAll("button")].some(b => b.textContent === "取り消しています"))
+    assert.ok([...ui.container.querySelectorAll("button")].some(b => b.textContent === "取消中…"))
     const refresh = [...ui.container.querySelectorAll("button")].find(b => b.textContent === "状態を再確認")!
     assert.equal(refresh.disabled, true)
     const before = ui.calls.length
@@ -982,24 +927,14 @@ test("a legacy Worker keeps the title-only Task disclosure and receives no new o
   } finally { await ui.close() }
 })
 
-test("Home pending guidance keeps the count and next step when notification is unconfirmed", async()=>{
- globalThis.__botOverview={requests:[item("確認する依頼",{wake_state:null})],truncated:false}
- const ui=await mount(createElement(BotPendingRequests,{owner:"owner-a",compact:true}))
- try{
-  assert.match(ui.container.textContent??"",/未処理の依頼があります（1件）/)
-  assert.match(ui.container.textContent??"",/Botが取得し、結果をReNoteへ保存するまで未処理です/)
-  assert.match(ui.container.textContent??"",/自動通知の受付は確認できていません/)
-  assert.match(ui.container.textContent??"",/依頼先のアプリ/)
-  assert.equal(ui.container.querySelector('a'), null)
-  assert.doesNotMatch(ui.container.textContent??"",/コピー|未処理の依頼を開く/)
-  assert.equal(ui.calls.some(c=>c.method!=='GET'),false)
- }finally{await ui.close();delete globalThis.__botOverview}
+test("history distinguishes notification receipt from completion", async () => {
+  const ui = await mount(createElement(BotRequestPendingGuide, { notificationAccepted: true }))
+  try {
+    assert.match(ui.container.textContent ?? "", /通知の受付記録があります。作業の完了ではありません/)
+    assert.doesNotMatch(ui.container.textContent ?? "", /受付は確認できていません/)
+  } finally { await ui.close() }
 })
-test("confirmed notification is not presented as task completion or as unsent",async()=>{
- globalThis.__botOverview={requests:[item("通知のある依頼",{wake_state:'accepted'})],truncated:false}
- const ui=await mount(createElement(BotPendingRequests,{owner:'owner-a',compact:true}))
- try{assert.match(ui.container.textContent??"",/通知の受付記録があります。作業の完了ではありません/);assert.doesNotMatch(ui.container.textContent??"",/受付は確認できていません/);assert.match(ui.container.textContent??"",/未処理の依頼があります（1件）/)}finally{await ui.close();delete globalThis.__botOverview}
-})
+
 test("legacy history gives the next step only for an open request",async()=>{
  const ui=await mount(createElement(BotRequestPanel,{sourceKind:'task',sourceId:'1',status:'pending'}))
  try{assert.match(ui.container.textContent??"",/Botが取得し、結果をReNoteへ保存するまで未処理です/);assert.equal(ui.calls.some(c=>c.path.endsWith('/wake')),false)}finally{await ui.close()}
@@ -1010,16 +945,15 @@ test("conversation history explains pending results without reopening wake retry
  try{assert.match(ui.container.textContent??"",/Botが取得し、結果をReNoteへ保存するまで未処理です/);assert.doesNotMatch(ui.container.textContent??"",/起動を再送する/);assert.equal(ui.calls.some(c=>c.method!=='GET'),false)}finally{await ui.close()}
 })
 
-test("a completed request clears the shared Home and connection pending banner",async()=>{
- globalThis.__botOverview={requests:[item('完了した依頼',{state:'completed',wake_state:null})],truncated:false}
- const ui=await mount(createElement(BotPendingRequests,{owner:'owner-a',compact:true}))
- try{assert.equal(ui.container.textContent,'');assert.equal(ui.calls.some(c=>c.method!=='GET'),false)}finally{await ui.close();delete globalThis.__botOverview}
+test("mixed pending receipts do not imply notification for every request in history", async () => {
+  const rows = [item("受付あり", { wake_state: "accepted" }), item("受付不明", { id: crypto.randomUUID(), wake_state: null })]
+  const ui = await mount(createElement(BotConversationHistory, { owner: "owner-a", rows, truncated: false, error: null, revision: 0, onRefresh() {}, renderReply() { return null } }))
+  try {
+    assert.match(ui.container.textContent ?? "", /自動通知の受付は確認できていません/)
+    assert.doesNotMatch(ui.container.textContent ?? "", /通知の受付記録があります/)
+  } finally { await ui.close() }
 })
-test("mixed pending receipts do not imply notification for every request",async()=>{
- globalThis.__botOverview={requests:[item('受付あり',{wake_state:'accepted'}),item('受付不明',{id:crypto.randomUUID(),wake_state:null})],truncated:false}
- const ui=await mount(createElement(BotPendingRequests,{owner:'owner-a',compact:true}))
- try{assert.match(ui.container.textContent??'',/自動通知の受付は確認できていません/);assert.doesNotMatch(ui.container.textContent??'',/通知の受付記録があります/)}finally{await ui.close();delete globalThis.__botOverview}
-})
+
 test("pending guide is informational only",async()=>{
  const ui=await mount(createElement(BotRequestPendingGuide))
  try{
@@ -1035,7 +969,7 @@ test("a completed legacy history omits pending instructions",async()=>{
 })
 
 for (const conversation of [false, true]) test(`${conversation ? "conversation" : "legacy"} history shows one pending guide in the selected view with the form open`, async () => {
-  globalThis.__botOverview = { requests: [item("未処理の依頼")], truncated: false }
+
   if (conversation) globalThis.__botHistoryPatch = { conversation_id: requestId }
   const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1", status: "pending" }))
   const guides = () => visibleNodes(ui.container, '[aria-label="未処理の依頼の進め方"]')
@@ -1045,10 +979,10 @@ for (const conversation of [false, true]) test(`${conversation ? "conversation" 
     assert.equal(guides().length, 1)
     await ui.click("依頼する")
     await ui.click("Botに頼む")
-    assert.equal(guides().length, 1)
+    assert.equal(guides().length, 0)
     assert.doesNotMatch(visibleText(ui.container), /コピー|未処理の依頼を開く/)
     assert.equal(ui.container.querySelector('a[href="/tasks/1"]'), null)
-    assert.ok(visibleNodes(ui.container, "button").some(b => b.textContent === "未処理を再確認"))
+    assert.doesNotMatch(visibleText(ui.container), /未処理を再確認/)
     await ui.click("履歴一覧")
     assert.equal(guides().length, 1)
     await ui.click("依頼する")
@@ -1057,29 +991,16 @@ for (const conversation of [false, true]) test(`${conversation ? "conversation" 
     await ui.click("履歴一覧")
     assert.equal(guides().length, 1)
     assert.equal(ui.calls.some(c => c.method !== "GET"), false)
-  } finally { await ui.close(); delete globalThis.__botOverview; delete globalThis.__botHistoryPatch }
+  } finally { await ui.close(); delete globalThis.__botHistoryPatch }
 })
 
-for (const overviewStatus of [200, 503]) test(`an empty or unavailable overview (${overviewStatus}) keeps guidance in history with the form open`, async () => {
-  globalThis.__botOverview = { requests: [], truncated: false }
-  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1", status: "pending" }), { overviewStatus })
-  try {
-    await ui.click("Botに頼む")
-    assert.equal(visibleNodes(ui.container, '[aria-label="未処理の依頼の進め方"]').length, 0)
-    await ui.click("履歴一覧")
-    assert.equal(ui.container.querySelectorAll('[aria-label="未処理の依頼の進め方"]').length, 1)
-    assert.match(ui.container.textContent ?? "", /Botが取得し、結果をReNoteへ保存するまで未処理です/)
-    assert.equal(ui.calls.some(c => c.method !== "GET"), false)
-  } finally { await ui.close(); delete globalThis.__botOverview }
-})
+test("saving the request shows a single pending guide only in history", async () => {
 
-test("saving the request removes the overview and restores a single history guide", async () => {
-  globalThis.__botOverview = { requests: [item("別の未処理依頼", { source_href: "/tasks/2" })], truncated: false }
   delete globalThis.__botHistoryReady
   const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1", status: "pending" }), { revealHistoryOnSave: true })
   try {
     await ui.click("Botに頼む")
-    assert.equal(ui.container.querySelectorAll('[aria-label="未処理の依頼の進め方"]').length, 1)
+    assert.equal(ui.container.querySelectorAll('[aria-label="未処理の依頼の進め方"]').length, 0)
     await enterInstruction(ui.container)
     await ui.click("この内容でBotに依頼する")
     assert.match(ui.container.textContent ?? "", /依頼を保存しました/)
@@ -1088,7 +1009,7 @@ test("saving the request removes the overview and restores a single history guid
     assert.equal(visibleNodes(ui.container, '[aria-label="未処理の依頼の進め方"]').length, 1)
     assert.equal(ui.calls.filter(c => c.method === "POST").length, 1)
     assert.equal(ui.calls.some(c => c.path.endsWith("/wake")), false)
-  } finally { await ui.close(); delete globalThis.__botOverview; delete globalThis.__botHistoryReady }
+  } finally { await ui.close(); delete globalThis.__botHistoryReady }
 })
 
 test("an unconfigured Document with no connections shows a settings link beside the explanation", async t => {
@@ -1338,7 +1259,7 @@ for (const sourceKind of ["task", "document"]) for (const threaded of [false, tr
     globalThis.__botHistoryReady = true
     const patch = { connection_disconnected: true, source_kind: sourceKind, source_id: "1", ...(threaded ? { conversation_id: requestId } : {}) }
     globalThis.__botHistoryPatch = patch
-    globalThis.__botOverview = { requests: [item("Aの依頼文", patch)], truncated: false }
+
     const chosen = crypto.randomUUID()
     const ui = await mount(createElement(BotRequestPanel, { sourceKind, sourceId: "1" }), {
       revealHistoryOnSave: true,
@@ -1375,7 +1296,6 @@ for (const sourceKind of ["task", "document"]) for (const threaded of [false, tr
       await ui.close()
       delete globalThis.__botHistoryReady
       delete globalThis.__botHistoryPatch
-      delete globalThis.__botOverview
     }
   })
 }

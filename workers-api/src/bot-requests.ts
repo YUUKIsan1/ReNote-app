@@ -652,6 +652,7 @@ export interface BotRequestPageItem {
   state: "pending" | "completed";
   expires_at: string;
   request_mode?: string; due_at?: string | null; conversation_id?: string; reply_to_request_id?: string | null;
+  reply_to_result_id?: string | null;
   result_id?: string | null;
   result_status?: string | null;
 }
@@ -660,13 +661,20 @@ export interface BotRequestPage {
   has_more: boolean;
   last: { at: string; id: string } | null;
 }
-const ownedDraftResult = `EXISTS(SELECT 1 FROM documents result
-  WHERE result.id=bot_requests.result_id AND result.user_id=bot_requests.user_id
-  AND (result.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.id=result.project_id AND p.user_id=bot_requests.user_id)))`;
+const ownedDraftResult = (request: "bot_requests" | "parent") => `EXISTS(SELECT 1 FROM documents result
+  WHERE result.id=${request}.result_id AND result.user_id=${request}.user_id
+  AND (result.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.id=result.project_id AND p.user_id=${request}.user_id)))`;
+
+// Resolve only the direct parent, in the same snapshot and under the same grant as the page.
+const replyResult = `(SELECT parent.result_id::text FROM bot_requests parent
+  WHERE parent.id=bot_requests.reply_to_request_id
+    AND parent.user_id=bot_requests.user_id AND parent.connection_id=bot_requests.connection_id
+    AND parent.operation='create_document_draft' AND parent.state='completed'
+    AND ${ownedDraftResult("parent")}) AS reply_to_result_id,`;
 
 // The source Task is already owner- and project-checked by the list query.
 const receivedResult = `CASE
-  WHEN operation='create_document_draft' AND ${ownedDraftResult} THEN result_id::text
+  WHEN operation='create_document_draft' AND ${ownedDraftResult("bot_requests")} THEN result_id::text
   WHEN operation='set_task_status' AND source_kind='task' AND result_id=source_task_id THEN result_id::text
   ELSE NULL END AS result_id, result_status,`;
 
@@ -694,6 +702,7 @@ export async function queryBotRequests(
       CASE WHEN source_kind='task' THEN '/tasks/' ELSE '/documents/' END || coalesce(source_task_id,source_document_id)::text AS source_href,
       source_version, instruction, ${sent ? "NULL::text AS source_snapshot" : "source_snapshot"}, project_id::text, target_status, write_request_id::text, state,
       ${sent ? "result_id::text,result_status," : input.view === "completed" ? receivedResult : ""}
+      ${conversations && !sent ? replyResult : ""}
       ${conversations ? "request_mode, to_char(due_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS due_at,coalesce(conversation_id,id)::text AS conversation_id,reply_to_request_id::text," : ""}
       to_char(expires_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS expires_at,
       to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at
@@ -708,7 +717,7 @@ export async function queryBotRequests(
        AND (project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.id=bot_requests.project_id AND p.user_id=bot_requests.user_id))
        AND ($4::timestamptz IS NULL OR ${overnight ? "(created_at,id) > ($4::timestamptz,$5::uuid)" : "(created_at,id) < ($4::timestamptz,$5::uuid)"})
        ${overnight ? "AND request_mode='overnight'" : ""}
-       ${sent ? `AND (operation<>'create_document_draft' OR ${ownedDraftResult})` : ""}
+       ${sent ? `AND (operation<>'create_document_draft' OR ${ownedDraftResult("bot_requests")})` : ""}
        ${filter}
      ORDER BY ${overnight ? "created_at ASC, id ASC" : "created_at DESC, id DESC"}
      LIMIT $6`,
@@ -730,6 +739,7 @@ export async function queryBotRequests(
       project_id: row.project_id ?? null, target_status: row.target_status,
       write_request_id: row.write_request_id, state: row.state, expires_at: row.expires_at,
       ...(conversations ? { request_mode: row.request_mode, due_at: row.due_at ?? null, conversation_id: row.conversation_id, reply_to_request_id: row.reply_to_request_id ?? null } : {}),
+      ...(conversations && !sent ? { reply_to_result_id: row.reply_to_result_id ?? null } : {}),
       ...(input.view === "completed" ? { result_id: row.result_id ?? null, result_status: row.result_status ?? null } : {}),
     };
     if (!fits([...items, item], cursor)) {

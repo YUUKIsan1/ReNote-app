@@ -1,3 +1,13 @@
+/** マスコット表示の一時停止。復活させるときは NEXT_PUBLIC_MASCOT_ENABLED=true にして再ビルドする。 */
+export function isMascotEnabled(value = process.env.NEXT_PUBLIC_MASCOT_ENABLED): boolean {
+  return value === "true"
+}
+
+/** 投稿の欄・入口の一時停止。復活させるときは NEXT_PUBLIC_POSTS_ENABLED=true にして再ビルドする。 */
+export function isPostsEnabled(value = process.env.NEXT_PUBLIC_POSTS_ENABLED): boolean {
+  return value === "true"
+}
+
 export function isAdSlotsEnabled(value = process.env.NEXT_PUBLIC_AD_SLOTS_ENABLED): boolean {
   return value === "true"
 }

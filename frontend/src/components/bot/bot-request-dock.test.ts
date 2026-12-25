@@ -29,6 +29,7 @@ after(() => {
 
 const outfile = join(dir, "fixture.cjs")
 await build({
+  define: { "process.env.NEXT_PUBLIC_MASCOT_ENABLED": JSON.stringify("true") },
   absWorkingDir: frontend,
   outfile,
   platform: "node",
@@ -300,6 +301,7 @@ test("choose a target before writing a request, preserving text across target ch
 test("toolbar context recognizes private Task/Document details, not create/edit or invalid IDs", () => {
   assert.deepEqual(botRequestSourceFromLocation("/projects/8", "?task=12"), { kind: "task", id: "12", label: "表示中のタスク" })
   assert.equal(botRequestSourceFromLocation("/documents/13", "")?.kind, "document")
+  assert.deepEqual(botRequestSourceFromLocation("/projects/8", "?view=documents&document=4&doc=13"), { kind: "document", id: "13", label: "表示中のドキュメント" })
   assert.equal(botRequestSourceFromLocation("/tasks/12", "")?.id, "12")
   for (const path of ["/tasks/new", "/tasks/12/edit", "/documents/new", "/tasks/0", "/tasks/9223372036854775808", "/p/12"]) assert.equal(botRequestSourceFromLocation(path, ""), null)
   assert.equal(botRequestKeepsTaskOpen("/tasks/12", false), true)
@@ -463,7 +465,7 @@ test("opening a result on a direct Task URL keeps the page via a separate tab", 
     assert.equal(link?.target, "_blank")
     assert.match(link?.rel ?? "", /noopener/)
     assert.equal(ui.container.querySelectorAll('[role="dialog"][aria-label="タスク詳細"]').length, 0)
-    assert.match(ui.container.textContent ?? "", /別タブで開き、編集中のタスクを残します/)
+    assert.match(ui.container.textContent ?? "", /別タブで開き、編集中の画面を残します/)
     await act(async () => link?.click())
     assert.equal(globalThis.__dockDestination, undefined)
   } finally {
@@ -722,7 +724,7 @@ test("conversation retrieval errors offer a retry and never submit a request", a
     const card = [...ui.container.querySelectorAll("button")].find(b => b.textContent.includes("依頼・返信を見る"))!
     await act(async () => card.click())
     assert.match(ui.container.textContent ?? "", /履歴を取得できませんでした/)
-    await ui.click("履歴を再取得")
+    await ui.click("もう一度試す")
     assert.equal(ui.calls.filter(c => new URLSearchParams(c.search).has("conversation_id")).length, 2)
     assert.equal(ui.calls.some(c => c.method === "POST"), false)
   } finally { await ui.close() }
@@ -857,7 +859,7 @@ test("the request design shows verified context, counts and clears the prompt", 
   } finally { delete globalThis.__dockLocation; await ui.close() }
 })
 
-test("prompt helpers, references and output choices use only the visible instruction", async t => {
+test("the composer sends visible instructions and references without prescribing a format", async t => {
   assigneeEntry(t)
   globalThis.__dockLocation = { pathname: "/tasks/1", search: "" }
   t.after(() => { delete globalThis.__dockLocation })
@@ -865,28 +867,26 @@ test("prompt helpers, references and output choices use only the visible instruc
   try {
     await openDock(ui)
     await enterInstruction(ui.container, "要点を確認")
+    await ui.click("対象読者・狙い")
+    await ui.click("避けたいこと（NG）")
+    assert.equal(ui.container.querySelector("textarea")!.value, "要点を確認\n\n対象読者：\n狙い：\n\n避けたいこと（NG）：")
+    await enterInstruction(ui.container, "要点を確認")
     await ui.click("誤字・ファクトチェック")
     assert.match(ui.container.querySelector("textarea")!.value, /要点を確認\n\n誤字や表記/)
-    const output = [...ui.container.querySelectorAll("select")].find(node => node.closest("label")?.textContent?.startsWith("出力形式"))!
-    await act(async () => { output.value = "Markdown"; output.dispatchEvent(new win.Event("change", { bubbles: true })) })
-    await act(async () => { output.value = "表"; output.dispatchEvent(new win.Event("change", { bubbles: true })) })
-    assert.doesNotMatch(ui.container.querySelector("textarea")!.value, /Markdown/)
-    const tone = [...ui.container.querySelectorAll("select")].find(node => node.closest("label")?.textContent?.startsWith("トーン"))!
-    await act(async () => { tone.value = "簡潔"; tone.dispatchEvent(new win.Event("change", { bubbles: true })) })
+    assert.doesNotMatch(ui.container.textContent ?? "", /出力形式|トーン|未処理の依頼を確認|未処理を再確認/)
+    assert.equal(ui.calls.some(c => c.path === "/api/v1/bot/requests" && !c.search), false)
     await ui.click("資料を追加・連携する")
     await waitCandidates()
     const boxes = [...ui.container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]
     assert.equal(boxes.length, 2)
     for (const box of boxes) await act(async () => box.click())
     const instruction = ui.container.querySelector("textarea")!.value
-    assert.match(instruction, /出力形式：表\n\nトーン：簡潔/)
+    assert.doesNotMatch(instruction, /出力形式|トーン|Markdown/)
     assert.match(instruction, /参考資料：\[Aの候補\]\(\/documents\/1\)/)
     assert.match(instruction, /参考資料：\[二つ目の候補\]\(\/documents\/2\)/)
     await act(async () => ui.container.querySelector<HTMLButtonElement>('button[aria-label="閉じる"]')!.click())
     await openDock(ui)
     assert.equal(ui.container.querySelector("textarea")!.value, instruction)
-    assert.equal([...ui.container.querySelectorAll("select")].find(node => node.closest("label")?.textContent?.startsWith("出力形式"))!.value, "表")
-    assert.equal([...ui.container.querySelectorAll("select")].find(node => node.closest("label")?.textContent?.startsWith("トーン"))!.value, "簡潔")
     const remove = ui.container.querySelector<HTMLButtonElement>('button[aria-label="資料「Aの候補」を外す"]')!
     await act(async () => remove.click())
     assert.doesNotMatch(ui.container.querySelector("textarea")!.value, /documents\/1/)
@@ -914,6 +914,10 @@ test("1000-character overflow is visible and helpers never truncate the instruct
   try {
     await openDock(ui)
     await enterInstruction(ui.container, "あ".repeat(1000))
+    await ui.click("対象読者・狙い")
+    await ui.click("避けたいこと（NG）")
+    assert.equal(ui.container.querySelector("textarea")!.value, "あ".repeat(1000))
+    assert.match(ui.container.textContent!, /追加すると1,000文字を超えます/)
     await ui.click("競合調査・論点整理")
     assert.equal(ui.container.querySelector("textarea")!.value, "あ".repeat(1000))
     assert.match(ui.container.textContent!, /追加すると1,000文字を超えます/)
@@ -1485,7 +1489,7 @@ test("global history failure can be retried without submitting anything",async t
     await ui.click("履歴一覧")
     assert.match(ui.container.textContent??"",/履歴一覧を取得できませんでした/)
     const before=ui.calls.filter(c=>c.path==="/api/v1/bot/requests"&&!c.search).length
-    await ui.click("履歴を再取得")
+    await ui.click("もう一度試す")
     assert.equal(ui.calls.filter(c=>c.path==="/api/v1/bot/requests"&&!c.search).length,before+1)
     assert.equal(ui.calls.some(c=>c.method!=="GET"),false)
   }finally{await ui.close()}

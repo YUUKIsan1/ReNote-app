@@ -3,6 +3,7 @@
 /* User-provided image URLs can be hosted on any HTTPS domain, so Next Image cannot use a fixed remote allowlist here. */
 /* eslint-disable @next/next/no-img-element */
 
+import { LoadingRows } from "@/components/common/LoadingRows"
 import Link from "next/link"
 import { ArrowLeft, ExternalLink, FileText, Presentation } from "lucide-react"
 import { useEffect, useState } from "react"
@@ -48,9 +49,7 @@ export function PublicProfileClient({ username }: { username: string }) {
 
   if (!data) {
     return (
-      <div className="mx-auto min-h-full w-full max-w-3xl px-4 py-10 text-sm text-text-muted sm:px-6">
-        プロフィールを読み込み中...
-      </div>
+      <LoadingRows label="プロフィールを読み込み中..." className="mx-auto max-w-3xl px-4 py-10 sm:px-6" />
     )
   }
 

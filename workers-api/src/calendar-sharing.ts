@@ -20,9 +20,12 @@ export async function calendarFeatures(db: DB) {
   const result = await db.query(`SELECT to_regclass('public.calendar_list_memberships') IS NOT NULL
     AND to_regclass('public.calendar_list_invites') IS NOT NULL AS ready,
     (SELECT count(*)=2 FROM pg_attribute WHERE attrelid=to_regclass('public.memos')
-      AND NOT attisdropped AND attname IN ('calendar_list_id','calendar_event_id')) AS has_memos`);
+      AND NOT attisdropped AND attname IN ('calendar_list_id','calendar_event_id')) AS has_memos,
+    to_regclass('public.calendar_event_registrations') IS NOT NULL AND
+    (SELECT count(*)=5 FROM pg_attribute WHERE attrelid=to_regclass('public.calendar_events') AND NOT attisdropped
+      AND attname IN ('registration_enabled','capacity','public_slug','location','online_url')) AS registrations`);
   const sharing = result.rows[0]?.ready === true;
-  return { sharing, memos: sharing && result.rows[0]?.has_memos === true };
+  return { sharing, registrations: result.rows[0]?.registrations === true, memos: sharing && result.rows[0]?.has_memos === true };
 }
 
 export async function sharingReady(db: DB) {

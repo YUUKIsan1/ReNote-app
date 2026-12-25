@@ -31,7 +31,7 @@ export function NotionOAuthCallbackClient() {
       <main className="mx-auto flex min-h-[40vh] max-w-lg flex-col items-center justify-center px-6 text-center">
         <p className="text-sm font-semibold text-status-failed">OAuth パラメータが不足しています</p>
         <button
-          className="mt-4 inline-flex h-9 items-center rounded-md border border-border-default px-3 text-xs font-semibold text-text-secondary transition-colors hover:bg-hover"
+          className="action-secondary mt-4"
           onClick={() => router.replace("/settings/notion")}
           type="button"
         >
@@ -47,7 +47,7 @@ export function NotionOAuthCallbackClient() {
         <>
           <p className="text-sm font-semibold text-status-failed">{error}</p>
           <button
-            className="mt-4 inline-flex h-9 items-center rounded-md border border-border-default px-3 text-xs font-semibold text-text-secondary transition-colors hover:bg-hover"
+            className="action-secondary mt-4"
             onClick={() => router.replace("/settings/notion")}
             type="button"
           >

@@ -1,5 +1,7 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
+import { EventRegistrationSettings } from "./EventRegistrationSettings"
 import { EventMemos } from "./CalendarMemos"
 import { useState } from "react"
 import { Check, Plus, Tag, X } from "lucide-react"
@@ -106,7 +108,7 @@ function LabelPicker({
 
       {allowCreate && !creatingLabel && (
         <button
-          className="inline-flex h-10 items-center justify-center gap-2 rounded-md border border-dashed border-border-default text-sm font-semibold text-text-secondary transition-colors hover:border-brand/40 hover:bg-hover hover:text-text-primary"
+          className="action-secondary"
           onClick={() => {
             setCreatingLabel(true)
             setLocalError(null)
@@ -162,7 +164,7 @@ function LabelPicker({
           {localError && <p className="text-sm text-status-failed">{localError}</p>}
           <div className="flex justify-end gap-2">
             <button
-              className="h-9 rounded-md px-3 text-sm font-semibold text-text-secondary hover:bg-hover"
+              className="action-secondary"
               onClick={() => {
                 setCreatingLabel(false)
                 setName("")
@@ -173,12 +175,13 @@ function LabelPicker({
               キャンセル
             </button>
             <button
-              className="inline-flex h-9 items-center gap-2 rounded-md bg-brand px-3 text-sm font-semibold text-white hover:bg-brand-hover disabled:opacity-50"
+              aria-busy={submitting}
+              className="action-primary"
               disabled={!name.trim() || submitting}
               onClick={() => void handleCreate()}
               type="button"
             >
-              {submitting ? "作成中…" : "作成"}
+              <ActionLabel busy={submitting} pendingText="作成中…">作成</ActionLabel>
             </button>
           </div>
         </div>
@@ -233,7 +236,7 @@ export function EditEventPanel({
           </div>
           <button
             aria-label="閉じる"
-            className="grid h-9 w-9 place-items-center rounded-md text-text-muted transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+            className="action-icon"
             onClick={onClose}
             type="button"
           >
@@ -304,7 +307,7 @@ export function EditEventPanel({
                   <li className="flex items-center justify-between gap-3" key={candidate}>
                     <span className="text-sm text-text-primary">{meetCandidateLabel(candidate)}</span>
                     <button
-                      className="inline-flex h-9 shrink-0 items-center gap-2 rounded-md border border-border-default px-3 text-sm font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary disabled:opacity-50"
+                      className="action-primary shrink-0 action-compact"
                       disabled={creating}
                       onClick={() => onChooseSlot(candidate)}
                       type="button"
@@ -331,22 +334,26 @@ export function EditEventPanel({
           </div>
         </div>
 
+        {editingEvent.event.can_edit && editingEvent.event.can_manage_registration && (
+          <EventRegistrationSettings key={editingEvent.event.id} id={editingEvent.event.id} />
+        )}
         <EventMemos event={editingEvent.event} />
         <div className="mt-5 flex justify-end gap-2">
           <button
-            className="h-10 rounded-md border border-border-default px-4 text-sm font-semibold text-text-secondary transition-colors hover:bg-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
+            className="action-secondary"
             onClick={onClose}
             type="button"
           >
             キャンセル
           </button>
           <button
-            className="h-10 rounded-md bg-brand px-4 text-sm font-semibold text-white transition-colors hover:bg-brand-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 disabled:opacity-50"
+            aria-busy={creating}
+            className="action-primary"
             disabled={creating}
             onClick={onSubmit}
             type="button"
           >
-            保存
+            <ActionLabel busy={creating} pendingText="保存中…">保存</ActionLabel>
           </button>
         </div>
       </section>

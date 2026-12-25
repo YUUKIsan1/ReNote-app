@@ -1,5 +1,7 @@
 "use client"
 
+import { LoadingRows } from "@/components/common/LoadingRows"
+import { RetryLabel } from "@/components/common/ActionFeedback"
 import { Suspense, useCallback, useEffect, useId, useState, type ReactNode } from "react"
 import { usePathname, useSearchParams } from "next/navigation"
 import { Search, UserRound } from "lucide-react"
@@ -30,7 +32,7 @@ export function BotRequestDockProvider({ owner, children }: { owner: string | nu
   const dialogId = useId()
   return <BotRequestDockContext.Provider value={enabled ? {
     registerSource,
-    open: () => setSession(current => ({ ...current, open: true, opening: current.open ? current.opening : current.opening + 1, fromTask: current.open ? current.fromTask : botRequestKeepsTaskOpen(window.location.pathname, Boolean(document.querySelector('[role="dialog"][aria-label="タスク詳細"]'))) })), expanded: open, dialogId,
+    open: () => setSession(current => ({ ...current, open: true, opening: current.open ? current.opening : current.opening + 1, fromTask: current.open ? current.fromTask : botRequestKeepsTaskOpen(window.location.pathname, Boolean(document.querySelector('[role="dialog"]:is([aria-label="タスク詳細"],[aria-label="ドキュメント詳細"])'))) })), expanded: open, dialogId,
   } : null}>
     {children}
     {enabled && owner && <Suspense fallback={null}><OwnedDock key={owner} owner={owner} sourceReadiness={sourceReadiness?.owner === owner ? sourceReadiness : null} open={open} opening={session.opening} fromTask={session.fromTask} dialogId={dialogId} onClose={() => setSession(current => ({ ...current, open: false }))} /></Suspense>}
@@ -100,7 +102,7 @@ function OwnedDock({ owner, sourceReadiness, open, opening, fromTask, dialogId, 
       <div role="group" aria-label="Bot依頼の表示" className="grid grid-cols-2 gap-2 rounded-lg border border-border-default p-1">
         {([['compose', '依頼する'], ['history', '履歴一覧']] as const).map(([value, label]) => <button key={value} type="button" aria-pressed={view === value} disabled={busy} onClick={() => { setView(value); setAgentPickerOpen(false) }} className={`min-h-11 rounded-md px-3 py-2 text-sm font-medium focus-visible:outline-2 focus-visible:outline-brand disabled:opacity-50 ${view === value ? "bg-hover text-text-primary" : "text-text-secondary hover:bg-hover"}`}>{label}</button>)}
       </div>
-      {fromTask && <p className="text-xs leading-5 text-text-muted">設定・結果のリンクは別タブで開き、編集中のタスクを残します。</p>}
+      {fromTask && <p className="text-xs leading-5 text-text-muted">設定・結果のリンクは別タブで開き、編集中の画面を残します。</p>}
       <div hidden={view !== "compose"} className="space-y-4">
       {!target && <fieldset disabled={busy} className="min-w-0 rounded-lg border border-border-default bg-card p-4">
         <legend className="px-1 text-sm font-semibold text-text-primary"><span aria-hidden className="mr-2 text-brand">1</span>依頼する対象</legend>
@@ -109,7 +111,7 @@ function OwnedDock({ owner, sourceReadiness, open, opening, fromTask, dialogId, 
           <label className="text-sm text-text-secondary">対象の種類<select className={`mt-2 ${field}`} value={kind} onChange={event => { setKind(event.target.value as "task" | "document"); setQuery(""); choose(null) }}><option value="task">タスク</option><option value="document">ドキュメント</option></select></label>
           <label className="text-sm text-text-secondary">対象をタイトルで探す<div className="relative mt-2"><Search aria-hidden className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted" /><input type="search" className={`${field} pl-10`} maxLength={200} value={query} onChange={event => setQuery(event.target.value)} placeholder="タイトルを入力" /></div></label>
         </div>
-        {!loaded || page.loading ? <p role="status" className="text-sm text-text-secondary">対象を読み込んでいます…</p> : page.error ? <div role="alert" className="space-y-2 text-sm text-text-primary"><p>対象を取得できませんでした。</p><button className="min-h-11 rounded-lg border border-border-default px-3" type="button" onClick={() => setRetry(value => value + 1)}>再取得する</button></div> : <>
+        {!loaded || page.loading ? <LoadingRows label="対象を読み込んでいます…" /> : page.error ? <div role="alert" className="space-y-2 text-sm text-text-primary"><p>対象を取得できませんでした。</p><button className="action-secondary" type="button" onClick={() => setRetry(value => value + 1)}><RetryLabel /></button></div> : <>
           <label className="block text-sm text-text-secondary">対象を選ぶ<select className={`mt-2 ${field}`} value="" onChange={event => choose(items.find(item => item.id === event.target.value) ?? null)}>
             <option value="">選んでください</option>
             {items.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}

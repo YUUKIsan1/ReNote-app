@@ -1562,3 +1562,31 @@ CREATE INDEX memos_by_calendar_list ON public.memos (calendar_list_id, created_a
     WHERE calendar_list_id IS NOT NULL;
 CREATE INDEX memos_by_calendar_event ON public.memos (calendar_event_id, created_at DESC, id DESC)
     WHERE calendar_event_id IS NOT NULL;
+
+ALTER TABLE public.calendar_events
+    ADD COLUMN registration_enabled boolean NOT NULL DEFAULT false,
+    ADD COLUMN public_slug text,
+    ADD COLUMN capacity integer,
+    ADD COLUMN location text NOT NULL DEFAULT '',
+    ADD COLUMN online_url text NOT NULL DEFAULT '',
+    ADD CONSTRAINT calendar_events_public_slug_key UNIQUE (public_slug),
+    ADD CONSTRAINT calendar_events_capacity_check CHECK (capacity >= 1),
+    ADD CONSTRAINT calendar_events_online_url_check CHECK (online_url = '' OR online_url ~ '^https://[^[:space:]]+$'),
+    ADD CONSTRAINT calendar_events_public_slug_check CHECK (NOT registration_enabled OR public_slug IS NOT NULL);
+
+CREATE TABLE public.calendar_event_registrations (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    calendar_event_id bigint NOT NULL REFERENCES public.calendar_events(id) ON DELETE CASCADE,
+    user_id bigint NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+    status text NOT NULL DEFAULT 'registered' CHECK (status IN ('registered', 'canceled')),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (calendar_event_id, user_id)
+);
+CREATE INDEX calendar_event_registered_idx ON public.calendar_event_registrations (calendar_event_id, updated_at)
+    WHERE status = 'registered';
+CREATE INDEX calendar_event_registrations_user_idx ON public.calendar_event_registrations (user_id);
+
+ALTER TABLE public.channels
+    ADD COLUMN visibility text NOT NULL DEFAULT 'invite_only',
+    ADD CONSTRAINT channels_visibility_check CHECK (visibility IN ('invite_only', 'open'));

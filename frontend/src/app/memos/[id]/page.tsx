@@ -1,5 +1,6 @@
 "use client"
 
+import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useParams, useRouter } from "next/navigation"
 import { useEffect, useMemo, useState } from "react"
@@ -257,7 +258,7 @@ export default function MemoDetailPage() {
           ) : (
             <>
               <button
-                className="inline-flex items-center gap-2 rounded-lg border border-border-default px-3 py-2 text-sm font-medium text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
+                className="action-secondary"
                 onClick={() => {
                   setDraftText(memo.memo_text)
                   setEditing((value) => !value)
@@ -268,13 +269,13 @@ export default function MemoDetailPage() {
                 {editing ? "閉じる" : "編集"}
               </button>
               <button
-                className="inline-flex items-center gap-2 rounded-lg border border-status-failed/25 px-3 py-2 text-sm font-medium text-status-failed transition-colors hover:bg-status-failed/10 disabled:cursor-not-allowed disabled:opacity-40"
+                aria-busy={deletingMemo}
+                className="action-danger"
                 disabled={deletingMemo}
                 onClick={handleDeleteMemo}
                 type="button"
               >
-                <Trash2 className="h-4 w-4" />
-                {deletingMemo ? "削除中..." : "削除"}
+                <ActionLabel busy={deletingMemo} pendingText="削除中…" icon={<Trash2 className="h-4 w-4" />}>削除</ActionLabel>
               </button>
             </>
           )}
@@ -315,12 +316,13 @@ export default function MemoDetailPage() {
                   {savingMemo ? "保存中..." : "入力後、フォーカスを外すと保存されます"}
                 </p>
                 <button
-                  className="inline-flex h-11 items-center rounded-md bg-brand px-3 text-xs font-semibold text-brand-foreground md:h-8 transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-40"
+                  aria-busy={savingMemo}
+                  className="action-primary"
                   disabled={!draftText.trim() || savingMemo || draftText.trim() === memo.memo_text}
                   onClick={handleSaveMemo}
                   type="button"
                 >
-                  {savingMemo ? "保存中..." : "保存"}
+                  <ActionLabel busy={savingMemo} pendingText="保存中…">保存</ActionLabel>
                 </button>
               </div>
             </div>
@@ -334,7 +336,7 @@ export default function MemoDetailPage() {
               />
               <div className="mt-3 flex justify-end gap-2">
                 <button
-                  className="inline-flex h-11 items-center rounded-lg border border-border-default px-3 md:h-9 text-sm font-medium text-text-secondary transition-colors hover:bg-hover hover:text-text-primary"
+                  className="action-secondary"
                   onClick={() => {
                     setDraftText(memo.memo_text)
                     setEditing(false)
@@ -344,12 +346,13 @@ export default function MemoDetailPage() {
                   キャンセル
                 </button>
                 <button
-                  className="inline-flex h-11 items-center rounded-lg bg-brand px-3 text-sm font-medium text-brand-foreground md:h-9 transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-40"
+                  aria-busy={savingMemo}
+                  className="action-primary"
                   disabled={!draftText.trim() || savingMemo}
                   onClick={handleSaveMemo}
                   type="button"
                 >
-                  {savingMemo ? "保存中..." : "保存"}
+                  <ActionLabel busy={savingMemo} pendingText="保存中…">保存</ActionLabel>
                 </button>
               </div>
             </div>
@@ -384,12 +387,13 @@ export default function MemoDetailPage() {
               />
               <div className="mt-3 flex justify-end">
                 <button
-                  className="inline-flex h-11 items-center rounded-md bg-brand px-3 text-xs font-semibold text-brand-foreground md:h-8 transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-40"
+                  aria-busy={savingChannels}
+                  className="action-primary"
                   disabled={savingChannels}
                   onClick={handleSaveChannels}
                   type="button"
                 >
-                  {savingChannels ? "保存中..." : "チャンネルを保存"}
+                  <ActionLabel busy={savingChannels} pendingText="保存中…">チャンネルを保存</ActionLabel>
                 </button>
               </div>
             </div>
@@ -439,13 +443,13 @@ export default function MemoDetailPage() {
             </div>
 
             <button
+              aria-busy={delegating}
               type="button"
               disabled={!canDelegate || delegating}
               onClick={handleDelegate}
-              className="mt-6 inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-brand px-4 text-sm font-medium text-brand-foreground transition-colors hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-40"
+              className="action-primary mt-6 w-full"
             >
-              <Send className="h-4 w-4" />
-              {delegating ? "委託中..." : canDelegate ? "この内容で委託" : "委託済み"}
+              <ActionLabel busy={delegating} pendingText="委託中…" icon={<Send className="h-4 w-4" />}>{canDelegate ? "この内容で委託" : "委託済み"}</ActionLabel>
             </button>
 
             {error && (

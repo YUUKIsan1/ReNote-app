@@ -28,6 +28,10 @@ const STATIC_PATHS = new Set([
 ])
 
 const ROUTE_TEMPLATES: Array<{ pattern: RegExp; template: string }> = [
+  { pattern: /^\/e\/[^/]+$/, template: "/e/[slug]" },
+  { pattern: /^\/api\/v1\/events\/[^/]+$/, template: "/api/v1/events/[slug]" },
+  { pattern: /^\/api\/v1\/events\/[^/]+\/registrations$/, template: "/api/v1/events/[slug]/registrations" },
+  { pattern: /^\/api\/v1\/calendar\/events\/[^/]+\/registration$/, template: "/api/v1/calendar/events/[id]/registration" },
   { pattern: /^\/calendar-list-invites\/[^/]+$/, template: "/calendar-list-invites/[token]" },
   { pattern: /^\/api\/v1\/calendar\/lists\/[^/]+\/memos$/, template: "/api/v1/calendar/lists/[id]/memos" },
   { pattern: /^\/api\/v1\/calendar\/events\/[^/]+\/memos$/, template: "/api/v1/calendar/events/[id]/memos" },
@@ -146,6 +150,7 @@ const ROUTE_TEMPLATES: Array<{ pattern: RegExp; template: string }> = [
 /** 文字列からメール・トークンらしきものを伏せ、長さを切る。 */
 export function redactText(value: string): string {
   const redacted = value
+    .replace(/((?:\/|%2f)(?:e|events)(?:\/|%2f))[a-z0-9]{24}\b/gi, "$1[slug]")
     .replace(BOT_CREDENTIAL, "[bot-credential]")
     .replace(JWT, "[jwt]")
     .replace(BEARER, "$1 [redacted]")

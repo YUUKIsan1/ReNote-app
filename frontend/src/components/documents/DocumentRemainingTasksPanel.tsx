@@ -1,8 +1,9 @@
 "use client"
 
+import { LoadingRows } from "@/components/common/LoadingRows"
 import { useEffect, useMemo, useState } from "react"
 import Link from "next/link"
-import { ListTodo, Loader2 } from "lucide-react"
+import { ListTodo } from "lucide-react"
 import { fetchTasks, PREVIEW_TASK_LIMIT } from "@/lib/api/tasks"
 import {
   DOCUMENT_REMAINING_TASK_LIST_CAP,
@@ -73,10 +74,7 @@ export function DocumentRemainingTasksPanel({
       </div>
 
       {current === null ? (
-        <p className="flex items-center gap-2 text-xs text-text-muted">
-          <Loader2 aria-hidden className="h-3.5 w-3.5 animate-spin" />
-          読み込み中…
-        </p>
+        <LoadingRows label="読み込み中…" rows={1} className="p-2" />
       ) : null}
 
       {current?.state === "error" ? (

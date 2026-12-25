@@ -5,6 +5,7 @@ const EMPTY_STATS = { approved: 0, total: 0, savedMinutes: 0, focusMinutes: 0, i
 
 export const OPERATOR_ANNOUNCEMENTS = [
   { id: "beta-feedback", title: "ReNote β版を公開中です", body: "気になった点や機能のアイデアは、問い合わせからお寄せください。", href: "/settings/feedback" },
+  { id: "update-20261220-calendar-sharing-memos", title: "アップデート情報", body: "「予定ラベル」から招待リンクを送り、相手1人と予定を共有できるようになりました。共有したラベルでは、お互いに予定のタイトルと説明を確認できます。予定ラベルや個々の予定にメモを残せます。予定の参加者も、その予定のメモを読んだり書いたりできます。", published_at: "2026-12-20T19:15:00+09:00", href: "/calendar" },
   { id: "update-20261210-mobile-calendar-history", title: "アップデート情報", body: "スマートフォンのカレンダーは、週の日付と、選んだ日の予定・ジャーナルを分けて見られるようになりました。予定には「予定」「Google カレンダー」「Taskの期限」「祝日」の区別が付きます。その日に出すDocumentがあるときは「制作物へ進む」から開け、「ジャーナルを開く」からその日のジャーナルへ進めます。TaskとDocumentの「履歴一覧」では、その項目の依頼履歴だけを表示します。「依頼する」に戻すと、隠していた本文が戻ります。Homeのお知らせは、右下のマスコットに隠れないように余白を取りました。Taskの一覧と詳細から、関連Documentの件数表示を外しました。新しいDocumentでは、見出しだけの間は見出しの種類を選び直せます。", published_at: "2026-12-10T08:00:00+09:00", href: "/calendar" },
   { id: "update-20261208-bot-request-composer", title: "アップデート情報", body: "「Ai Botに依頼」で、指示に出力形式とトーンを足せるようになりました。「資料を追加・連携する」から複数の資料を選べ、タイトルとリンクを指示に加えます。資料の本文は渡しません。指示は1,000文字までで、超えた入力は切り捨てずに送信を止めます。対応するブラウザでは音声で指示を入力でき、履歴を開く、閉じる、送るときに止まります。担当は依頼画面の右上から選べます。", published_at: "2026-12-08T10:00:00+09:00", href: "/tasks" },
   { id: "update-20261206-item-history-bot-choice", title: "アップデート情報", body: "TaskとDocumentの依頼では、「依頼する」と「履歴一覧」を分けました。その項目の履歴は「履歴一覧」で確認できます。保存したあとの結果もそこから見られます。使うBotは依頼画面で選びます。接続の追加と解除は、設定の「Bot接続」で行います。", published_at: "2026-12-06T20:00:00+09:00", href: "/tasks" },
