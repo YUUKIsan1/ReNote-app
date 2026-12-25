@@ -167,3 +167,24 @@ test("一覧と検索結果の名称をそろえ、英語の入力でもペー�
     }
   }
 })
+
+
+test("投稿ページ候補はフラグで切り替え、ほかの検索候補は保つ", async t => {
+  const previous = process.env.NEXT_PUBLIC_POSTS_ENABLED
+  t.after(() => {
+    if (previous === undefined) delete process.env.NEXT_PUBLIC_POSTS_ENABLED
+    else process.env.NEXT_PUBLIC_POSTS_ENABLED = previous
+  })
+  delete process.env.NEXT_PUBLIC_POSTS_ENABLED
+  const { dialog, type, wait } = await openSearch(t)
+  await type("投稿")
+  await wait()
+  assert.equal(dialog.querySelector('a[href="/posts"]'), null)
+  await type("Task")
+  await wait()
+  assert.ok(dialog.querySelector('a[href="/tasks"]'))
+  process.env.NEXT_PUBLIC_POSTS_ENABLED = "true"
+  await type("投稿")
+  await wait()
+  assert.ok(dialog.querySelector('a[href="/posts"]'))
+})
