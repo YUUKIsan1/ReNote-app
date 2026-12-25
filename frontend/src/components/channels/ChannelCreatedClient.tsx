@@ -57,7 +57,7 @@ export function ChannelCreatedClient({ channel }: { channel: Channel }) {
 
       <section className="mt-8">
         <h2 className="text-sm font-semibold text-text-primary">仲間を招待する</h2>
-        <ChannelInviteShareRow slug={channel.slug} />
+        <ChannelInviteShareRow slug={channel.slug} visibility={channel.visibility} />
         <Link
           className="mt-5 inline-flex w-full justify-center text-sm font-semibold text-text-secondary transition-colors hover:text-text-primary"
           href={`/channels/${channel.slug}`}

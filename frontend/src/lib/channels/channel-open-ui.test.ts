@@ -1,0 +1,279 @@
+import assert from "node:assert/strict"
+import { after, test, type TestContext } from "node:test"
+import { createRequire } from "node:module"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { fileURLToPath } from "node:url"
+
+const frontend = fileURLToPath(new URL("../../../", import.meta.url))
+const req = createRequire(join(frontend, "package.json"))
+const { build, stop } = req("esbuild")
+const { Window } = req("happy-dom")
+const directory = mkdtempSync(join(tmpdir(), "renote-channel-open-"))
+const outfile = join(directory, "fixture.cjs")
+const mocks = {
+  "next/link": "import React from 'react';export default function Link({children,href,...props}){return React.createElement('a',{...props,href},children)}",
+  "next/navigation": "export const useRouter=()=>globalThis.__channelUI.router;export const useParams=()=>globalThis.__channelUI.params;export const useSearchParams=()=>globalThis.__channelUI.search",
+  "@/lib/api/client": `
+    export class ApiException extends Error {
+      constructor(status, error) { super(error.message); this.status = status; this.error = error }
+    }
+    export const apiFetch = (...args) => globalThis.__channelUI.fetch(...args)
+    export const apiFetchForOwner = (...args) => globalThis.__channelUI.fetch(...args)
+    export const readFreshBrowserSessionUserId = async () => "owner"
+    export const readPersistedBrowserSessionUserId = readFreshBrowserSessionUserId
+    export const isSessionMismatchError = () => false
+  `,
+  "@/components/common/ConfirmDialogProvider": "export const useConfirmDialog=()=>globalThis.__channelUI.confirm",
+}
+
+await build({
+  absWorkingDir: frontend, outfile, platform: "node", format: "cjs", bundle: true, logLevel: "silent",
+  stdin: {
+    contents: `
+      export { act, createElement } from "react"
+      export { createRoot } from "react-dom/client"
+      export { ChannelForm } from "./src/components/channels/ChannelForm"
+      export { ChannelCreateClient } from "./src/components/channels/ChannelCreateClient"
+      export { ChannelEditClient } from "./src/components/channels/ChannelEditClient"
+      export { ChannelListClient } from "./src/components/channels/ChannelListClient"
+      export { ChannelDetailClient } from "./src/components/channels/ChannelDetailClient"
+      export { ChannelInviteShareRow } from "./src/components/channels/ChannelInviteShareRow"
+      export { ApiException } from "@/lib/api/client"
+    `,
+    resolveDir: frontend,
+    loader: "tsx",
+  },
+  plugins: [{
+    name: "channel-open-boundaries",
+    setup(bundle) {
+      bundle.onResolve({ filter: /^(?:react|react-dom)(?:\/.*)?$/ }, args => ({ path: req.resolve(args.path), external: true }))
+      bundle.onResolve({ filter: /.*/ }, args => Object.hasOwn(mocks, args.path) ? { path: args.path, namespace: "mock" } : undefined)
+      bundle.onLoad({ filter: /.*/, namespace: "mock" }, args => ({ contents: mocks[args.path], loader: "js", resolveDir: frontend }))
+    },
+  }],
+})
+
+const win = new Window({ url: "https://app.example/channels", width: 375 })
+for (const name of ["document", "navigator", "HTMLElement", "Element", "Node", "Event", "MouseEvent"]) {
+  Object.defineProperty(globalThis, name, { configurable: true, value: win[name] })
+}
+Object.defineProperty(globalThis, "window", { configurable: true, value: win })
+globalThis.IS_REACT_ACT_ENVIRONMENT = true
+const {
+  act, createElement, createRoot, ChannelForm, ChannelCreateClient, ChannelEditClient,
+  ChannelListClient, ChannelDetailClient, ChannelInviteShareRow, ApiException,
+} = createRequire(import.meta.url)(outfile)
+after(() => { stop(); win.happyDOM.close(); rmSync(directory, { recursive: true, force: true }) })
+
+const owner = { id: "1", username: "owner", display_name: "オーナー", initials: "OW" }
+const member = { id: "2", username: "peer", display_name: "仲間", initials: "PE" }
+const owned = {
+  id: 5, name: "朝の執筆", slug: "morning", description: "毎日書く", color: "indigo",
+  visibility: "invite_only", pinned: true, position: 0, memo_count: 0, member_count: 1,
+  current_user_role: "owner", owner, created_at: "2026-12-01T00:00:00Z", updated_at: "2026-12-01T00:00:00Z",
+}
+const joined = { ...owned, id: 6, name: "週次レビュー", slug: "weekly", current_user_role: "member", member_count: 2 }
+const openChannel = {
+  name: "公開の朝会", slug: "open-standup", description: "一緒に始める", color: "sky",
+  owner_name: "別の人", member_count: 3,
+}
+
+function fixture(t: TestContext, setup: (state: ChannelFixture) => void = () => {}) {
+  const state: ChannelFixture = {
+    params: { slug: "morning" },
+    search: new URLSearchParams(),
+    pushes: [] as string[],
+    calls: [] as { path: string; init?: RequestInit }[],
+    confirm: async () => true,
+    confirmations: [] as { title: string; description: string; confirmLabel?: string; tone?: string }[],
+    channels: [owned],
+    open: { data: [openChannel], meta: { total: 1, page: 1, per_page: 20 } },
+    channel: owned,
+    members: [{ id: 1, role: "owner", user: owner }],
+    joinStatus: 200,
+    router: { push: (href: string) => { state.pushes.push(href) } },
+    fetch: async (path: string, init?: RequestInit) => {
+      state.calls.push({ path, init })
+      const method = init?.method ?? "GET"
+      if (path.startsWith("/api/v1/channels?") && method === "GET") return { data: state.channels }
+      if (path.startsWith("/api/v1/open-channels?") && method === "GET") {
+        if (state.open instanceof Error) throw state.open
+        return state.open
+      }
+      if (path === "/api/v1/channels" && method === "POST") {
+        const body = JSON.parse(String(init?.body)) as { channel: { visibility: string; name: string } }
+        return { data: { ...owned, name: body.channel.name, slug: "created", visibility: body.channel.visibility } }
+      }
+      if (path === `/api/v1/channels/${state.channel.slug}` && method === "GET") return { data: state.channel }
+      if (path === `/api/v1/channels/${state.channel.slug}` && method === "PATCH") {
+        const body = JSON.parse(String(init?.body)) as { channel: { visibility: string } }
+        state.channel = { ...state.channel, ...body.channel }
+        return { data: state.channel }
+      }
+      if (path === `/api/v1/channels/${state.channel.slug}/memos`) return { data: [], meta: { total: 0, page: 1, per_page: 20 } }
+      if (path === `/api/v1/channels/${state.channel.slug}/members`) return { data: state.members }
+      if (path.startsWith("/api/v1/focus_sessions")) return { active_members: [], active_session: null }
+      if (path === `/api/v1/open-channels/${openChannel.slug}/join` && method === "POST") {
+        if (state.joinStatus === 404) throw new ApiException(404, { code: "not_found", message: "Channel not found" })
+        return { channel: { slug: openChannel.slug, name: openChannel.name }, already_member: false }
+      }
+      if (path === `/api/v1/channels/${state.channel.slug}/membership` && method === "DELETE") return undefined
+      throw new Error(`unexpected ${method} ${path}`)
+    },
+  }
+  setup(state)
+  state.confirm = async (options) => {
+    state.confirmations.push(options)
+    return state.confirmResult ?? true
+  }
+  globalThis.__channelUI = state
+  const container = document.createElement("div")
+  document.body.append(container)
+  const root = createRoot(container)
+  t.after(async () => { await act(() => root.unmount()); container.remove() })
+  const button = (name: string) => [...container.querySelectorAll("button")].find(
+    (element) => (element.getAttribute("aria-label") || element.textContent.trim()) === name,
+  )
+  return {
+    state, container,
+    text: () => container.textContent ?? "",
+    async render(component: unknown, props?: object) {
+      await act(async () => root.render(createElement(component, props)))
+    },
+    async click(name: string) {
+      const target = button(name)
+      assert.ok(target && !target.disabled, `Expected an enabled button: ${name}`)
+      await act(async () => target.click())
+    },
+    async choose(label: string) {
+      const input = [...container.querySelectorAll('input[type="radio"]')].find((element) => element.parentElement?.textContent?.includes(label))
+      assert.ok(input, label)
+      await act(async () => input.click())
+    },
+    async typeName(value: string) {
+      const input = container.querySelector("input:not([type])") as HTMLInputElement
+      await act(() => {
+        Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "value")!.set!.call(input, value)
+        input.dispatchEvent(new win.Event("input", { bubbles: true }))
+      })
+    },
+    async submit() {
+      const form = container.querySelector("form")
+      assert.ok(form)
+      await act(async () => form.dispatchEvent(new win.Event("submit", { bubbles: true, cancelable: true })))
+    },
+  }
+}
+
+type ChannelFixture = {
+  params: { slug: string }
+  search: URLSearchParams
+  pushes: string[]
+  calls: { path: string; init?: RequestInit }[]
+  confirm: (options: { title: string; description: string; confirmLabel?: string; tone?: string }) => Promise<boolean>
+  confirmResult?: boolean
+  confirmations: { title: string; description: string; confirmLabel?: string; tone?: string }[]
+  channels: typeof owned[]
+  open: { data: typeof openChannel[]; meta: { total: number; page: number; per_page: number } } | Error
+  channel: typeof owned
+  members: { id: number; role: string; user: typeof owner }[]
+  joinStatus: number
+  router: { push: (href: string) => void }
+  fetch: (path: string, init?: RequestInit) => Promise<unknown>
+}
+
+test("create starts invite-only and can save an open channel", async (t) => {
+  const ui = fixture(t)
+  await ui.render(ChannelCreateClient)
+  const invite = ui.container.querySelector('input[value="invite_only"]') as HTMLInputElement
+  const open = ui.container.querySelector('input[value="open"]') as HTMLInputElement
+  assert.equal(invite.checked, true)
+  assert.equal(open.checked, false)
+  assert.match(ui.text(), /参加方法はあとから変更できます/)
+  await ui.typeName("公開の朝会")
+  await ui.choose("オープン")
+  await ui.submit()
+  const created = ui.state.calls.find((call) => call.path === "/api/v1/channels" && call.init?.method === "POST")
+  assert.ok(created)
+  assert.equal(JSON.parse(String(created.init?.body)).channel.visibility, "open")
+  assert.equal(ui.state.pushes.at(-1), "/channels/created?created=1")
+})
+
+test("opening an invite-only channel asks first and cancel keeps the form", async (t) => {
+  const ui = fixture(t, (state) => { state.confirmResult = false })
+  await ui.render(ChannelEditClient)
+  await ui.choose("オープン")
+  await ui.submit()
+  assert.equal(ui.state.confirmations[0]?.title, "オープンにしますか？")
+  assert.equal(ui.state.confirmations[0]?.tone, "default")
+  assert.match(ui.state.confirmations[0]?.description ?? "", /これまでの投稿/)
+  assert.equal(ui.state.calls.some((call) => call.init?.method === "PATCH"), false)
+  assert.equal((ui.container.querySelector('input[value="open"]') as HTMLInputElement).checked, true)
+  assert.equal(ui.state.pushes.length, 0)
+})
+
+test("confirming the open change saves visibility", async (t) => {
+  const ui = fixture(t)
+  await ui.render(ChannelEditClient)
+  await ui.choose("オープン")
+  await ui.submit()
+  const saved = ui.state.calls.find((call) => call.init?.method === "PATCH")
+  assert.ok(saved)
+  assert.equal(JSON.parse(String(saved.init?.body)).channel.visibility, "open")
+  assert.equal(ui.state.pushes.at(-1), "/channels/morning")
+})
+
+test("the channel list shows joinable open channels on empty and joined screens", async (t) => {
+  const empty = fixture(t, (state) => { state.channels = [] })
+  await empty.render(ChannelListClient)
+  assert.match(empty.text(), /オープンなChannel/)
+  assert.match(empty.text(), /公開の朝会/)
+  await empty.click("参加")
+  assert.equal(empty.state.pushes.at(-1), "/channels/open-standup")
+
+  const listed = fixture(t)
+  await listed.render(ChannelListClient)
+  assert.match(listed.text(), /参加中のChannel/)
+  assert.match(listed.text(), /公開の朝会/)
+})
+
+test("a closed open channel says it can no longer be joined", async (t) => {
+  const ui = fixture(t, (state) => { state.joinStatus = 404 })
+  await ui.render(ChannelListClient)
+  await ui.click("参加")
+  assert.match(ui.text(), /このChannelは参加できなくなりました/)
+  assert.doesNotMatch(ui.text(), /公開の朝会/)
+})
+
+test("members can leave and owners cannot", async (t) => {
+  const memberView = fixture(t, (state) => {
+    state.channel = joined
+    state.params = { slug: "weekly" }
+    state.members = [{ id: 1, role: "owner", user: owner }, { id: 2, role: "member", user: member }]
+  })
+  await memberView.render(ChannelDetailClient)
+  await memberView.click("退出する")
+  assert.equal(memberView.state.confirmations[0]?.confirmLabel, "退出する")
+  assert.match(memberView.state.confirmations[0]?.description ?? "", /投稿はChannelに残ります/)
+  assert.ok(memberView.state.calls.some((call) => call.path === "/api/v1/channels/weekly/membership" && call.init?.method === "DELETE"))
+  assert.equal(memberView.state.pushes.at(-1), "/channels")
+
+  const ownerView = fixture(t)
+  await ownerView.render(ChannelDetailClient)
+  assert.equal(ownerView.container.querySelector("button") && [...ownerView.container.querySelectorAll("button")].some((button) => button.textContent.trim() === "退出する"), false)
+})
+
+test("open invite copy no longer says discovery is closed", async (t) => {
+  const ui = fixture(t)
+  await ui.render(ChannelInviteShareRow, { slug: "morning", visibility: "open" })
+  assert.match(ui.text(), /一覧からも見つけられます/)
+  assert.doesNotMatch(ui.text(), /公開の探索はしません/)
+})
+
+test("the create form keeps invite-only when the owner does not change it", async (t) => {
+  const ui = fixture(t)
+  await ui.render(ChannelForm, { mode: "create", submitLabel: "Channelを作成", onSubmit: async () => {} })
+  assert.equal((ui.container.querySelector('input[value="invite_only"]') as HTMLInputElement).checked, true)
+})

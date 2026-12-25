@@ -1586,3 +1586,7 @@ CREATE TABLE public.calendar_event_registrations (
 CREATE INDEX calendar_event_registered_idx ON public.calendar_event_registrations (calendar_event_id, updated_at)
     WHERE status = 'registered';
 CREATE INDEX calendar_event_registrations_user_idx ON public.calendar_event_registrations (user_id);
+
+ALTER TABLE public.channels
+    ADD COLUMN visibility text NOT NULL DEFAULT 'invite_only',
+    ADD CONSTRAINT channels_visibility_check CHECK (visibility IN ('invite_only', 'open'));

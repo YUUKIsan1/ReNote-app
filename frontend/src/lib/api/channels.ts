@@ -1,4 +1,4 @@
-import type { Channel, ChannelFormValues, ChannelMembership, MemoChannel } from "@/types/channel"
+import type { Channel, ChannelFormValues, ChannelMembership, MemoChannel, OpenChannel } from "@/types/channel"
 import type { MemoRecord } from "@/lib/api/memos"
 import { apiFetch } from "@/lib/api/client"
 import { resolveConfiguredApiBaseUrl } from "@/lib/api/api-routing"
@@ -14,6 +14,30 @@ export async function fetchChannels(params?: { pinned?: boolean }): Promise<Chan
   })
 
   return data.data
+}
+
+export async function fetchOpenChannels(page = 1): Promise<{
+  data: OpenChannel[]
+  meta: { total: number; page: number; per_page: number }
+}> {
+  return apiFetch<{
+    data: OpenChannel[]
+    meta: { total: number; page: number; per_page: number }
+  }>(`/api/v1/open-channels?page=${page}`, {
+    cache: "no-store",
+  })
+}
+
+export async function joinOpenChannel(
+  slug: string,
+): Promise<{ channel: { slug: string; name: string }; already_member: boolean }> {
+  return apiFetch(`/api/v1/open-channels/${encodeURIComponent(slug)}/join`, { method: "POST" })
+}
+
+export async function leaveChannel(slug: string): Promise<void> {
+  await apiFetch<void>(`/api/v1/channels/${encodeURIComponent(slug)}/membership`, {
+    method: "DELETE",
+  })
 }
 
 export async function fetchChannel(slug: string): Promise<Channel> {

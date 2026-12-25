@@ -12,6 +12,7 @@ export class ChannelMemberNotFoundError extends Error {}
 export class ChannelOwnerRequiredError extends Error {}
 
 const COLORS = new Set(["indigo", "emerald", "amber", "rose", "sky", "violet", "slate"]);
+const VISIBILITIES = new Set(["invite_only", "open"]);
 
 function normalizedInput(input: Record<string, unknown>, creating = false) {
   const details: Record<string, string[]> = {};
@@ -30,6 +31,10 @@ function normalizedInput(input: Record<string, unknown>, creating = false) {
   if (Object.hasOwn(input, "color")) {
     if (typeof input.color !== "string" || !COLORS.has(input.color)) details.color = ["is not included in the list"];
     else values.color = input.color;
+  }
+  if (Object.hasOwn(input, "visibility")) {
+    if (typeof input.visibility !== "string" || !VISIBILITIES.has(input.visibility)) details.visibility = ["is not included in the list"];
+    else values.visibility = input.visibility;
   }
   if (Object.hasOwn(input, "pinned")) values.pinned = Boolean(input.pinned);
   if (Object.hasOwn(input, "position")) {
@@ -61,15 +66,17 @@ function person(row: QueryResultRow) {
 function channelPayload(row: QueryResultRow, userId: string) {
   return {
     id: Number(row.id), name: row.name, slug: row.slug, description: row.description,
-    color: row.color, pinned: row.pinned, position: row.position,
+    color: row.color, visibility: row.visibility, pinned: row.pinned, position: row.position,
     memo_count: Number(row.memo_count), member_count: Number(row.member_count),
     current_user_role: String(row.user_id) === userId ? "owner" : "member",
     owner: person(row), created_at: iso(row.created_at), updated_at: iso(row.updated_at),
   };
 }
 
-const CHANNEL_SELECT = `SELECT c.id, c.name, c.slug, c.description, c.color, c.pinned, c.position,
-  c.user_id, c.created_at, c.updated_at, u.username, u.public_id, u.display_name,
+// Hyperdrive does not invalidate SELECT caches on writes. The STABLE timestamp
+// keeps lists current right after a visibility change, a join or a leave.
+const CHANNEL_SELECT = `SELECT c.id, c.name, c.slug, c.description, c.color, c.visibility, c.pinned, c.position,
+  c.user_id, c.created_at, c.updated_at, u.username, u.public_id, u.display_name, CURRENT_TIMESTAMP AS _read_at,
   (SELECT COUNT(*)::int FROM memo_channels mc JOIN memos m ON m.id=mc.memo_id
     WHERE ${nonCalendarMemoSql("m")} AND mc.channel_id = c.id AND mc.source IN ('user', 'ai_approved')) AS memo_count,
   (SELECT COUNT(*)::int FROM channel_memberships cm WHERE cm.channel_id = c.id) AS member_count
@@ -84,6 +91,49 @@ export async function queryChannels(client: PoolClient, userId: string, pinned: 
     AND ($2::boolean = FALSE OR c.pinned = TRUE)
     ORDER BY c.position, c.created_at`, [userId, pinned]);
   return { data: result.rows.map((row) => channelPayload(row, userId)) };
+}
+
+// Introductions only: members, notes and focus presence stay readable to members.
+export async function queryOpenChannels(client: PoolClient, userId: string, options: { page: number; perPage: number }) {
+  const joinable = `FROM channels c JOIN users u ON u.id = c.user_id
+    WHERE c.visibility = 'open' AND c.user_id <> $1::bigint AND NOT EXISTS (
+      SELECT 1 FROM channel_memberships cm WHERE cm.channel_id = c.id AND cm.user_id = $1::bigint
+    )`;
+  const count = await client.query(`SELECT COUNT(*)::int AS total, CURRENT_TIMESTAMP AS _read_at ${joinable}`, [userId]);
+  const result = await client.query(`SELECT c.name, c.slug, c.description, c.color,
+    COALESCE(NULLIF(u.display_name, ''), u.username) AS owner_name, CURRENT_TIMESTAMP AS _read_at,
+    (SELECT COUNT(*)::int FROM channel_memberships cm WHERE cm.channel_id = c.id) AS member_count
+    ${joinable} ORDER BY c.created_at DESC, c.id DESC LIMIT $3 OFFSET $2`,
+  [userId, (options.page - 1) * options.perPage, options.perPage]);
+  return {
+    data: result.rows.map((row) => ({
+      name: row.name, slug: row.slug, description: row.description, color: row.color,
+      owner_name: row.owner_name, member_count: Number(row.member_count),
+    })),
+    meta: { total: Number(count.rows[0]?.total ?? 0), page: options.page, per_page: options.perPage },
+  };
+}
+
+export async function joinOpenChannel(client: PoolClient, userId: string, slug: string) {
+  await client.query("BEGIN");
+  try {
+    // The row lock serializes joins with the owner switching back to invite-only.
+    const channel = (await client.query(`SELECT id, slug, name, user_id FROM channels
+      WHERE slug = $1 AND visibility = 'open' FOR UPDATE`, [slug])).rows[0];
+    if (!channel) throw new ChannelNotFoundError(slug);
+    const joined = String(channel.user_id) === userId ? [] : (await client.query(`INSERT INTO channel_memberships
+      (channel_id, user_id, role, created_at, updated_at)
+      VALUES ($1::bigint, $2::bigint, 'member', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+      ON CONFLICT (channel_id, user_id) DO NOTHING RETURNING id`, [channel.id, userId])).rows;
+    await client.query("COMMIT");
+    return { channel: { slug: channel.slug, name: channel.name }, already_member: joined.length === 0 };
+  } catch (error) { await client.query("ROLLBACK"); throw error; }
+}
+
+export async function leaveChannel(client: PoolClient, userId: string, slug: string) {
+  const channel = await accessibleChannel(client, userId, slug);
+  if (String(channel.user_id) === userId) throw new ChannelOwnerRequiredError();
+  await client.query("DELETE FROM channel_memberships WHERE channel_id = $1::bigint AND user_id = $2::bigint", [channel.id, userId]);
 }
 
 async function accessibleChannel(client: PoolClient, userId: string, slug: string) {
@@ -190,9 +240,9 @@ export async function createChannel(client: PoolClient, userId: string, input: R
     let slug = base;
     for (let suffix = 2; (await client.query("SELECT 1 FROM channels WHERE slug = $1", [slug])).rows[0]; suffix += 1) slug = `${base}-${suffix}`;
     const inserted = await client.query(`INSERT INTO channels
-      (user_id, name, slug, description, color, pinned, position, created_at, updated_at)
-      VALUES ($1::bigint, $2, $3, $4, $5, $6, $7, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) RETURNING id`,
-    [userId, values.name, slug, values.description ?? "", values.color ?? "indigo", values.pinned ?? false, position]);
+      (user_id, name, slug, description, color, pinned, position, visibility, created_at, updated_at)
+      VALUES ($1::bigint, $2, $3, $4, $5, $6, $7, $8, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) RETURNING id`,
+    [userId, values.name, slug, values.description ?? "", values.color ?? "indigo", values.pinned ?? false, position, values.visibility ?? "invite_only"]);
     await client.query(`INSERT INTO channel_memberships (channel_id, user_id, role, created_at, updated_at)
       VALUES ($1::bigint, $2::bigint, 'owner', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`, [inserted.rows[0].id, userId]);
     const payload = await queryChannel(client, userId, slug);
@@ -215,7 +265,7 @@ async function ownedChannel(client: PoolClient, userId: string, slug: string) {
 export async function updateChannel(client: PoolClient, userId: string, slug: string, input: Record<string, unknown>) {
   const values = normalizedInput(input);
   await ownedChannel(client, userId, slug);
-  const fields = ["name", "description", "color", "pinned", "position"].filter((key) => Object.hasOwn(values, key));
+  const fields = ["name", "description", "color", "visibility", "pinned", "position"].filter((key) => Object.hasOwn(values, key));
   if (fields.length) await client.query(`UPDATE channels SET ${fields.map((key, index) => `${key} = $${index + 3}`).join(", ")}, updated_at = CURRENT_TIMESTAMP
     WHERE slug = $1 AND user_id = $2::bigint`, [slug, userId, ...fields.map((key) => values[key])]);
   return queryChannel(client, userId, slug);

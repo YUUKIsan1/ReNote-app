@@ -7,6 +7,7 @@ import { ChannelForm } from "@/components/channels/ChannelForm"
 import { ChannelScreenHeader } from "@/components/channels/ChannelScreenHeader"
 import { useConfirmDialog } from "@/components/common/ConfirmDialogProvider"
 import { deleteChannel, fetchChannel, updateChannel } from "@/lib/api/channels"
+import { channelVisibility, opensChannelToJoiners } from "@/lib/channels/visibility"
 import type { Channel, ChannelFormValues } from "@/types/channel"
 
 export function ChannelEditClient() {
@@ -33,6 +34,15 @@ export function ChannelEditClient() {
   }, [slug])
 
   async function handleSubmit(values: ChannelFormValues) {
+    if (channel && opensChannelToJoiners(channelVisibility(channel.visibility), values.visibility)) {
+      const confirmed = await confirmDelete({
+        title: "オープンにしますか？",
+        description: "これまでの投稿は、これから参加する人にも見えるようになります。",
+        confirmLabel: "オープンにする",
+        tone: "default",
+      })
+      if (!confirmed) return
+    }
     const updated = await updateChannel(slug, values)
     router.push(`/channels/${updated.slug}`)
   }
@@ -49,7 +59,7 @@ export function ChannelEditClient() {
   }
 
   return (
-    <main className="mx-auto flex min-h-[calc(100dvh-8rem)] w-full max-w-[720px] flex-col px-5 py-6 md:px-8">
+    <main className="mx-auto flex min-h-[calc(100dvh-8rem)] w-full max-w-[720px] flex-col px-5 py-6 pb-28 md:px-8 md:pb-6">
       <ChannelScreenHeader
         actions={
           channel ? (
