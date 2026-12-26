@@ -5,6 +5,7 @@ import { updateSession } from "@/lib/supabase/proxy"
 
 const PROTECTED_PATHS = [
   "/dashboard",
+  "/share",
   "/memos",
   "/me",
   "/people",

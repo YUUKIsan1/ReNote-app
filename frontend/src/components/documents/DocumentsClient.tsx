@@ -7,6 +7,7 @@ import Link from "next/link"
 import { Table2 } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { Archive, ArrowRight, BookOpen, Clock, Presentation, Search, Sparkles } from "lucide-react"
+import { SheetCreateLink } from "@/components/sheets/SheetCreateLink"
 import { DocumentCreateLink } from "@/components/documents/DocumentCreateLink"
 import { fetchDocumentPage } from "@/lib/api/documents"
 import { useDocumentListRevision } from "@/lib/documents/events"
@@ -123,6 +124,9 @@ export function DocumentsClient({ embedded = false, projectId = "" }: { embedded
             >
               Obsidian から取り込む
             </Link>
+            <SheetCreateLink projectId={projectId} openImport className="action-secondary min-h-11 w-full sm:w-auto">
+              CSV・スプシから取り込む
+            </SheetCreateLink>
             <DocumentCreateLink projectId={projectId} />
           </div>
         </div>

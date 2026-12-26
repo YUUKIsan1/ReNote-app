@@ -8,7 +8,7 @@ import { readFreshBrowserSessionUserId } from '@/lib/api/client'
 import { createSupabaseBrowserClient } from '@/lib/supabase/client'
 
 /** Hide optional creation until the current account's Worker confirms readiness. */
-export function SheetCreateLink({projectId,returnToProject=false,className,children}:{projectId?:string;returnToProject?:boolean;className?:string;children:ReactNode}) {
+export function SheetCreateLink({projectId,returnToProject=false,openImport=false,className,children}:{projectId?:string;returnToProject?:boolean;openImport?:boolean;className?:string;children:ReactNode}) {
   const [enabled,setEnabled]=useState(false)
   useEffect(()=>{
     let active=true,epoch=0,authChanged=false
@@ -30,5 +30,5 @@ export function SheetCreateLink({projectId,returnToProject=false,className,child
     return()=>{active=false;epoch++;data.subscription.unsubscribe()}
   },[])
   if(!enabled)return null
-  return <Link className={className} href={sheetCreateHref(projectId,returnToProject)}>{children}</Link>
+  return <Link className={className} href={sheetCreateHref(projectId,returnToProject,openImport)}>{children}</Link>
 }

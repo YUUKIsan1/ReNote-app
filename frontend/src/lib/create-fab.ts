@@ -20,6 +20,7 @@ export function calendarFabActions(day: string): CreateFabAction[] {
 }
 
 const FOCUSED_ROUTE_PATTERNS = [
+  /^\/share\/?$/,
   /^\/settings(?:\/|$)/,
   /^\/me\/edit(?:\/|$)/,
   /^\/me\/settings(?:\/|$)/,

@@ -15,7 +15,7 @@ const outfile = join(directory, "fixture.cjs")
 const mocks = {
   "next/link": "import React from 'react';export default function Link({children,...props}){return React.createElement('a',props,children)}",
   "next/navigation": "export const useSearchParams=()=>globalThis.__projectReader.params;export const useRouter=()=>({push(){},replace(){},refresh(){}})",
-  "@/lib/api/client": "export class ApiException extends Error{constructor(status,error){super(error.message);this.status=status;this.error=error}};export const apiFetch=(...a)=>globalThis.__projectReader.api(a[0],undefined,a[1]);export const apiFetchForOwner=(...a)=>globalThis.__projectReader.api(...a);export const readFreshBrowserSessionUserId=()=>globalThis.__projectReader.readOwner()",
+  "@/lib/api/client": "export class ApiException extends Error{constructor(status,error){super(error.message);this.status=status;this.error=error}};export const apiFetch=(...a)=>globalThis.__projectReader.api(a[0],undefined,a[1]);export const apiFetchForOwner=(...a)=>globalThis.__projectReader.api(...a);export const readFreshBrowserSessionUserId=()=>globalThis.__projectReader.readOwner();export const readPersistedBrowserSessionUserId=readFreshBrowserSessionUserId",
   "@/lib/supabase/client": "export const createSupabaseBrowserClient=()=>({auth:{onAuthStateChange(cb){globalThis.__projectReader.listeners.add(cb);return{data:{subscription:{unsubscribe(){globalThis.__projectReader.listeners.delete(cb)}}}}}}})",
   "@/components/projects/ProjectShell": "import React from 'react';export const ProjectShell=({children,projectName})=>React.createElement('main',null,React.createElement('h1',null,projectName),children)",
   "@/lib/pwa/outbox-sync": "export const createWithOfflineQueue=()=>{throw Error('not used')}",
