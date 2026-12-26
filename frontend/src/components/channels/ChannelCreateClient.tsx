@@ -16,7 +16,7 @@ export function ChannelCreateClient() {
   }
 
   return (
-    <main className="mx-auto flex min-h-[calc(100dvh-8rem)] w-full max-w-[720px] flex-col px-5 py-6 md:px-8">
+    <main className="mx-auto flex min-h-[calc(100dvh-8rem)] w-full max-w-[720px] flex-col px-5 py-6 pb-28 md:px-8 md:pb-6">
       <Link
         className="inline-flex items-center gap-1 text-sm text-text-secondary transition-colors hover:text-text-primary"
         href="/channels"

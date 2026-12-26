@@ -15,6 +15,13 @@ const req = createRequire(import.meta.url)
 const win = new Window()
 after(() => { stop(); win.happyDOM.close(); rmSync(dir, { recursive: true, force: true }) })
 
+const previousPostsEnabled = process.env.NEXT_PUBLIC_POSTS_ENABLED
+process.env.NEXT_PUBLIC_POSTS_ENABLED = "true"
+after(() => {
+  if (previousPostsEnabled === undefined) delete process.env.NEXT_PUBLIC_POSTS_ENABLED
+  else process.env.NEXT_PUBLIC_POSTS_ENABLED = previousPostsEnabled
+})
+
 const mocks = {
   "next/navigation": `
     let pathname
@@ -74,4 +81,19 @@ test("投稿から下書き管理を開くとタイムラインから選択が�
   const drafts = sidebar("/posts/manage")
   assert.equal(drafts.querySelector('a[href="/posts/manage"]')?.getAttribute("aria-current"), "page")
   assert.equal(drafts.querySelector('a[href="/posts"]')?.hasAttribute("aria-current"), false)
+})
+
+
+test("既定では投稿レールを隠して直接URLでもホームパネルを表示する", t => {
+  delete process.env.NEXT_PUBLIC_POSTS_ENABLED
+  t.after(() => { process.env.NEXT_PUBLIC_POSTS_ENABLED = "true" })
+  for (const path of ["/dashboard", "/posts", "/posts/new", "/posts/manage", "/posts/drafts", "/me/posts", "/p/sample", "/u/sample"]) {
+    const root = win.document.createElement("div")
+    root.innerHTML = render(path)
+    assert.equal(root.querySelector('a[aria-label="投稿"]'), null, path)
+    assert.equal(root.querySelector('aside a[href="/posts/manage"]'), null, path)
+    assert.equal(root.querySelector('aside a[href="/posts/new"]'), null, path)
+    assert.equal(root.querySelector('aside h2')?.textContent, "ホーム", path)
+    assert.equal(root.querySelector('aside a[aria-label="ホーム"]')?.getAttribute("aria-current"), "page", path)
+  }
 })

@@ -11,6 +11,7 @@ import { fetchDocuments } from "@/lib/api/documents"
 import { fetchFocusState } from "@/lib/api/focus"
 import { fetchJournalEntries, type JournalEntry } from "@/lib/api/journal-entries"
 import { fetchMeProfile } from "@/lib/api/me"
+import { isPostsEnabled } from "@/lib/launch-flags"
 import {
   buildMeActivities,
   currentMonthRange,
@@ -27,6 +28,7 @@ import type { DocumentItem } from "@/types/document"
 type AsyncLoadState = "loading" | "ready" | "error"
 
 export function MePageClient() {
+  const postsEnabled = isPostsEnabled()
   const month = useMemo(() => currentMonthRange(), [])
   const journalFrom = useMemo(() => tokyoDateOffset(-90), [])
   const [user, setUser] = useState<MeUser | null>(null)
@@ -65,6 +67,7 @@ export function MePageClient() {
   }, [journalFrom, month.to])
 
   const loadDocuments = useCallback(async () => {
+    if (!postsEnabled) return
     setDocumentsLoadState("loading")
     try {
       const posts = await fetchDocuments({ document_kind: "post" })
@@ -74,7 +77,7 @@ export function MePageClient() {
       console.warn("[me] failed to load posts", reason)
       setDocumentsLoadState("error")
     }
-  }, [])
+  }, [postsEnabled])
 
   useEffect(() => {
     let active = true
@@ -117,21 +120,23 @@ export function MePageClient() {
         if (active) setJournalLoadState("error")
       })
 
-    fetchDocuments({ document_kind: "post" })
-      .then((posts) => {
-        if (!active) return
-        setDocuments(posts)
-        setDocumentsLoadState("ready")
-      })
-      .catch((reason: unknown) => {
-        console.warn("[me] failed to load posts", reason)
-        if (active) setDocumentsLoadState("error")
-      })
+    if (postsEnabled) {
+      fetchDocuments({ document_kind: "post" })
+        .then((posts) => {
+          if (!active) return
+          setDocuments(posts)
+          setDocumentsLoadState("ready")
+        })
+        .catch((reason: unknown) => {
+          console.warn("[me] failed to load posts", reason)
+          if (active) setDocumentsLoadState("error")
+        })
+    }
 
     return () => {
       active = false
     }
-  }, [journalFrom, month.from, month.to])
+  }, [journalFrom, month.from, month.to, postsEnabled])
 
   if (loading) {
     return (
@@ -158,7 +163,7 @@ export function MePageClient() {
   }
 
   const username = user.username ?? "user"
-  const activities = buildMeActivities(documents, journalEntries)
+  const activities = buildMeActivities(postsEnabled ? documents : [], journalEntries)
   const journalDays = uniqueJournalDays(journalEntries, month.from, month.to)
   const publishedPosts = documents.filter((document) => document.publication_status === "published")
   const publishedCount = publishedPosts.length
@@ -169,9 +174,9 @@ export function MePageClient() {
     return isTokyoDateInRange(document.published_at, month.from, month.to)
   }).length
   const activityLoadState: AsyncLoadState =
-    journalLoadState === "loading" || documentsLoadState === "loading"
+    journalLoadState === "loading" || (postsEnabled && documentsLoadState === "loading")
       ? "loading"
-      : journalLoadState === "error" || documentsLoadState === "error"
+      : journalLoadState === "error" || (postsEnabled && documentsLoadState === "error")
         ? "error"
         : "ready"
   const handleLine = [`@${username}`, user.pilot_statement.trim() || user.bio.trim()].filter(Boolean).join(" · ")
@@ -212,10 +217,10 @@ export function MePageClient() {
 
       <section className="mt-8">
         <h2 className="text-[13px] font-bold text-text-primary">今月の取り組み</h2>
-        <div className="mt-3 grid grid-cols-3 rounded-2xl border border-border-default bg-card">
+        <div className={`mt-3 grid ${postsEnabled ? "grid-cols-3" : "grid-cols-2"} rounded-2xl border border-border-default bg-card`}>
           <MonthStat label="集中" loadState={focusLoadState} onRetry={() => void loadFocus()} value={formatFocusDuration(focusSeconds)} />
           <MonthStat label="記録" loadState={journalLoadState} onRetry={() => void loadJournal()} value={`${journalDays}日`} />
-          <MonthStat label="投稿" loadState={documentsLoadState} onRetry={() => void loadDocuments()} value={`${monthPublished}本`} />
+          {postsEnabled && <MonthStat label="投稿" loadState={documentsLoadState} onRetry={() => void loadDocuments()} value={`${monthPublished}本`} />}
         </div>
       </section>
 
@@ -242,7 +247,10 @@ export function MePageClient() {
         ) : activityLoadState === "error" ? (
           <div className="mt-3 rounded-xl border border-status-failed/30 bg-status-failed/10 px-4 py-4" role="alert">
             <p className="text-sm text-status-failed">Activityを読み込めませんでした</p>
-            <button className="action-secondary mt-2" onClick={() => void Promise.all([loadJournal(), loadDocuments()])} type="button">
+            <button className="action-secondary mt-2" onClick={() => {
+              void loadJournal()
+              if (postsEnabled) void loadDocuments()
+            }} type="button">
               <RetryLabel />
             </button>
           </div>
@@ -260,49 +268,51 @@ export function MePageClient() {
         )}
       </section>
 
-      <section className="mt-8">
-        <h2 className="text-[13px] font-bold text-text-primary">自分の投稿</h2>
-        <Link
-          className="mt-3 flex items-center gap-3 rounded-xl border border-border-default bg-card px-4 py-4 transition-colors hover:bg-hover"
-          href="/me/posts"
-        >
-          <span className="grid h-10 w-10 place-items-center rounded-lg bg-primary text-text-secondary">
-            <FileText aria-hidden className="h-4 w-4" />
-          </span>
-          <span className="min-w-0 flex-1">
-            <span className="block text-sm font-bold text-text-primary">投稿一覧</span>
-            <span className="mt-1 block text-xs text-text-muted">
-              {documentsLoadState === "loading"
-                ? "読み込み中…"
-                : documentsLoadState === "error"
-                  ? "投稿数を取得できませんでした"
-                  : `公開 ${publishedCount} · 下書き ${draftCount}`}
+      {postsEnabled && (
+        <section className="mt-8">
+          <h2 className="text-[13px] font-bold text-text-primary">自分の投稿</h2>
+          <Link
+            className="mt-3 flex items-center gap-3 rounded-xl border border-border-default bg-card px-4 py-4 transition-colors hover:bg-hover"
+            href="/me/posts"
+          >
+            <span className="grid h-10 w-10 place-items-center rounded-lg bg-primary text-text-secondary">
+              <FileText aria-hidden className="h-4 w-4" />
             </span>
-          </span>
-          <ChevronRight aria-hidden className="h-4 w-4 text-text-muted" />
-        </Link>
-        {documentsLoadState === "error" ? (
-          <button className="action-secondary mt-3" onClick={() => void loadDocuments()} type="button">
-            <RetryLabel />
-          </button>
-        ) : null}
-        {documentsLoadState === "ready" && publishedPreview.length > 0 ? (
-          <div className="mt-2 grid gap-2">
-            {publishedPreview.map((document) => (
-              <Link
-                className="rounded-xl border border-border-default bg-card px-4 py-3 transition-colors hover:bg-hover"
-                href={document.slug ? `/p/${document.slug}?from=me` : `/posts/${document.id}/edit`}
-                key={document.id}
-              >
-                <span className="block text-sm font-semibold text-text-primary">{document.title || "無題の投稿"}</span>
-                {document.excerpt ? (
-                  <span className="mt-1 block line-clamp-2 text-xs leading-5 text-text-secondary">{document.excerpt}</span>
-                ) : null}
-              </Link>
-            ))}
-          </div>
-        ) : null}
-      </section>
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-bold text-text-primary">投稿一覧</span>
+              <span className="mt-1 block text-xs text-text-muted">
+                {documentsLoadState === "loading"
+                  ? "読み込み中…"
+                  : documentsLoadState === "error"
+                    ? "投稿数を取得できませんでした"
+                    : `公開 ${publishedCount} · 下書き ${draftCount}`}
+              </span>
+            </span>
+            <ChevronRight aria-hidden className="h-4 w-4 text-text-muted" />
+          </Link>
+          {documentsLoadState === "error" ? (
+            <button className="action-secondary mt-3" onClick={() => void loadDocuments()} type="button">
+              <RetryLabel />
+            </button>
+          ) : null}
+          {documentsLoadState === "ready" && publishedPreview.length > 0 ? (
+            <div className="mt-2 grid gap-2">
+              {publishedPreview.map((document) => (
+                <Link
+                  className="rounded-xl border border-border-default bg-card px-4 py-3 transition-colors hover:bg-hover"
+                  href={document.slug ? `/p/${document.slug}?from=me` : `/posts/${document.id}/edit`}
+                  key={document.id}
+                >
+                  <span className="block text-sm font-semibold text-text-primary">{document.title || "無題の投稿"}</span>
+                  {document.excerpt ? (
+                    <span className="mt-1 block line-clamp-2 text-xs leading-5 text-text-secondary">{document.excerpt}</span>
+                  ) : null}
+                </Link>
+              ))}
+            </div>
+          ) : null}
+        </section>
+      )}
     </main>
   )
 }

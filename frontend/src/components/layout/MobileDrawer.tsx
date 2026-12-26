@@ -9,6 +9,7 @@ import { usePathname } from "next/navigation"
 import { useCallback, useEffect, useId, useRef, useState } from "react"
 import { GlobalSearch } from "@/components/layout/GlobalSearch"
 import { HeaderProfileAvatar, useHeaderProfile } from "@/components/layout/HeaderProfileAvatar"
+import { isPostsEnabled } from "@/lib/launch-flags"
 import { mobileDrawerSections } from "@/components/layout/mobile-drawer-items"
 import { useNotifications } from "@/hooks/useNotifications"
 import { fetchMeProfile } from "@/lib/api/me"
@@ -117,7 +118,7 @@ function DrawerMenu({ openSearch }: { openSearch: () => void }) {
               <nav ref={panelRef} aria-label="メニュー" className="flex flex-1 flex-col gap-5">
                 {mobileDrawerSections.map(section => (
                   <div key={section.id} className={`space-y-1 border-t border-border-default pt-3 ${section.id === "utilities" ? "mt-auto" : ""}`}>
-                    {section.items.map(entry => {
+                    {section.items.filter(entry => isPostsEnabled() || !("href" in entry) || (entry.href !== "/posts" && entry.href !== "/me/posts")).map(entry => {
                       if ("action" in entry) {
                         if (entry.action === "logout") return <SignOut key={entry.action} />
                         return (

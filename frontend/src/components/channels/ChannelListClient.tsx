@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState } from "react"
 import { ChevronRight, Plus, Timer } from "lucide-react"
 import { ChannelEmptyState } from "@/components/channels/ChannelEmptyState"
 import { ChannelJoinInviteRow } from "@/components/channels/ChannelJoinInviteRow"
+import { ChannelOpenList } from "@/components/channels/ChannelOpenList"
 import { channelListScreen, featuredHomeChannel, homeListChannels } from "@/lib/channels/home-view"
 import { fetchChannels } from "@/lib/api/channels"
 import { fetchFocusState } from "@/lib/api/focus"
@@ -80,7 +81,7 @@ export function ChannelListClient() {
   }, [featured])
 
   return (
-    <main className="mx-auto flex w-full max-w-[720px] flex-col px-5 py-6 md:px-8">
+    <main className="mx-auto flex w-full max-w-[720px] flex-col px-5 py-6 pb-28 md:px-8 md:pb-6">
       <header className="flex items-start justify-between gap-4">
         <div className="min-w-0">
           <h1 className="text-xl font-semibold text-text-primary">Channel</h1>
@@ -117,6 +118,7 @@ export function ChannelListClient() {
         <div className="mt-6">
           <ChannelEmptyState />
           <ChannelJoinInviteRow />
+          <ChannelOpenList />
         </div>
       ) : null}
 
@@ -177,6 +179,7 @@ export function ChannelListClient() {
             )}
             <ChannelJoinInviteRow />
           </section>
+          <ChannelOpenList />
         </div>
       ) : null}
     </main>

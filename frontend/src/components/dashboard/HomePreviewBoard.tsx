@@ -1,5 +1,6 @@
 "use client"
 
+import { isPostsEnabled } from "@/lib/launch-flags"
 import { LoadingRows } from "@/components/common/LoadingRows"
 import { RetryLabel } from "@/components/common/ActionFeedback"
 import { useEffect, useRef, useState } from "react"
@@ -393,7 +394,7 @@ function CatalogPreview({ type }: { type: HomeViewType }) {
           ? { kicker: "プロジェクト", title: "選んだプロジェクトのタスク", body: "着手するタスクから始めます。" }
           : type === "channel"
             ? { kicker: "CHANNEL", title: "仲間と取り組む", body: "Channelの集中状態からFocusを始めます。" }
-            : { kicker: "LEARN", title: "学びを形にする", body: "Journalと投稿を見返します。" }
+            : { kicker: "LEARN", title: "学びを形にする", body: isPostsEnabled() ? "Journalと投稿を見返します。" : "Journalを見返します。" }
 
   return (
     <div className="mt-4 rounded-xl border border-border-default bg-primary p-4">

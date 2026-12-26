@@ -2,7 +2,7 @@
 
 import { AlertDialog } from "@heroui/react/alert-dialog"
 import { Button } from "@heroui/react/button"
-import { Trash2 } from "lucide-react"
+import { Globe, Trash2 } from "lucide-react"
 import {
   createContext,
   useCallback,
@@ -17,6 +17,7 @@ type ConfirmDialogOptions = {
   title: string
   description: string
   confirmLabel?: string
+  tone?: "danger" | "default"
 }
 
 type PendingConfirmation = ConfirmDialogOptions & {
@@ -77,8 +78,8 @@ export function ConfirmDialogProvider({ children }: { children: ReactNode }) {
           <AlertDialog.Container placement="center" size="sm">
             <AlertDialog.Dialog className="border border-border-default bg-overlay text-overlay-foreground shadow-2xl">
               <AlertDialog.Header>
-                <AlertDialog.Icon status="danger">
-                  <Trash2 aria-hidden />
+                <AlertDialog.Icon status={pending?.tone === "default" ? "accent" : "danger"}>
+                  {pending?.tone === "default" ? <Globe aria-hidden /> : <Trash2 aria-hidden />}
                 </AlertDialog.Icon>
                 <AlertDialog.Heading className="[overflow-wrap:anywhere]">{pending?.title ?? "削除しますか？"}</AlertDialog.Heading>
               </AlertDialog.Header>
@@ -89,9 +90,15 @@ export function ConfirmDialogProvider({ children }: { children: ReactNode }) {
                 <Button className="action-secondary" onPress={() => settle(false)} variant="secondary">
                   キャンセル
                 </Button>
-                <Button className="action-danger" onPress={() => settle(true)} variant="danger">
-                  {pending?.confirmLabel ?? "削除する"}
-                </Button>
+                {pending?.tone === "default" ? (
+                  <Button className="action-primary" onPress={() => settle(true)} variant="primary">
+                    {pending.confirmLabel ?? "続ける"}
+                  </Button>
+                ) : (
+                  <Button className="action-danger" onPress={() => settle(true)} variant="danger">
+                    {pending?.confirmLabel ?? "削除する"}
+                  </Button>
+                )}
               </AlertDialog.Footer>
             </AlertDialog.Dialog>
           </AlertDialog.Container>

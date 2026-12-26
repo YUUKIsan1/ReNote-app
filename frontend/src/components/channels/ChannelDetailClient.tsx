@@ -2,18 +2,20 @@
 
 import { ActionSpinner } from "@/components/common/ActionFeedback"
 import Link from "next/link"
-import { useParams, useSearchParams } from "next/navigation"
+import { useParams, useRouter, useSearchParams } from "next/navigation"
 import { useEffect, useMemo, useState } from "react"
 import { Hash, Search, Send, Settings, Timer, Trash2, UserPlus, Users } from "lucide-react"
 import { ChannelCreatedClient } from "@/components/channels/ChannelCreatedClient"
 import { ChannelInviteShareRow } from "@/components/channels/ChannelInviteShareRow"
 import { ChannelScreenHeader } from "@/components/channels/ChannelScreenHeader"
 import { PageLoading } from "@/components/common/PageLoading"
+import { useConfirmDialog } from "@/components/common/ConfirmDialogProvider"
 import {
   addChannelMember,
   fetchChannel,
   fetchChannelMembers,
   fetchChannelMemos,
+  leaveChannel,
   removeChannelMember,
 } from "@/lib/api/channels"
 import { createMemo } from "@/lib/api/memos"
@@ -111,7 +113,7 @@ export function ChannelDetailClient() {
 
   if (!channel) {
     return (
-      <main className="mx-auto w-full max-w-6xl px-5 py-6 md:px-8">
+      <main className="mx-auto w-full max-w-6xl px-5 py-6 pb-28 md:px-8 md:pb-6">
         <ChannelScreenHeader backHref="/channels" backLabel="Channelへ戻る" title="Channel" />
         <p className="mt-8 rounded-lg border border-border-default bg-card p-8 text-center text-sm text-text-muted">
           {error ?? "チャンネルが見つかりません"}
@@ -123,7 +125,7 @@ export function ChannelDetailClient() {
   const activeMembers = focusState?.active_members ?? []
 
   return (
-    <main className="mx-auto w-full max-w-6xl px-5 py-6 md:px-8">
+    <main className="mx-auto w-full max-w-6xl px-5 py-6 pb-28 md:px-8 md:pb-6">
       <ChannelScreenHeader
         actions={
           <>
@@ -285,7 +287,10 @@ function ChannelMembersPanel({
 }) {
   const [query, setQuery] = useState("")
   const [results, setResults] = useState<Person[]>([])
+  const router = useRouter()
+  const confirmLeave = useConfirmDialog()
   const [savingId, setSavingId] = useState<string | null>(null)
+  const [leaving, setLeaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -317,6 +322,26 @@ function ChannelMembersPanel({
       setError("メンバーを追加できませんでした")
     } finally {
       setSavingId(null)
+    }
+  }
+
+  async function leave() {
+    if (leaving) return
+    const confirmed = await confirmLeave({
+      title: "このChannelから退出しますか？",
+      description: "退出しても、これまでの投稿はChannelに残ります。",
+      confirmLabel: "退出する",
+    })
+    if (!confirmed) return
+    setLeaving(true)
+    setError(null)
+    try {
+      await leaveChannel(channel.slug)
+      router.push("/channels")
+    } catch (leaveError) {
+      console.error("[channels] failed to leave channel", leaveError)
+      setError("退出できませんでした")
+      setLeaving(false)
     }
   }
 
@@ -378,7 +403,26 @@ function ChannelMembersPanel({
 
       {channel.current_user_role === "owner" && (
         <div className="mt-4 border-t border-border-default pt-1">
-          <ChannelInviteShareRow slug={channel.slug} />
+          <ChannelInviteShareRow slug={channel.slug} visibility={channel.visibility} />
+        </div>
+      )}
+
+      {channel.current_user_role === "member" && (
+        <div className="mt-4 border-t border-border-default pt-4">
+          <button
+            aria-busy={leaving}
+            className="action-secondary w-full"
+            disabled={leaving}
+            onClick={() => void leave()}
+            type="button"
+          >
+            {leaving ? "退出中…" : "退出する"}
+          </button>
+          {error && (
+            <p className="mt-2 text-xs text-status-failed" role="alert">
+              {error}
+            </p>
+          )}
         </div>
       )}
 

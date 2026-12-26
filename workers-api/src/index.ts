@@ -945,6 +945,33 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
     } catch (error) { const mapped = migratedReadError(error); if (mapped) return mapped; throw error; }
   }
 
+  const openChannels = pathname.match(/^\/api\/v1\/open-channels$/);
+  if (request.method === "GET" && openChannels) {
+    try {
+      const session = await authenticate(request, env);
+      const url = new URL(request.url);
+      const run = async (callback: (reader: ProjectReader) => Promise<unknown>) => readerFactory
+        ? callback(await readerFactory(env, session)) : withProjectReader(env, session, callback);
+      return json(await run((reader) => reader.listOpenChannels({
+        page: integer(url.searchParams.get("page"), 2147483647, 1)!,
+        perPage: integer(url.searchParams.get("per_page"), 100, 20)!,
+      })));
+    } catch (error) { const mapped = migratedReadError(error); if (mapped) return mapped; throw error; }
+  }
+
+  const joinOpen = pathname.match(/^\/api\/v1\/open-channels\/([^/]+)\/join$/);
+  const ownMembership = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/membership$/);
+  if ((joinOpen && request.method === "POST") || (ownMembership && request.method === "DELETE")) {
+    try {
+      const session = await authenticate(request, env);
+      const run = async (callback: (writer: ProjectReader) => Promise<unknown>) => readerFactory
+        ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback);
+      if (joinOpen) return json(await run((writer) => writer.joinOpenChannel(inviteToken(joinOpen[1]!))));
+      await run((writer) => writer.leaveChannel(inviteToken(ownMembership![1]!)));
+      return new Response(null, { status: 204 });
+    } catch (error) { const mapped = migratedReadError(error); if (mapped) return mapped; throw error; }
+  }
+
   const channelMembers = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/members(?:\/(\d+))?$/);
   if (channelMembers && ["GET", "POST", "DELETE"].includes(request.method)) {
     try {

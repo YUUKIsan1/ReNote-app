@@ -60,6 +60,8 @@ jobs:
         run: pnpm -C frontend test:google-calendar
       - name: Check calendar sharing, event creation and mobile agenda
         run: pnpm -C frontend test:calendar
+      - name: Check Channel invite, visibility and join
+        run: pnpm -C frontend test:channel
       - name: Check Sentry privacy and invite token masking
         run: pnpm -C frontend test:observability
       - name: Check Project list views and overview progress

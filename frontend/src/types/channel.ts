@@ -1,11 +1,14 @@
 export type ChannelColor = "indigo" | "emerald" | "amber" | "rose" | "sky" | "violet" | "slate"
 
+export type ChannelVisibility = "invite_only" | "open"
+
 export interface Channel {
   id: number
   name: string
   slug: string
   description: string
   color: ChannelColor
+  visibility: ChannelVisibility
   pinned: boolean
   position: number
   memo_count: number
@@ -55,9 +58,19 @@ export interface ChannelSuggestion {
   created_at: string
 }
 
+export interface OpenChannel {
+  name: string
+  slug: string
+  description: string
+  color: ChannelColor
+  owner_name: string
+  member_count: number
+}
+
 export interface ChannelFormValues {
   name: string
   description?: string
   color: ChannelColor
+  visibility: ChannelVisibility
   pinned: boolean
 }

@@ -37,7 +37,7 @@ import {
   createProjectInvite, deleteProjectInvite, getProjectInvite, getProjectInvitePreview, joinProjectInvite,
   ProjectInviteForbiddenError, ProjectInviteNotFoundError,
 } from "./project-invites.ts";
-import { ChannelForbiddenError, ChannelMemberNotFoundError, ChannelNotFoundError, ChannelOrderError, ChannelOwnerRequiredError, ChannelValidationError, addChannelMember, createChannel, deleteChannel, pinChannel, queryChannel, queryChannelMemos, queryChannelMembers, queryChannels, removeChannelMember, reorderChannels, updateChannel } from "./channels.ts";
+import { ChannelForbiddenError, ChannelMemberNotFoundError, ChannelNotFoundError, ChannelOrderError, ChannelOwnerRequiredError, ChannelValidationError, addChannelMember, createChannel, deleteChannel, joinOpenChannel, leaveChannel, pinChannel, queryChannel, queryChannelMemos, queryChannelMembers, queryChannels, queryOpenChannels, removeChannelMember, reorderChannels, updateChannel } from "./channels.ts";
 import { ChannelInviteForbiddenError, ChannelInviteNotFoundError, createChannelInvite, deleteChannelInvite, getChannelInvite, getChannelInvitePreview, joinChannelInvite } from "./channel-invites.ts";
 import { JournalReminderPreferenceRequestError, queryJournalReminderPreference, updateJournalReminderPreference } from "./journal-reminder-preferences.ts";
 import { createJournalEntry, deleteJournalEntry, JournalEntryFilterError, JournalEntryNotFoundError, JournalEntryValidationError, queryJournalEntries, queryJournalEntry, updateJournalEntry } from "./journal-entries.ts";
@@ -158,6 +158,9 @@ export interface ProjectReader {
   listMemos(options: { q?: string; limit?: number }): Promise<unknown>;
   getMemo(id: string): Promise<unknown>;
   listChannels(pinned: boolean): Promise<unknown>;
+  listOpenChannels(options: { page: number; perPage: number }): Promise<unknown>;
+  joinOpenChannel(slug: string): Promise<unknown>;
+  leaveChannel(slug: string): Promise<void>;
   getChannel(slug: string): Promise<unknown>;
   listChannelMemos(slug: string, options: { page: number; perPage: number }): Promise<unknown>;
   createChannel(input: Record<string, unknown>): Promise<unknown>;
@@ -457,6 +460,9 @@ export class PostgresProjectReader implements ProjectReader {
     return queryMemoShow(this.client, this.userId, id, this.protection);
   }
   async listChannels(pinned: boolean) { return queryChannels(this.client, this.userId, pinned); }
+  async listOpenChannels(options: { page: number; perPage: number }) { return queryOpenChannels(this.client, this.userId, options); }
+  async joinOpenChannel(slug: string) { return joinOpenChannel(this.client, this.userId, slug); }
+  async leaveChannel(slug: string) { await leaveChannel(this.client, this.userId, slug); }
   async getChannel(slug: string) { return queryChannel(this.client, this.userId, slug); }
   async listChannelMemos(slug: string, options: { page: number; perPage: number }) {
     return queryChannelMemos(this.client, this.userId, slug, options);

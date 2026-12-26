@@ -5,6 +5,7 @@ import { ProtectionBadge } from "@/components/security/ProtectionBadge"
 import { ArrowDown, ArrowUp, CornerDownLeft, FileText, FolderKanban, House, ListTodo, LoaderCircle, NotebookTabs, Search, X } from "lucide-react"
 import Link from "next/link"
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ComponentType } from "react"
+import { isPostsEnabled } from "@/lib/launch-flags"
 import { fetchDocuments } from "@/lib/api/documents"
 import { fetchMemos } from "@/lib/api/memos"
 import { fetchProjects } from "@/lib/api/projects"
@@ -93,7 +94,7 @@ function limitResults<T>(items: T[]) {
 
 function searchNavigation(query: string): SearchResult[] {
   return [
-    ...NAVIGATION_RESULTS.filter((item) => includesQuery(query, item.title, item.detail, item.keyword)),
+    ...NAVIGATION_RESULTS.filter((item) => (isPostsEnabled() || item.id !== "nav-posts") && includesQuery(query, item.title, item.detail, item.keyword)),
     ...SETTINGS_WORKSPACE_LINKS.filter((item) => includesQuery(query, item.label, item.description, ...item.keywords)).map((item) => ({
       href: item.href,
       id: item.id,
