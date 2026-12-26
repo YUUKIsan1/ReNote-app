@@ -11,18 +11,17 @@ const workflow = load(readFileSync(".github/workflows/deploy-workers-staging.yml
 const { deploy } = workflow.jobs;
 const origin = "https://" + "renote-api-staging.fixture.workers.dev";
 const creds = { accountId: "a".repeat(32), token: "fixture" };
-function candidate() {
+function candidate(endpoint = origin) {
   return {
     name: "renote-api-staging", main: "src/entrypoint.ts", keep_vars: false,
-    vars: { MCP_PUBLIC_ORIGIN: origin, BOT_OAUTH_ISSUER: origin, MCP_ENABLED: "false",
+    vars: { MCP_PUBLIC_ORIGIN: endpoint, BOT_OAUTH_ISSUER: endpoint, MCP_ENABLED: "false",
       MCP_WRITE_ENABLED: "false", BOT_REQUESTS_UI_ENABLED: "false", SUPABASE_URL: "https://db.example.invalid" },
     kv_namespaces: [{ binding: "OAUTH_KV", id: "fixture-kv" }],
     hyperdrive: [{ binding: "HYPERDRIVE", id: "reader" }, { binding: "HYPERDRIVE_WRITER", id: "writer" }],
   };
 }
 
-function metadata(extra = []) {
-  const { vars } = candidate();
+function metadata(extra = [], vars = candidate().vars) {
   return async (url, options) => {
     assert.equal(new URL(url).hostname, "api.cloudflare.com");
     assert.equal(options.redirect, "error");
@@ -69,6 +68,78 @@ test("preflight resolves the entry point and preserves keep_vars", async () => {
     Object.assign(cfg, { main }, options);
     assert.deepEqual(await preflight(JSON.stringify(cfg), creds, metadata()), { ...cfg, main: entry });
   }
+});
+
+test("custom staging origins use live bindings and check /up without a workers.dev subdomain", async () => {
+  for (const [endpoint, enabled] of [["https://api-stg.example.invalid", false], ["https://api.staging.example.invalid", true]]) {
+    const cfg = { ...candidate(endpoint), workers_dev: enabled };
+    const live = metadata([], cfg.vars);
+    const verified = await preflight(JSON.stringify(cfg), creds, (url, options) => {
+      assert.ok(url.endsWith("/workers/scripts/renote-api-staging/settings"));
+      return live(url, options);
+    });
+    assert.equal(verified.workers_dev, enabled);
+    await checkHealth(verified.vars.MCP_PUBLIC_ORIGIN, async (url, options) => {
+      assert.equal(url, endpoint + "/up");
+      assert.equal(options.redirect, "error");
+      assert.equal(options.headers, undefined);
+      return Response.json({ status: "ok" });
+    }, async () => {});
+  }
+});
+
+test("custom staging origins must match the issuer and both live values exactly", async () => {
+  const cfg = candidate("https://api-stg.example.invalid");
+  const other = "https://api-staging.example.invalid";
+  for (const key of ["MCP_PUBLIC_ORIGIN", "BOT_OAUTH_ISSUER"]) {
+    const live = { ...cfg.vars, [key]: other };
+    await assert.rejects(preflight(JSON.stringify(cfg), creds, metadata([], live)), /endpoints differ/);
+    const matching = { name: key, type: "plain_text", text: cfg.vars[key] };
+    await assert.rejects(preflight(JSON.stringify(cfg), creds, metadata([matching], live)), /endpoints differ/);
+    delete live[key];
+    const wrongType = { ...matching, type: "json" };
+    await assert.rejects(preflight(JSON.stringify(cfg), creds, metadata([wrongType], live)), /endpoints differ/);
+    await assert.rejects(preflight(JSON.stringify(cfg), creds, metadata([], live)), /endpoints differ/);
+  }
+  cfg.vars.BOT_OAUTH_ISSUER = other;
+  await assert.rejects(preflight(JSON.stringify(cfg), creds, metadata([], cfg.vars)), /issuer mismatch/);
+});
+
+test("local staging names and IP literals fail before metadata or health requests", async () => {
+  for (const host of [
+    "localhost", "stg.localhost", "api.staging.localhost", "api-stg.local", "stg.internal",
+    "api.stg.lan", "staging.home.arpa", "127.0.0.1", "192.0.2.1", "[::1]", "[2001:db8::1]",
+  ]) {
+    const value = "https://" + host;
+    const cfg = candidate(value);
+    let requests = 0;
+    const request = (...args) => {
+      requests++;
+      return metadata([], cfg.vars)(...args);
+    };
+    await assert.rejects(preflight(JSON.stringify(cfg), creds, request), /Invalid staging origin/, host);
+    await assert.rejects(checkHealth(value, request, async () => {}), /Invalid staging origin/, host);
+    assert.equal(requests, 0, host);
+  }
+});
+
+test("production, lookalike and non-origin inputs are rejected even if present in live settings", async () => {
+  for (const value of [
+    "https://api.example.invalid", "https://prod-stg.example.invalid", "https://notstaging.example.invalid",
+    "https://staging." + "fixture.workers.dev", origin + ".example.invalid",
+    "http://stg.example.invalid", "https://user@stg.example.invalid", "https://stg.example.invalid:8443",
+    "https://stg.example.invalid/path", "https://stg.example.invalid?query", "https://stg.example.invalid#hash",
+  ]) {
+    const cfg = candidate(value);
+    await assert.rejects(preflight(JSON.stringify(cfg), creds, metadata([], cfg.vars)), /Invalid staging origin/);
+    await assert.rejects(checkHealth(value, () => assert.fail("unexpected health request"), async () => {}), /Invalid staging origin/);
+  }
+});
+
+test("workers.dev origins still require the staging account and an enabled workers.dev endpoint", async () => {
+  const other = candidate(origin.replace("fixture", "other"));
+  await assert.rejects(preflight(JSON.stringify(other), creds, metadata([], other.vars)), /account/);
+  await assert.rejects(preflight(JSON.stringify({ ...candidate(), workers_dev: false }), creds, metadata()));
 });
 
 test("preflight refuses changes to staging resources, origins and paused features", async () => {
