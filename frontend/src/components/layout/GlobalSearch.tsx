@@ -301,7 +301,7 @@ export function GlobalSearch({ compact = false, trigger: Trigger }: {
                 <section className="mb-4">
                   <div className="flex items-center justify-between">
                     <h2 className="pl-1 text-xs font-semibold text-text-secondary">最近の検索</h2>
-                    <button type="button" className="min-h-11 px-2 text-xs text-brand" onClick={() => {
+                    <button type="button" className="action-danger min-h-11" onClick={() => {
                       clearSearchHistory(owner)
                       setHistory([])
                     }}>すべて削除</button>
@@ -310,7 +310,7 @@ export function GlobalSearch({ compact = false, trigger: Trigger }: {
                     <div className="flex items-center" key={term}>
                       <button type="button" className="min-h-11 min-w-0 flex-1 truncate rounded-lg px-2 text-left text-sm hover:bg-hover"
                         onClick={() => { changeQuery(term); inputRef.current?.focus() }}>{term}</button>
-                      <button type="button" className="grid size-11 shrink-0 place-items-center rounded-full text-text-secondary hover:bg-hover"
+                      <button type="button" className="action-icon-danger min-h-11 min-w-11"
                         aria-label={term + "を履歴から削除"} onClick={() => setHistory(updateSearchHistory(owner, term, true))}>
                         <X aria-hidden className="size-4" />
                       </button>
