@@ -23,7 +23,7 @@
     "test:splash": "node --experimental-strip-types --test src/lib/splash.test.ts",
     "test:avatar": "node --experimental-strip-types --test src/lib/profile/*.test.ts",
     "test:bot": "node --experimental-strip-types --test src/lib/bot/*.test.ts",
-    "test:auth": "node --experimental-strip-types --test src/lib/auth/*.test.ts",
+    "test:auth": "node --experimental-strip-types --test src/lib/auth/*.test.ts src/lib/auth/app-lock/*.test.ts",
     "test:me": "TZ=Asia/Tokyo node --experimental-strip-types --test src/lib/me/*.test.ts",
     "test:ads": "node --experimental-strip-types --test src/lib/ads/*.test.ts src/lib/public-legal-links.test.ts src/lib/public-routes.test.ts src/lib/launch-flags.test.ts",
     "test:api-routing": "node --experimental-strip-types --test src/lib/api/*.test.ts",
