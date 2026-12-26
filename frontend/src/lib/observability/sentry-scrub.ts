@@ -73,6 +73,8 @@ const ROUTE_TEMPLATES: Array<{ pattern: RegExp; template: string }> = [
   { pattern: /^\/api\/v1\/push_subscriptions\/[^/]+$/, template: "/api/v1/push_subscriptions/[id]" },
   { pattern: /^\/api\/v1\/push_subscriptions$/, template: "/api/v1/push_subscriptions" },
   { pattern: /^\/api\/v1\/channels\/[^/]+\/members\/[^/]+$/, template: "/api/v1/channels/[slug]/members/[id]" },
+  { pattern: /^\/api\/v1\/channels\/[^/]+\/focus_logs$/, template: "/api/v1/channels/[slug]/focus_logs" },
+  { pattern: /^\/api\/v1\/channels\/[^/]+\/focus_logs\/[^/]+$/, template: "/api/v1/channels/[slug]/focus_logs/[id]" },
   { pattern: /^\/api\/v1\/channels\/[^/]+\/members$/, template: "/api/v1/channels/[slug]/members" },
   { pattern: /^\/api\/v1\/channels\/[^/]+\/invite$/, template: "/api/v1/channels/[slug]/invite" },
   { pattern: /^\/api\/v1\/channels\/[^/]+\/memos$/, template: "/api/v1/channels/[slug]/memos" },

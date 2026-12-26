@@ -29,17 +29,18 @@ test("focus state owner-scopes the active session and omits summary when Rails b
 });
 
 test("focus channel activity requires access and includes only current members without tasks", async () => {
-  const member = { ...session, user_id: "9", username: "member", display_name: "Member" };
+  const member = { ...session, user_id: "9", username: "member", display_name: "Member", intention: "Read" };
   const client = clientWith([[{ id: "3" }], [session], [member]]);
   const payload = await queryFocusSessions(client, "7", { channelSlug: "focus", includeSummary: false });
   assert.equal(payload.active_members[0].user.initials, "ME");
+  assert.equal(payload.active_members[0].intention, "Read");
   assert.equal(payload.active_members[0].task, null);
   assert.match(client.calls[2].text, /JOIN channel_memberships/);
   assert.match(client.calls[2].text, /u\.username/);
   assert.match(client.calls[2].text, /u\.display_name/);
   assert.doesNotMatch(client.calls[2].text, /task_title/);
   assert.match(client.calls[2].text, /cm\.channel_id = \$1::bigint/);
-  assert.deepEqual(client.calls[2].values, ["3"]);
+  assert.deepEqual(client.calls[2].values, ["3", "7"]);
 
   await assert.rejects(
     queryFocusSessions(clientWith([[]]), "7", { channelSlug: "private", includeSummary: false }),
@@ -109,4 +110,19 @@ test("focus transitions lock ownership, remain idempotent, and preserve elapsed-
   const idempotent = clientWith([[], [paused], [paused], []]);
   assert.equal((await transitionFocusSession(idempotent, "7", "11", "pause")).data.channel.name, "Focus");
   assert.equal(idempotent.calls.some((call) => call.text.includes("UPDATE focus_sessions")), false);
+});
+
+test("focus lines count Unicode characters and reject non-text and overlong input", async () => {
+  for (const invalid of [null, 12, {}, "📖".repeat(61)]) {
+    await assert.rejects(createFocusSession(clientWith([]), "7", { intention: invalid }), FocusSessionValidationError);
+    await assert.rejects(transitionFocusSession(clientWith([]), "7", "11", "complete", invalid), FocusSessionValidationError);
+  }
+  for (const line of ["📖".repeat(60), "   ", "a\nb"]) {
+    const client = clientWith([[], [], [{ id: "3" }], [{ id: "11" }], [session], []]);
+    await createFocusSession(client, "7", { channel_id: 3, intention: line });
+    assert.equal(client.calls[3].values[4], line.trim().replace("\n", " ") || null);
+  }
+  const personal = clientWith([[], [], [{ id: "11" }], [{ ...session, channel_id: null }], []]);
+  await createFocusSession(personal, "7", { intention: "Not shared" });
+  assert.equal(personal.calls[2].values[4], null);
 });

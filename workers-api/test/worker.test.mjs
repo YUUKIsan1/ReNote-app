@@ -2262,3 +2262,19 @@ test("revision routes require a browser and keep errors and results private", as
   assert.equal(stale.status, 409);
   assert.equal(stale.headers.get("cache-control"), "private, no-store");
 });
+
+test("focus completion accepts empty bodies and optional notes and routes timeline actions", async () => {
+  const calls = [];
+  const worker = createWorker(() => ({
+    async transitionFocusSession(id, action, note) { calls.push([id, action, note]); return {}; },
+    async listChannelFocusLogs(slug) { calls.push([slug]); return { data: [] }; },
+    async hideChannelFocusLog(slug, id) { calls.push([slug, id]); },
+  }));
+  const headers = { authorization: `Bearer ${await token()}` };
+  const send = (path, method, body) => worker.fetch(new Request("https://worker.example/api/v1/" + path, { method, headers, body }), env);
+  for (const body of ["", '{"completion_note":"Done"}']) assert.equal((await send("focus_sessions/1/complete", "PATCH", body)).status, 200);
+  assert.equal((await send("focus_sessions/1/complete", "PATCH", "{")).status, 400);
+  assert.equal((await send("channels/room/focus_logs", "GET")).status, 200);
+  assert.equal((await send("channels/room/focus_logs/1", "DELETE")).status, 204);
+  assert.deepEqual(calls, [["1", "complete", undefined], ["1", "complete", "Done"], ["room"], ["room", "1"]]);
+});

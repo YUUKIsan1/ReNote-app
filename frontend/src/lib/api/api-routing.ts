@@ -57,6 +57,8 @@ export const WORKERS_READ_ROUTES: readonly WorkersRoute[] = [
   { method: "GET", path: /^\/api\/v1\/open-channels$/, samplePath: "/api/v1/open-channels" },
   { method: "GET", path: /^\/api\/v1\/channels\/[^/]+$/, samplePath: "/api/v1/channels/focus" },
   { method: "GET", path: /^\/api\/v1\/channels\/[^/]+\/memos$/, samplePath: "/api/v1/channels/focus/memos" },
+  { method: "GET", path: /^\/api\/v1\/channels\/[^/]+\/focus_logs$/, samplePath: "/api/v1/channels/focus/focus_logs" },
+  { method: "DELETE", path: /^\/api\/v1\/channels\/[^/]+\/focus_logs\/\d+$/, samplePath: "/api/v1/channels/focus/focus_logs/7" },
   { method: "GET", path: /^\/api\/v1\/channels\/[^/]+\/members$/, samplePath: "/api/v1/channels/focus/members" },
   { method: "GET", path: /^\/api\/v1\/channels\/[^/]+\/invite$/, samplePath: "/api/v1/channels/focus/invite" },
   { method: "GET", path: /^\/api\/v1\/channel-invites\/[^/]+$/, samplePath: "/api/v1/channel-invites/publicToken" },

@@ -101,3 +101,19 @@ export const FOCUS_SETUP_STORAGE_PREFIX = "renote.channel-focus-setup."
 export function focusSetupStorageKey(slug: string): string {
   return `${FOCUS_SETUP_STORAGE_PREFIX}${slug}`
 }
+
+export function readFocusSetup(slug: string) {
+  try {
+    return normalizeFocusSetup(JSON.parse(window.sessionStorage.getItem(focusSetupStorageKey(slug)) ?? "null"))
+  } catch {
+    return normalizeFocusSetup()
+  }
+}
+
+export function saveFocusSetup(slug: string, setup: ChannelFocusSetup) {
+  try {
+    window.sessionStorage.setItem(focusSetupStorageKey(slug), JSON.stringify(setup))
+  } catch {
+    // A timer can still run when storage is unavailable.
+  }
+}

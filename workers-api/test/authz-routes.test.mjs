@@ -114,6 +114,8 @@ const ROUTE_CLASSES = new Map([
   // GET members is member-scoped; POST/DELETE member management is channel-owner only.
   ["/api/v1/channels/:param/members(?:/:id)?", "member"],
   ["/api/v1/channels/:param/invite", "owner"],
+  ["/api/v1/channels/:param/focus_logs", "member"],
+  ["/api/v1/channels/:param/focus_logs/:id", "member"],
   ["/api/v1/channels/:param/membership", "member"],
   // Introductions of channels whose owner opened them; joining one grants membership.
   ["/api/v1/open-channels", "authenticated"],
@@ -514,6 +516,12 @@ const ROUTE_CONTRACTS = new Map([
     "authz-contract.test.mjs: channel member removal: only channel owner",
     "channels.test.mjs: channel member removal rejects the owner and scopes missing users to the channel",
     "authz-http.test.mjs: router: channel member sees the channel but gets 403 on owner-only member add",
+  ]],
+  ["/api/v1/channels/:param/focus_logs", [
+    "authz-open-channels.test.mjs: focus logs require current membership and only the author can hide a finished session",
+  ]],
+  ["/api/v1/channels/:param/focus_logs/:id", [
+    "authz-open-channels.test.mjs: focus logs require current membership and only the author can hide a finished session",
   ]],
   ["/api/v1/channels/:param/membership", [
     "authz-open-channels.test.mjs: members can leave and rejoin while open; closing keeps members and stops new joins",

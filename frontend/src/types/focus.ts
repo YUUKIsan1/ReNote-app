@@ -6,6 +6,7 @@ export interface FocusSession {
   id: string
   status: FocusSessionStatus
   planned_seconds: number
+  intention: string | null
   elapsed_seconds: number
   started_at: string
   paused_at: string | null
@@ -37,4 +38,15 @@ export interface FocusState {
   active_session: FocusSession | null
   active_members: FocusSession[]
   summary?: FocusSummary
+}
+
+export interface FocusLog {
+  id: string
+  user: { display_name: string; initials: string }
+  intention: string | null
+  completion_note: string | null
+  duration_seconds: number
+  planned_seconds: number
+  ended_at: string
+  can_delete: boolean
 }
