@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useState } from "react"
 import { Copy } from "lucide-react"
 import {
   changeVisibility, deleteTemplate, fetchDetachedTemplates, type DetachedTemplate, type ManagedTemplate,
@@ -67,21 +67,33 @@ export function TemplateControls({ template, projectId, onChange }: {
 
 // Source Projects can disappear while their share links remain active.
 export function DetachedTemplates() {
-  const [templates, setTemplates] = useState<DetachedTemplate[]>([])
-  useEffect(() => {
-    let active = true
-    fetchDetachedTemplates().then(data => { if (active) setTemplates(data) }).catch(() => {
-      // Older Workers or databases may not have the templates feature yet.
-    })
-    return () => { active = false }
-  }, [])
-  if (!templates.length) return null
-  return <details className="mx-auto w-full max-w-2xl px-4 py-2 text-text-primary">
-    <summary className="min-h-12 cursor-pointer py-3 text-sm font-semibold">削除したProjectのテンプレート（{templates.length}件）</summary>
-    {templates.map(item => <div className="mb-4" key={item.public_slug}>
-      <h3 className="mb-2 font-semibold [overflow-wrap:anywhere]">{item.title}</h3>
-      <TemplateControls projectId={null} template={item} onChange={next => setTemplates(current =>
-        current.flatMap(row => row.public_slug === item.public_slug ? next ? [next] : [] : [row]))} />
-    </div>)}
+  const [templates, setTemplates] = useState<DetachedTemplate[]>()
+  const [error, setError] = useState(false)
+  const [loading, setLoading] = useState(false)
+
+  async function load() {
+    if (loading) return
+    setLoading(true)
+    setError(false)
+    try {
+      setTemplates(await fetchDetachedTemplates())
+    } catch {
+      setError(true)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  return <details className="mx-auto w-full max-w-[1120px] px-4 py-2 text-text-primary md:px-8"
+    onToggle={event => { if (event.currentTarget.open) void load() }}>
+    <summary className="min-h-12 cursor-pointer py-3 text-sm font-semibold">削除したProjectのテンプレート</summary>
+    {loading ? <p role="status">確認しています…</p> : error ? (
+      <p role="alert">テンプレートを確認できませんでした。閉じてもう一度お試しください。</p>
+    ) : templates?.length === 0 ? <p className="text-sm text-text-muted">対象のテンプレートはありません</p> :
+      templates?.map(item => <div className="mb-4 max-w-xl" key={item.public_slug}>
+        <h3 className="mb-2 font-semibold [overflow-wrap:anywhere]">{item.title}</h3>
+        <TemplateControls projectId={null} template={item} onChange={next => setTemplates(current =>
+          current?.flatMap(row => row.public_slug === item.public_slug ? next ? [next] : [] : [row]))} />
+      </div>)}
   </details>
 }

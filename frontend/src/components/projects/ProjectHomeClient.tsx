@@ -100,7 +100,6 @@ export function ProjectHomeClient() {
     return (
       <div className="mx-auto flex w-full max-w-[720px] flex-1 px-4 pb-8 pt-4 sm:px-6 sm:pt-6">
         <div className="w-full">
-          <DetachedTemplates />
           <ProjectEmptyState />
         </div>
       </div>
@@ -108,7 +107,7 @@ export function ProjectHomeClient() {
   }
 
   return <>
-    <DetachedTemplates />
     <ProjectListClient initialProjects={projects} />
+    <DetachedTemplates />
   </>
 }
