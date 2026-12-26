@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { lockablePath } from "../auth/app-lock/policy.ts"
 import { readShareTarget, shareExternalUrl, SHARE_LIMITS } from "./share-target.ts"
 
 const read = (value: Record<string, string> = {}) => readShareTarget(new URLSearchParams(value))
@@ -54,4 +55,10 @@ test("a URL crossing the text limit is validated in full and never saved as anot
 test("URL already embedded in the body is not appended a second time", () => {
   const text = "読む https://example.com/read を確認する"
   assert.equal(read({ text, url: "https://example.com/read" }).memoText, text)
+})
+
+
+test("share remains inside the actual app-lock boundary", () => {
+  assert.equal(lockablePath("/share"), true)
+  assert.equal(lockablePath("/share/"), true)
 })

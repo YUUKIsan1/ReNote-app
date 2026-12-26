@@ -1,6 +1,6 @@
 # Issue #46 の確認結果
 
-2026-12-27。基準: integration/prod-phase2 / 154df55。SQL・Workers API・外部依存・lockfile の変更なし。
+2026-12-27。開始時の基準: integration/prod-phase2 / 154df55。作業中に統合された起動時ロックを含む 4386081 を取り込んで追加検証。SQL・Workers API・外部依存・lockfile の変更なし。
 
 ## 確認コマンド
 
@@ -15,7 +15,8 @@ Node.js 22.23.5、pnpm 10.28.1、frozen lockfile で実施。
 | `pnpm -C frontend test:quick-memo` | 成功（8 tests） |
 | `pnpm -C frontend lint --max-warnings=0` | 成功（警告なし） |
 | `pnpm -C frontend build` | 成功 |
-| `pnpm -C frontend test:share` | 成功（25 tests） |
+| `pnpm -C frontend test:share` | 成功（26 tests） |
+| `pnpm -C frontend test:auth` | 成功（36 tests） |
 | `pnpm -C frontend test:observability` | 成功（18 tests） |
 | `pnpm -C frontend test:project` | 成功（299 tests） |
 | `pnpm -C frontend test:create-fab` | 成功（22 tests） |
@@ -34,7 +35,7 @@ macOS の一時ディレクトリが symlink の場合、既存の Project 再�
 | メモ/タスク保存と outbox | ブラウザーから既存作成関数→ローカル API fixture→完了表示を確認。オフライン保存→送信待ち表示も確認 |
 | 未ログインとログイン復帰 | proxy/画面テスト成功。ブラウザーで next のクエリ保持とセッション復帰後の同一内容を確認 |
 | オフラインで共有内容を維持 | SW 制御中にネットワーク切断→クエリ付き共有→画面表示→outbox保存を確認 |
-| 起動時ロック対象 | 基準ブランチには未統合。/share を shellless/公開 allowlist へ追加せず、通常の保護画面に維持。ロック解除の実行確認は統合後に必要 |
+| 起動時ロック対象 | 実際の lockablePath で対象であることをテスト。PINでロックを設定し、ブラウザーで共有内容と保存操作の非表示、解除後の同一内容復帰を確認 |
 | Referer・Sentry・ログ | /share と /login の no-referrer/private no-store を実レスポンスで確認。Sentry request/navigation/fetch のクエリ除去テスト成功。新規の本文ログ/計測なし |
 | 共有内容を SW に残さない | 実 CacheStorage のキーは /share のみ。本文に架空共有テキストを含まない。HTML/RSC分離・redirect拒否・旧preload無効化をテスト |
 | 一覧から取り込みダイアログ | capability 有効時のみ表示し、/documents/new?format=sheet&import=1 で既存ダイアログを自動表示。ブラウザーで確認 |
@@ -59,3 +60,5 @@ owner 固定と保存直前照合、URL検証、入力上限、二重送信、pr
 | 共有保存 | [画像](share-375.png) | [画像](share-320.png) |
 | ドキュメント一覧 | [画像](documents-375.png) | [画像](documents-320.png) |
 | 取り込みダイアログ | [画像](import-375.png) | [画像](import-320.png) |
+
+[共有保存のロック画面（375px）](share-locked-375.png)
