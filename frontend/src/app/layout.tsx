@@ -1,7 +1,8 @@
 import type { Metadata, Viewport } from "next"
 import "@/app/globals.css"
+import { localeData } from "@/components/landing/locale-data"
 import { AppShell } from "@/components/layout/AppShell"
-import { AppSplash } from "@/components/layout/AppSplash"
+import { StartupSplash } from "@/components/layout/AppSplash"
 import { ConfirmDialogProvider } from "@/components/common/ConfirmDialogProvider"
 import { OfflineScreen } from "@/components/common/OfflineScreen"
 import { PwaProvider } from "@/components/pwa/PwaProvider"
@@ -9,8 +10,7 @@ import { SentryInit } from "@/components/observability/SentryInit"
 import { APP_SPLASH_SKIP_SCRIPT } from "@/lib/splash"
 
 export const metadata: Metadata = {
-  title: "ReNote | 公開まで進めるクリエイターコックピット",
-  description: "プロジェクト、作業、ドキュメントをひとつの流れにし、投稿の公開まで進めるワークスペース。",
+  ...localeData.ja.metadata,
   manifest: "/manifest.webmanifest",
   appleWebApp: {
     capable: true,
@@ -46,7 +46,7 @@ export default function RootLayout({
             <AppShell>{children}</AppShell>
           </ConfirmDialogProvider>
         </PwaProvider>
-        <AppSplash />
+        <StartupSplash />
         <OfflineScreen />
       </body>
     </html>
