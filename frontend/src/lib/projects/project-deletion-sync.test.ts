@@ -22,7 +22,7 @@ const win = new Window({ url: "https://app.example/projects" })
 for (const key of ["window", "document", "sessionStorage", "localStorage", "Event", "CustomEvent"])
   Object.defineProperty(globalThis, key, { configurable: true, value: key === "window" ? win : win[key] })
 after(() => { stop(); win.happyDOM.close(); rmSync(dir, { recursive: true, force: true }) })
-const load = () => { delete req.cache[outfile]; return req(outfile) }
+const load = () => { delete req.cache[req.resolve(outfile)]; return req(outfile) }
 const project = { id: "12", name: "削除するProject" }
 function fixture() {
   win.history.replaceState({}, "", "/projects")

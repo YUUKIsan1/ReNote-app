@@ -24,6 +24,7 @@ export const WORKERS_READ_ROUTES: readonly WorkersRoute[] = [
   { method: "GET", path: /^\/api\/v1\/events\/[A-Za-z0-9]{24}$/, samplePath: "/api/v1/events/ExampleEventToken1234567" },
   { method: "GET", path: /^\/api\/v1\/events\/[A-Za-z0-9]{24}\/registrations$/, samplePath: "/api/v1/events/ExampleEventToken1234567/registrations" },
   { method: "GET", path: /^\/api\/v1\/calendar\/events\/\d+\/registration$/, samplePath: "/api/v1/calendar/events/7/registration" },
+  { method: "GET", path: /^\/api\/v1\/projects\/timeline$/, samplePath: "/api/v1/projects/timeline" },
   { method: "GET", path: /^\/api\/v1\/projects\/\d+\/status_options$/, samplePath: "/api/v1/projects/42/status_options" },
   { method: "GET", path: /^\/api\/v1\/calendar-list-invites\/[^/]+$/, samplePath: "/api/v1/calendar-list-invites/inviteToken" },
   { method: "GET", path: /^\/api\/v1\/calendar\/lists\/\d+\/members$/, samplePath: "/api/v1/calendar/lists/7/members" },

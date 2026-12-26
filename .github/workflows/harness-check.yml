@@ -65,7 +65,7 @@ jobs:
       - name: Check Sentry privacy and invite token masking
         run: pnpm -C frontend test:observability
       - name: Check Project list views and overview progress
-        run: pnpm -C frontend exec node --experimental-strip-types --test src/lib/projects/project-list-meta.test.ts src/lib/projects/overview-summary.test.ts src/lib/projects/home-view.test.ts src/lib/projects/project-list-ui.test.ts src/lib/projects/project-deletion-sync.test.ts src/lib/projects/delete-navigation.test.ts
+        run: pnpm -C frontend exec node --experimental-strip-types --test src/lib/projects/timeline.test.ts src/lib/projects/timeline-ui.test.ts src/lib/projects/project-list-meta.test.ts src/lib/projects/overview-summary.test.ts src/lib/projects/home-view.test.ts src/lib/projects/project-list-ui.test.ts src/lib/projects/project-deletion-sync.test.ts src/lib/projects/delete-navigation.test.ts
       - name: Check Project Document reader boundaries
         run: pnpm -C frontend exec node --experimental-strip-types --test src/lib/projects/project-view.test.ts src/lib/projects/document-reader.test.ts src/lib/documents/sheet-save.test.ts src/lib/documents/sheet-import.test.ts src/lib/documents/sheet-columns.test.ts src/lib/documents/sheet-ui.test.ts src/lib/documents/markdown-export-ui.test.ts src/lib/projects/mobile-list-density-contract.test.ts src/lib/projects/mobile-detail.test.ts src/lib/projects/mobile-project-ui.test.ts
       - name: Check Task saving and popup list synchronization
