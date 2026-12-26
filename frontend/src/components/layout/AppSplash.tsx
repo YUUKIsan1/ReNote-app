@@ -1,5 +1,6 @@
 "use client"
 
+import { usePathname } from "next/navigation"
 import { useEffect, useLayoutEffect, useState } from "react"
 import { isMascotEnabled } from "@/lib/launch-flags"
 import {
@@ -8,6 +9,13 @@ import {
   markAppSplashShown,
   shouldSkipAppSplash,
 } from "@/lib/splash"
+
+// The splash belongs to app startup, never to the public landing or a later navigation.
+export function StartupSplash() {
+  const pathname = usePathname()
+  const [startedOnLanding] = useState(pathname === "/")
+  return startedOnLanding || pathname === "/" ? null : <AppSplash />
+}
 
 export function AppSplash() {
   const [open, setOpen] = useState(true)

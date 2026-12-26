@@ -1,857 +1,164 @@
 "use client"
 
-import Link from "next/link"
-import {
-  ArrowRight,
-  ArrowUpRight,
-  Check,
-  ChevronRight,
-  Circle,
-  FileText,
-  FolderKanban,
-  Globe2,
-  Home,
-  LayoutGrid,
-  Menu,
-  PenLine,
-  Presentation,
-  Search,
-  ShieldCheck,
-  Sparkles,
-  StickyNote,
-  UserRound,
-  X,
-} from "lucide-react"
+import { ArrowDown, ArrowRight, Download, LockKeyhole, Menu, WifiOff, X } from "lucide-react"
+import { useEffect, useRef, useState } from "react"
 import { ReNoteMark } from "@/components/layout/ReNoteMark"
-import { useEffect, useState } from "react"
-import {
-  localeData,
-  type Locale,
-  type ShowcaseStage,
-} from "./locale-data"
+import { PUBLIC_LEGAL_LINKS } from "@/lib/public-legal-links"
+import { localeData, localeKey, sections, startHref, type Copy, type Locale } from "./locale-data"
+import { Workspace } from "./Workspace"
+import { Features, Story } from "./Sections"
 import "./renote-landing.css"
 
-const stageIcons: Record<ShowcaseStage, typeof FolderKanban> = {
-  home: Home,
-  project: FolderKanban,
-  document: FileText,
-  publish: Globe2,
-  profile: UserRound,
+function Brand() {
+  return <a className="inline-flex min-h-11 items-center gap-1.5 text-xl font-semibold tracking-tight" href="#top">
+    <ReNoteMark variant="pages" className="size-7 text-brand" />ReNote
+  </a>
 }
 
-const capabilityIcons = [
-  FolderKanban,
-  FileText,
-  Presentation,
-  UserRound,
-  ShieldCheck,
-  LayoutGrid,
-]
+function Start({ t, compact = false }: { t: Copy; compact?: boolean }) {
+  return <a href={startHref} className={`inline-flex min-h-11 items-center justify-center gap-3 rounded-lg bg-brand font-semibold text-brand-foreground transition-colors hover:bg-brand-hover ${compact ? "px-2.5 text-xs sm:px-4 sm:text-sm" : "px-5 py-3 text-sm sm:px-6 sm:text-base"}`}>
+    {t.start}{!compact && <ArrowRight size={17} aria-hidden />}
+  </a>
+}
 
-const shellIcons = {
-  home: Home,
-  project: FolderKanban,
-  document: FileText,
-  publish: Globe2,
-  profile: UserRound,
+function Links({ t }: { t: Copy }) {
+  return sections.map(id => <a className="flex min-h-11 items-center justify-center hover:text-text-primary" key={id} href={`#${id}`}>{t.nav[id]}</a>)
+}
+
+function Header({ locale, change }: { locale: Locale; change: (next: Locale) => void }) {
+  const t = localeData[locale]
+  const [open, setOpen] = useState(false)
+  const toggle = useRef<HTMLButtonElement>(null)
+  return (
+    <header className="sticky top-0 z-50 border-b border-border-default bg-primary/85 backdrop-blur-xl"
+      onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false) }}
+      onKeyDown={e => {
+        if (open && e.key === "Escape") {
+          setOpen(false)
+          toggle.current?.focus()
+        }
+      }}>
+      <div className="mx-auto flex min-h-16 max-w-6xl items-center justify-between px-3 sm:px-6 md:min-h-18">
+        <Brand />
+        <nav className="hidden gap-7 text-sm text-text-secondary lg:absolute lg:left-1/2 lg:flex lg:-translate-x-1/2"><Links t={t} /></nav>
+        <div className="flex items-center gap-0.5 sm:gap-4">
+          <button className="min-h-11 min-w-11 font-mono text-xs text-text-secondary hover:text-text-primary"
+            aria-label={`${t.language} · ${locale === "ja" ? "English" : "日本語"}`}
+            onClick={() => change(locale === "ja" ? "en" : "ja")}>
+            <span className={locale === "ja" ? "text-brand" : ""}>JP</span>
+            <span className="mx-0.5 sm:mx-1">/</span>
+            <span className={locale === "en" ? "text-brand" : ""}>EN</span>
+          </button>
+          <a href="/login" className="hidden min-h-11 items-center text-sm hover:text-brand sm:flex">{t.login}</a>
+          <Start compact t={t} />
+          <button ref={toggle} className="grid size-11 place-items-center lg:hidden" aria-label={open ? t.close : t.menu}
+            aria-controls="mobile-links" aria-expanded={open} onClick={() => setOpen(!open)}>
+            {open ? <X /> : <Menu />}
+          </button>
+        </div>
+      </div>
+      <nav id="mobile-links" hidden={!open} className="absolute inset-x-0 top-full border-b border-border-default bg-secondary px-5 py-3 text-text-secondary lg:hidden"
+        onClick={() => setOpen(false)}>
+        <Links t={t} />
+        <a className="flex min-h-11 items-center justify-center text-brand sm:hidden" href="/login">{t.login}</a>
+      </nav>
+    </header>
+  )
+}
+
+function Hero({ t }: { t: Copy }) {
+  const icons = [WifiOff, LockKeyhole, Download]
+  return (
+    <div className="lp-light relative isolate px-4 pt-14 text-center sm:pt-20">
+      <p className="lp-caption flex items-center justify-center gap-2 sm:gap-3">
+        <span className="h-px w-3 bg-brand/50 min-[360px]:w-7" />Quiet workspace for makers<span className="h-px w-3 bg-brand/50 min-[360px]:w-7" />
+      </p>
+      <h1 className="app-japanese-copy mt-5 text-[clamp(2.375rem,11vw,3rem)] sm:text-[clamp(2.5rem,6.1vw,5.25rem)] leading-[1.2] font-semibold tracking-tight text-balance">
+        {t.hero[0]}<span className="block text-brand-light sm:inline">{t.hero[1]}</span>
+      </h1>
+      <p className="mx-auto mt-5 max-w-3xl text-sm leading-[1.9] text-balance text-text-secondary sm:text-lg">
+        {t.intro.map(line => <span key={line} className="block">{line}</span>)}
+      </p>
+      <div className="mt-7 flex items-center justify-center gap-5 sm:gap-8">
+        <Start t={t} />
+        <a href="#features" className="inline-flex min-h-11 items-center gap-2 text-sm hover:text-brand">{t.explore}<ArrowDown size={15} aria-hidden /></a>
+      </div>
+      <ul className="mt-6 flex flex-wrap justify-center gap-x-4 gap-y-2 text-xs text-text-secondary sm:gap-x-7">
+        {t.proofs.map((label, i) => {
+          const Icon = icons[i]
+          return <li key={label} className="inline-flex items-center gap-1.5"><Icon size={14} aria-hidden />{label}</li>
+        })}
+      </ul>
+    </div>
+  )
 }
 
 export function ReNoteLandingPage() {
   const [locale, setLocale] = useState<Locale>("ja")
-  const [activeStage, setActiveStage] = useState<ShowcaseStage>("home")
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const t = localeData[locale]
-  const currentStage =
-    t.showcase.stages.find((item) => item.id === activeStage) ??
-    t.showcase.stages[0]
 
   useEffect(() => {
-    const savedLocale = window.localStorage.getItem("renote-landing-locale")
-    if (savedLocale === "en" || savedLocale === "ja") {
-      const frame = window.requestAnimationFrame(() => setLocale(savedLocale))
-      return () => window.cancelAnimationFrame(frame)
-    }
-  }, [])
-
-  useEffect(() => {
-    const originalLang = document.documentElement.lang
-    const originalTitle = document.title
-    const description = document.querySelector<HTMLMetaElement>(
-      'meta[name="description"]',
-    )
-    const originalDescription = description?.getAttribute("content")
-
-    return () => {
-      document.documentElement.lang = originalLang
-      document.title = originalTitle
-      if (description && originalDescription !== null && originalDescription !== undefined) {
-        description.setAttribute("content", originalDescription)
+    try {
+      if (localStorage.getItem(localeKey) === "en") {
+        const frame = requestAnimationFrame(() => setLocale("en"))
+        return () => cancelAnimationFrame(frame)
       }
-    }
+    } catch { /* The switch also works without persistent storage. */ }
   }, [])
 
   useEffect(() => {
+    const previousLang = document.documentElement.lang
+    const previousTitle = document.title
+    const description = document.querySelector<HTMLMetaElement>('meta[name="description"]')
+    const previousDescription = description?.content
     document.documentElement.lang = locale
     document.title = t.metadata.title
-    document
-      .querySelector<HTMLMetaElement>('meta[name="description"]')
-      ?.setAttribute("content", t.metadata.description)
-  }, [locale, t.metadata.description, t.metadata.title])
+    if (description) description.content = t.metadata.description
+    return () => {
+      document.documentElement.lang = previousLang
+      document.title = previousTitle
+      if (description && previousDescription !== undefined) description.content = previousDescription
+    }
+  }, [locale, t.metadata])
 
-  function changeLocale(nextLocale: Locale) {
-    setLocale(nextLocale)
-    window.localStorage.setItem("renote-landing-locale", nextLocale)
+  function change(next: Locale) {
+    setLocale(next)
+    try { localStorage.setItem(localeKey, next) } catch { /* Session only. */ }
   }
 
   return (
-    <main
-      className="rn-landing"
-      data-locale={locale}
-      id="top"
-      lang={locale}
-    >
-      <div aria-hidden="true" className="rn-grid" />
-      <header className="rn-header">
-        <a aria-label={t.a11y.home} className="rn-brand" href="#top">
-          <ReNoteMark className="rn-mark" />
-          <span>ReNote</span>
-        </a>
-
-        <nav aria-label={t.a11y.primaryNavigation} className="rn-nav">
-          {t.header.nav.map((item) => (
-            <a href={item.href} key={item.href}>
-              {item.label}
-            </a>
-          ))}
-        </nav>
-
-        <div className="rn-header-actions">
-          <div
-            aria-label={t.a11y.languageSwitcher}
-            className="rn-locale"
-            role="group"
-          >
-            <button
-              aria-pressed={locale === "ja"}
-              lang="ja"
-              onClick={() => changeLocale("ja")}
-              type="button"
-            >
-              JP
-            </button>
-            <button
-              aria-pressed={locale === "en"}
-              lang="en"
-              onClick={() => changeLocale("en")}
-              type="button"
-            >
-              EN
-            </button>
-          </div>
-          <Link className="rn-sign-in" href="/login">
-            {t.header.signIn}
-          </Link>
-          <Link
-            className="rn-button rn-button-small"
-            href="/login?next=%2Fdashboard"
-          >
-            {t.header.start}
-            <ArrowUpRight aria-hidden="true" />
-          </Link>
-          <button
-            aria-expanded={mobileMenuOpen}
-            aria-label={
-              mobileMenuOpen ? t.header.closeMenu : t.header.openMenu
-            }
-            className="rn-menu-button"
-            onClick={() => setMobileMenuOpen((current) => !current)}
-            type="button"
-          >
-            {mobileMenuOpen ? (
-              <X aria-hidden="true" />
-            ) : (
-              <Menu aria-hidden="true" />
-            )}
-          </button>
+    <div id="top" className="lp bg-primary text-text-primary" lang={locale}>
+      <Header locale={locale} change={change} />
+      <main>
+        <Hero t={t} />
+        <div className="mx-auto max-w-6xl px-3 sm:px-6">
+          <Workspace locale={locale} />
+          <Features locale={locale} />
+          <Story t={t} />
         </div>
-
-        {mobileMenuOpen && (
-          <nav
-            aria-label={t.a11y.primaryNavigation}
-            className="rn-mobile-menu"
-          >
-            {t.header.nav.map((item) => (
-              <a
-                href={item.href}
-                key={item.href}
-                onClick={() => setMobileMenuOpen(false)}
-              >
-                {item.label}
-                <ArrowUpRight aria-hidden="true" />
-              </a>
-            ))}
-            <Link href="/login" onClick={() => setMobileMenuOpen(false)}>
-              {t.header.signIn}
-              <ArrowUpRight aria-hidden="true" />
-            </Link>
-            <Link
-              className="rn-mobile-menu-start"
-              href="/login?next=%2Fdashboard"
-              onClick={() => setMobileMenuOpen(false)}
-            >
-              {t.header.start}
-              <ArrowUpRight aria-hidden="true" />
-            </Link>
+        <section className="lp-light relative isolate border-y border-border-default px-4 py-20 text-center md:py-28">
+          <h2 className="lp-heading">{t.closing}</h2>
+          <div className="mt-7 flex items-center justify-center gap-6">
+            <Start t={t} /><a href="/login" className="inline-flex min-h-11 items-center text-sm hover:text-brand">{t.login}</a>
+          </div>
+        </section>
+      </main>
+      <footer className="mx-auto max-w-6xl px-5 py-12 sm:px-6">
+        <div className="flex flex-wrap justify-between gap-6">
+          <div><Brand /><p className="mt-2 text-sm text-text-secondary">{t.about}</p></div>
+          <nav className="flex flex-wrap gap-x-5 text-sm text-text-secondary">
+            <Links t={t} />
+            <a className="inline-flex min-h-11 items-center hover:text-brand" href="/login">{t.login}</a>
+            <a className="inline-flex min-h-11 items-center text-brand" href={startHref}>{t.start}</a>
           </nav>
-        )}
-      </header>
-
-      <section className="rn-hero">
-        <div aria-hidden="true" className="rn-hero-glow" />
-        <div className="rn-hero-copy">
-          <div className="rn-hero-kicker">
-            <Sparkles aria-hidden="true" />
-            {t.hero.eyebrow}
+        </div>
+        <div className="mt-8 flex flex-wrap items-center justify-between gap-x-4 border-t border-border-default pt-3 text-xs text-text-secondary">
+          <span>© ReNote</span>
+          <div className="flex flex-wrap gap-x-4">
+            {PUBLIC_LEGAL_LINKS.map(({ href }) => <a className="inline-flex min-h-11 items-center hover:text-brand" key={href} href={href}>{t.legal[href]}</a>)}
           </div>
-          <h1>
-            {t.hero.titleMain}
-            <em>{t.hero.titleEmphasis}</em>
-          </h1>
-          <p>{t.hero.lede}</p>
-          <div className="rn-hero-actions">
-            <Link
-              className="rn-button"
-              href="/login?next=%2Fdashboard"
-            >
-              {t.hero.primaryCta}
-              <ArrowUpRight aria-hidden="true" />
-            </Link>
-            <a className="rn-button rn-button-secondary" href="#product">
-              {t.hero.secondaryCta}
-              <ArrowRight aria-hidden="true" />
-            </a>
-          </div>
-          <div className="rn-proof-row">
-            {t.hero.proofs.map((proof) => (
-              <span key={proof}>
-                <Check aria-hidden="true" />
-                {proof}
-              </span>
-            ))}
-          </div>
-        </div>
-
-        <div className="rn-hero-visual">
-          <div className="rn-hero-shot">
-            <div className="rn-preview-shell">
-              <div className="rn-preview-bar">
-                <div className="rn-preview-brand">
-                  <ReNoteMark className="rn-mark" />
-                  <span>ReNote</span>
-                </div>
-                <div className="rn-preview-search">
-                  <Search aria-hidden="true" />
-                  <span>{t.showcase.shell.search}</span>
-                </div>
-                <strong>TU</strong>
-              </div>
-              <div className="rn-preview-workspace">
-                <nav
-                  aria-label={t.showcase.shell.navigation}
-                  className="rn-preview-navigation"
-                >
-                  {t.showcase.shell.items.map(([id, label]) => {
-                    const Icon = shellIcons[id]
-                    const active = id === "home"
-
-                    return (
-                      <span className={active ? "active" : ""} key={id}>
-                        <Icon aria-hidden="true" />
-                        {label}
-                      </span>
-                    )
-                  })}
-                </nav>
-                <div className="rn-preview-surface">
-                  <ProductPreview activeStage="home" locale={locale} />
-                </div>
-              </div>
-            </div>
-          </div>
-          <div className="rn-float-card rn-float-project">
-            <span>
-              <FolderKanban aria-hidden="true" />
-              {t.showcase.project.title}
-            </span>
-            <div className="rn-float-progress">
-              <i />
-            </div>
-            <strong>{t.showcase.project.progress}</strong>
-          </div>
-          <div className="rn-float-card rn-float-approval">
-            <span>
-              <Check aria-hidden="true" />
-              {t.showcase.home.queueTitle}
-            </span>
-            <strong>
-              {t.showcase.home.action}
-              <ArrowUpRight aria-hidden="true" />
-            </strong>
-          </div>
-          <div className="rn-float-card rn-float-post">
-            <span>
-              <StickyNote aria-hidden="true" />
-              {locale === "ja" ? "メモ" : "Memo"}
-            </span>
-            <strong>{t.memoFlow.cards[2][1]}</strong>
-          </div>
-        </div>
-      </section>
-
-      <section aria-label={t.a11y.loop} className="rn-loop-strip">
-        {t.loop.items.map(([value, label]) => (
-          <article key={label}>
-            <strong>{value}</strong>
-            <span>{label}</span>
-          </article>
-        ))}
-      </section>
-
-      <section className="rn-showcase rn-section" id="product">
-        <div className="rn-section-heading">
-          <div>
-            <p className="rn-eyebrow">{t.showcase.eyebrow}</p>
-            <h2>
-              {t.showcase.title}
-              <em>{t.showcase.titleEmphasis}</em>
-            </h2>
-          </div>
-          <p>{t.showcase.lede}</p>
-        </div>
-
-        <div
-          aria-label={t.a11y.productShowcase}
-          className="rn-product-stage"
-        >
-          <nav
-            aria-label={t.a11y.stageNavigation}
-            className="rn-stage-tabs"
-          >
-            {t.showcase.stages.map((stage) => {
-              const Icon = stageIcons[stage.id]
-              const active = activeStage === stage.id
-              return (
-                <button
-                  aria-pressed={active}
-                  className={active ? "active" : ""}
-                  key={stage.id}
-                  onClick={() => setActiveStage(stage.id)}
-                  type="button"
-                >
-                  <span>
-                    <Icon aria-hidden="true" />
-                  </span>
-                  <i>
-                    <strong>{stage.label}</strong>
-                    <small>{stage.shortLabel}</small>
-                  </i>
-                  <ChevronRight aria-hidden="true" />
-                </button>
-              )
-            })}
-          </nav>
-
-          <div className="rn-stage-copy">
-            <p>{currentStage.kicker}</p>
-            <h3>{currentStage.title}</h3>
-            <span>{currentStage.body}</span>
-            <Link href={currentStage.href}>
-              {t.showcase.openSurface}
-              <ArrowUpRight aria-hidden="true" />
-            </Link>
-          </div>
-
-          <div className="rn-preview-shell">
-            <div className="rn-preview-bar">
-              <div className="rn-preview-brand">
-                <ReNoteMark className="rn-mark" />
-                <span>ReNote</span>
-              </div>
-              <div className="rn-preview-search">
-                <Search aria-hidden="true" />
-                <span>{t.showcase.shell.search}</span>
-              </div>
-              <strong>TU</strong>
-            </div>
-            <div className="rn-preview-workspace">
-              <nav
-                aria-label={t.showcase.shell.navigation}
-                className="rn-preview-navigation"
-              >
-                {t.showcase.shell.items.map(([id, label]) => {
-                  const Icon = shellIcons[id]
-                  const active = id === activeStage
-
-                  return (
-                    <span className={active ? "active" : ""} key={id}>
-                      <Icon aria-hidden="true" />
-                      {label}
-                    </span>
-                  )
-                })}
-              </nav>
-              <div className="rn-preview-surface">
-                <ProductPreview activeStage={activeStage} locale={locale} />
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section className="rn-workflow rn-section" id="workflow">
-        <div className="rn-workflow-intro">
-          <p className="rn-eyebrow">{t.workflow.eyebrow}</p>
-          <h2>
-            {t.workflow.title}
-            <em>{t.workflow.titleEmphasis}</em>
-          </h2>
-          <p>{t.workflow.lede}</p>
-        </div>
-        <div className="rn-workflow-list">
-          {t.workflow.steps.map(([number, title, body]) => (
-            <article key={number}>
-              <span>{number}</span>
-              <div>
-                <h3>{title}</h3>
-                <p>{body}</p>
-              </div>
-              <i>
-                <Check aria-hidden="true" />
-              </i>
-            </article>
-          ))}
-        </div>
-      </section>
-
-      <MemoFlowSection locale={locale} />
-
-      <section className="rn-capabilities rn-section">
-        <div className="rn-section-heading">
-          <div>
-            <p className="rn-eyebrow">{t.capabilities.eyebrow}</p>
-            <h2>
-              {t.capabilities.title}
-              <em>{t.capabilities.titleEmphasis}</em>
-            </h2>
-          </div>
-          <p>{t.capabilities.lede}</p>
-        </div>
-        <div className="rn-capability-grid">
-          {t.capabilities.items.map(([title, body, label, details], index) => {
-            const Icon = capabilityIcons[index]
-            return (
-              <article
-                aria-label={`${title}: ${body}`}
-                key={title}
-                tabIndex={0}
-              >
-                <div className="rn-capability-head">
-                  <span>
-                    <Icon aria-hidden="true" />
-                  </span>
-                  <small>{label}</small>
-                </div>
-                <h3>{title}</h3>
-                <p>{body}</p>
-                <div className="rn-capability-detail">
-                  <strong>
-                    {locale === "ja" ? "できること" : "What it enables"}
-                  </strong>
-                  <ul>
-                    {details.map((detail) => (
-                      <li key={detail}>
-                        <Check aria-hidden="true" />
-                        {detail}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-                <i>0{index + 1}</i>
-              </article>
-            )
-          })}
-        </div>
-      </section>
-
-      <section className="rn-publishing rn-section" id="publishing">
-        <div className="rn-publishing-copy">
-          <p className="rn-eyebrow">{t.publishing.eyebrow}</p>
-          <h2>
-            {t.publishing.title}
-            <em>{t.publishing.titleEmphasis}</em>
-          </h2>
-          <p>{t.publishing.lede}</p>
-          <div className="rn-publishing-note">
-            <ShieldCheck aria-hidden="true" />
-            <span>{t.publishing.note}</span>
-          </div>
-          <Link className="rn-inline-link" href="/posts">
-            {t.publishing.cta}
-            <ArrowUpRight aria-hidden="true" />
-          </Link>
-        </div>
-        <div className="rn-format-stack">
-          {t.publishing.formats.map(([label, title, body], index) => (
-            <article className={index === 1 ? "rn-slide-card" : ""} key={label}>
-              <div>
-                <span>
-                  {index === 0 ? (
-                    <PenLine aria-hidden="true" />
-                  ) : (
-                    <Presentation aria-hidden="true" />
-                  )}
-                </span>
-                <small>{label}</small>
-              </div>
-              <h3>{title}</h3>
-              <p>{body}</p>
-              <ArrowUpRight aria-hidden="true" />
-            </article>
-          ))}
-        </div>
-      </section>
-
-      <section className="rn-principles rn-section" id="principles">
-        <div>
-          <p className="rn-eyebrow">{t.principles.eyebrow}</p>
-          <h2>
-            {t.principles.title}
-            <em>{t.principles.titleEmphasis}</em>
-          </h2>
-        </div>
-        <div className="rn-principle-list">
-          {t.principles.items.map(([title, body], index) => (
-            <article key={title}>
-              <span>0{index + 1}</span>
-              <div>
-                <h3>{title}</h3>
-                <p>{body}</p>
-              </div>
-            </article>
-          ))}
-        </div>
-      </section>
-
-      <section className="rn-final-cta">
-        <div aria-hidden="true" className="rn-cta-orbit rn-cta-orbit-one" />
-        <div aria-hidden="true" className="rn-cta-orbit rn-cta-orbit-two" />
-        <ReNoteMark className="rn-mark" />
-        <p className="rn-eyebrow">{t.finalCta.eyebrow}</p>
-        <h2>
-          {t.finalCta.title}
-          <em>{t.finalCta.titleEmphasis}</em>
-        </h2>
-        <p>{t.finalCta.body}</p>
-        <div>
-          <Link
-            className="rn-button"
-            href="/login?next=%2Fdashboard"
-          >
-            {t.finalCta.primary}
-            <ArrowUpRight aria-hidden="true" />
-          </Link>
-          <Link className="rn-button rn-button-secondary" href="/posts">
-            {t.finalCta.secondary}
-            <ArrowRight aria-hidden="true" />
-          </Link>
-        </div>
-        <small>{t.finalCta.footnote}</small>
-      </section>
-
-      <footer className="rn-footer">
-        <div className="rn-footer-brand">
-          <a aria-label={t.a11y.home} className="rn-brand" href="#top">
-            <ReNoteMark className="rn-mark" />
-            <span>ReNote</span>
-          </a>
-          <p>{t.footer.description}</p>
-        </div>
-        <div className="rn-footer-links">
-          {t.footer.groups.map((group) => (
-            <div key={group.title}>
-              <strong>{group.title}</strong>
-              {group.links.map(([label, href]) => (
-                <Link href={href} key={label}>
-                  {label}
-                </Link>
-              ))}
-            </div>
-          ))}
-        </div>
-        <div className="rn-footer-bottom">
-          <span>{t.footer.copyright}</span>
-          <span>{t.footer.closing}</span>
         </div>
       </footer>
-    </main>
-  )
-}
-
-function MemoFlowSection({ locale }: { locale: Locale }) {
-  const t = localeData[locale].memoFlow
-
-  return (
-    <section className="rn-memo-flow rn-section" id="memo-flow">
-      <div className="rn-memo-flow-intro">
-        <p className="rn-eyebrow">{t.eyebrow}</p>
-        <h2>
-          {t.title}
-          <em>{t.titleEmphasis}</em>
-        </h2>
-        <p>{t.lede}</p>
-        <div aria-hidden="true" className="rn-memo-flow-line">
-          <span />
-        </div>
-      </div>
-      <div className="rn-memo-stack">
-        {t.cards.map(([label, title, body, meta], index) => (
-          <article
-            className={`rn-memo-card rn-memo-card-${index + 1}`}
-            key={label}
-          >
-            <header>
-              <span>0{index + 1}</span>
-              <small>{label}</small>
-              <StickyNote aria-hidden="true" />
-            </header>
-            <div>
-              <h3>{title}</h3>
-              <p>{body}</p>
-            </div>
-            <footer>
-              <span>{meta}</span>
-              <ArrowUpRight aria-hidden="true" />
-            </footer>
-          </article>
-        ))}
-      </div>
-    </section>
-  )
-}
-
-function ProductPreview({
-  activeStage,
-  locale,
-}: {
-  activeStage: ShowcaseStage
-  locale: Locale
-}) {
-  const t = localeData[locale].showcase
-  const [publishFormatIndex, setPublishFormatIndex] = useState(0)
-
-  if (activeStage === "project") {
-    return (
-      <div className="rn-project-preview">
-        <div className="rn-project-head">
-          <div>
-            <small>{t.project.space}</small>
-            <h4>{t.project.title}</h4>
-          </div>
-          <span>{t.project.progress}</span>
-        </div>
-        <div className="rn-project-tabs">
-          {t.project.tabs.map((tab, index) => (
-            <span className={index === 0 ? "active" : ""} key={tab}>
-              {tab}
-            </span>
-          ))}
-        </div>
-        <div className="rn-kanban">
-          {t.project.columns.map((column) => (
-            <section key={column.title}>
-              <header>
-                <strong>{column.title}</strong>
-                <span>{column.count}</span>
-              </header>
-              {column.cards.map(([title, meta, badge]) => (
-                <article key={title}>
-                  <small>{badge}</small>
-                  <h5>{title}</h5>
-                  <p>
-                    <Circle aria-hidden="true" />
-                    {meta}
-                  </p>
-                </article>
-              ))}
-            </section>
-          ))}
-        </div>
-      </div>
-    )
-  }
-
-  if (activeStage === "home") {
-    return (
-      <div className="rn-home-preview">
-        <div className="rn-home-hero">
-          <small>{t.home.eyebrow}</small>
-          <h4>{t.home.title}</h4>
-          <p>{t.home.body}</p>
-        </div>
-        <div className="rn-home-metrics">
-          {t.home.metrics.map(([value, label]) => (
-            <article key={label}>
-              <strong>{value}</strong>
-              <span>{label}</span>
-            </article>
-          ))}
-        </div>
-        <div className="rn-home-queue">
-          <header>
-            <span>{t.home.queueTitle}</span>
-            <button type="button">
-              {t.home.action}
-              <ArrowUpRight aria-hidden="true" />
-            </button>
-          </header>
-          {t.home.queue.map(([type, title, meta]) => (
-            <article key={title}>
-              <small>{type}</small>
-              <h5>{title}</h5>
-              <span>{meta}</span>
-            </article>
-          ))}
-        </div>
-      </div>
-    )
-  }
-
-  if (activeStage === "document") {
-    return (
-      <div className="rn-document-preview">
-        <div className="rn-document-main">
-          <div className="rn-document-meta">
-            <span>{t.document.breadcrumb}</span>
-            <strong>
-              <Check aria-hidden="true" />
-              {t.document.state}
-            </strong>
-          </div>
-          <h4>{t.document.title}</h4>
-          <div className="rn-document-tags">
-            {t.document.tags.map((tag) => (
-              <span key={tag}>{tag}</span>
-            ))}
-          </div>
-          <p>{t.document.body}</p>
-          <div className="rn-editor-lines" aria-hidden="true">
-            <i />
-            <i />
-            <i />
-          </div>
-        </div>
-        <aside>
-          <h5>{t.document.sideTitle}</h5>
-          {t.document.sideItems.map(([label, value]) => (
-            <div key={label}>
-              <span>{label}</span>
-              <strong>{value}</strong>
-            </div>
-          ))}
-          <button type="button">
-            {t.document.save}
-            <Check aria-hidden="true" />
-          </button>
-        </aside>
-      </div>
-    )
-  }
-
-  if (activeStage === "publish") {
-    const selectedFormatIndex = Math.min(
-      publishFormatIndex,
-      t.publish.formats.length - 1,
-    )
-    const selectedFormat = t.publish.formats[selectedFormatIndex]
-    const selectedPreview = t.publish.previews[selectedFormatIndex]
-
-    return (
-      <div className="rn-publish-preview">
-        <div className="rn-publish-meta">
-          <span>{t.publish.breadcrumb}</span>
-          <strong>
-            <ShieldCheck aria-hidden="true" />
-            {t.publish.approval}
-          </strong>
-        </div>
-        <h4>{t.publish.title}</h4>
-        <div className="rn-format-choice">
-          <small>{t.publish.formatLabel}</small>
-          <div>
-            {t.publish.formats.map((format, index) => (
-              <button
-                aria-pressed={index === selectedFormatIndex}
-                className={index === selectedFormatIndex ? "active" : ""}
-                key={format}
-                onClick={() => setPublishFormatIndex(index)}
-                type="button"
-              >
-                {index === 0 ? (
-                  <FileText aria-hidden="true" />
-                ) : (
-                  <Presentation aria-hidden="true" />
-                )}
-                {format}
-              </button>
-            ))}
-          </div>
-        </div>
-        <article>
-          <span>{selectedFormat}</span>
-          <h5>{selectedPreview.title}</h5>
-          <p>{selectedPreview.body}</p>
-        </article>
-        <div className="rn-public-url">
-          <span>{t.publish.urlLabel}</span>
-          <strong>{t.publish.url}</strong>
-        </div>
-        <div className="rn-publish-actions">
-          <button type="button">{t.publish.draft}</button>
-          <button type="button">
-            {t.publish.publish}
-            <ArrowUpRight aria-hidden="true" />
-          </button>
-        </div>
-      </div>
-    )
-  }
-
-  return (
-    <div className="rn-profile-preview">
-      <div className="rn-profile-hero">
-        <div className="rn-avatar">TU</div>
-        <div>
-          <small>{t.profile.label}</small>
-          <h4>{t.profile.name}</h4>
-          <span>{t.profile.handle}</span>
-          <p>{t.profile.bio}</p>
-        </div>
-        <strong>{t.profile.count}</strong>
-      </div>
-      <div className="rn-profile-posts">
-        {t.profile.posts.map(([type, title, meta]) => (
-          <article key={title}>
-            <span>{type}</span>
-            <h5>{title}</h5>
-            <p>{meta}</p>
-            <ArrowUpRight aria-hidden="true" />
-          </article>
-        ))}
-      </div>
-      <div className="rn-profile-footer">
-        <span>{t.profile.viewAll}</span>
-        <ArrowRight aria-hidden="true" />
-      </div>
     </div>
   )
 }
