@@ -2207,3 +2207,13 @@ test("journal POST forwards a bounded idempotency key and the input fingerprint"
   assert.equal((await post("retry")).headers.get("Idempotent-Replayed"), "true");
   assert.equal((await post("x".repeat(IDEMPOTENCY_KEY_MAX_LENGTH + 1))).status, 400);
 });
+
+test("journal review requires authentication and validates the period before reading", async () => {
+  const worker = createWorker(() => ({ async journalReview({ from, to, period }) { return { journal_review: { from, to, period } }; } }));
+  const url = "https://worker.example/api/v1/journal_review";
+  const headers = { authorization: `Bearer ${await token()}` };
+  assert.equal((await worker.fetch(new Request(url), env)).status, 401);
+  assert.equal((await worker.fetch(new Request(url + "?period=invalid", { headers }), env)).status, 400);
+  const response = await worker.fetch(new Request(url + "?period=month&anchor=2024-02-12", { headers }), env);
+  assert.deepEqual(await response.json(), { journal_review: { period: "month", from: "2024-02-01", to: "2024-02-29" } });
+});
