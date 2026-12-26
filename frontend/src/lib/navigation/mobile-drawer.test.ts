@@ -44,10 +44,7 @@ const mocks = {
       if (window.location.search === "?fail") throw Error()
       return { display_name: "サンプル", username: window.location.search ? "" : "sample_note" }
     }`,
-  "@/lib/api/projects": "export const fetchProjects = async () => []",
-  "@/lib/api/tasks": "export const fetchTasks = async () => []",
-  "@/lib/api/memos": "export const fetchMemos = async () => []",
-  "@/lib/api/documents": "export const fetchDocuments = async () => []",
+  "@/lib/api/client": "export const readFreshBrowserSessionUserId = async () => 'sample', apiFetchForOwner = async () => ({ results: [], failed_types: [] })",
 }
 await build({
   absWorkingDir: frontend, outfile, platform: "node", jsx: "automatic", bundle: true,

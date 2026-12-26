@@ -2,28 +2,25 @@
 
 import { ProtectionBadge } from "@/components/security/ProtectionBadge"
 
-import { ArrowDown, ArrowUp, CornerDownLeft, FileText, FolderKanban, House, ListTodo, LoaderCircle, NotebookTabs, Search, X } from "lucide-react"
+import { ArrowDown, ArrowUp, BookOpen, CalendarDays, CornerDownLeft, FileText, FolderKanban, House, ListTodo, LoaderCircle, NotebookTabs, Search, X } from "lucide-react"
 import Link from "next/link"
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ComponentType } from "react"
 import { isPostsEnabled } from "@/lib/launch-flags"
-import { fetchDocuments } from "@/lib/api/documents"
-import { fetchMemos } from "@/lib/api/memos"
-import { fetchProjects } from "@/lib/api/projects"
-import { fetchTasks } from "@/lib/api/tasks"
+import { readFreshBrowserSessionUserId } from "@/lib/api/client"
+import { searchWorkspace, type SearchHit } from "@/lib/api/search"
+import { clearSearchHistory, readSearchHistory, updateSearchHistory } from "@/lib/home/search-history"
 import { GlassHighlight, SelectionLens } from "@/components/glass/Glass"
 import { SETTINGS_WORKSPACE_LINKS } from "@/lib/settings-navigation"
 
 type SearchResult = {
   href: string
   id: string
-  kind: "ページ" | "プロジェクト" | "Task" | "メモ" | "Document"
+  kind: "ページ" | SearchHit["type"]
   title: string
   detail?: string
   protected?: boolean
 }
 
-const MAX_RESULTS_PER_KIND = 4
-const WORKSPACE_CACHE_TTL_MS = 30_000
 const NAVIGATION_RESULTS: (SearchResult & { keyword?: string })[] = [
   { href: "/dashboard", id: "nav-home", kind: "ページ", title: "ホーム", detail: "今日の判断" },
   { href: "/inbox", id: "nav-inbox", kind: "ページ", title: "通知", detail: "リマインドとアプリ内のお知らせ" },
@@ -31,65 +28,35 @@ const NAVIGATION_RESULTS: (SearchResult & { keyword?: string })[] = [
   { href: "/projects?view=list", id: "nav-projects", keyword: "projects", kind: "ページ", title: "プロジェクト", detail: "すべてのプロジェクト" },
   { href: "/documents", id: "nav-documents", keyword: "documents", kind: "ページ", title: "ドキュメント", detail: "ドキュメント一覧" },
   { href: "/memos", id: "nav-memos", keyword: "memos", kind: "ページ", title: "メモ", detail: "メモ一覧" },
+  { href: "/calendar", id: "nav-calendar", keyword: "calendar 予定", kind: "ページ", title: "カレンダー" },
+  { href: "/journal", id: "nav-journal", keyword: "journal", kind: "ページ", title: "ジャーナル" },
   { href: "/posts", id: "nav-posts", kind: "ページ", title: "投稿", detail: "公開タイムライン" },
   { href: "/people", id: "nav-people", kind: "ページ", title: "People", detail: "フォロー中・フォロワー" },
   { href: "/settings", id: "nav-settings", kind: "ページ", title: "設定", detail: "アカウント・連携" },
 ]
 
-type WorkspaceSearchData = {
-  memos: Awaited<ReturnType<typeof fetchMemos>>
-  projects: Awaited<ReturnType<typeof fetchProjects>>
-  tasks: Awaited<ReturnType<typeof fetchTasks>>
-  failedSourceCount: number
+function resultLink(hit: SearchHit): SearchResult {
+  const href = hit.type === "event" ? "/calendar?date=" + hit.date
+    : hit.type === "journal" ? "/journal?date=" + hit.date
+    : "/" + hit.type + "s/" + hit.id
+  const snippet = hit.snippet === hit.title && hit.title.length < 20 ? "" : hit.snippet
+  return {
+    href, id: hit.type + "-" + hit.id, kind: hit.type,
+    title: hit.title || categories[hit.type].label,
+    detail: [hit.date, snippet].filter(Boolean).join(" · "),
+    protected: hit.protected,
+  }
 }
 
-const workspaceSearchCache = new Map<string, { data: WorkspaceSearchData; expiresAt: number }>()
-const workspaceSearchRequests = new Map<string, Promise<WorkspaceSearchData>>()
-
-async function fetchWorkspaceSearchData(query: string): Promise<WorkspaceSearchData> {
-  const cached = workspaceSearchCache.get(query)
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.data
-  }
-
-  if (!workspaceSearchRequests.has(query)) {
-    const request = Promise.allSettled([
-      fetchProjects({ q: query, limit: MAX_RESULTS_PER_KIND }),
-      fetchTasks({ q: query, limit: MAX_RESULTS_PER_KIND }),
-      fetchMemos({ q: query, limit: MAX_RESULTS_PER_KIND }),
-    ])
-      .then(([projectsResult, tasksResult, memosResult]) => {
-        const failedSourceCount = [projectsResult, tasksResult, memosResult].filter(
-          (result) => result.status === "rejected",
-        ).length
-        const data: WorkspaceSearchData = {
-          projects: projectsResult.status === "fulfilled" ? projectsResult.value : [],
-          tasks: tasksResult.status === "fulfilled" ? tasksResult.value : [],
-          memos: memosResult.status === "fulfilled" ? memosResult.value : [],
-          failedSourceCount,
-        }
-
-        if (failedSourceCount === 0) {
-          workspaceSearchCache.set(query, { data, expiresAt: Date.now() + WORKSPACE_CACHE_TTL_MS })
-        }
-
-        return data
-      })
-      .finally(() => {
-        workspaceSearchRequests.delete(query)
-      })
-    workspaceSearchRequests.set(query, request)
-  }
-
-  return workspaceSearchRequests.get(query)!
+function Highlight({ text, query }: { text: string; query: string }) {
+  const pattern = new RegExp("(" + query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ")", "giu")
+  return text.split(pattern).map((part, index) => index % 2
+    ? <mark key={index} className="rounded bg-brand-muted text-brand-light">{part}</mark>
+    : part)
 }
 
 function includesQuery(query: string, ...values: Array<string | null | undefined>) {
   return values.some((value) => value?.toLocaleLowerCase().includes(query))
-}
-
-function limitResults<T>(items: T[]) {
-  return items.slice(0, MAX_RESULTS_PER_KIND)
 }
 
 function searchNavigation(query: string): SearchResult[] {
@@ -106,19 +73,23 @@ function searchNavigation(query: string): SearchResult[] {
 }
 
 const categories = {
-  "ページ": { label: "ページ", icon: House, tone: "bg-white/5 text-text-secondary" },
-  "プロジェクト": { label: "プロジェクト", icon: FolderKanban, tone: "bg-brand-muted text-brand" },
-  Task: { label: "タスク", icon: ListTodo, tone: "bg-sky-400/10 text-sky-200" },
-  "メモ": { label: "メモ", icon: NotebookTabs, tone: "bg-status-pending/10 text-status-pending" },
-  Document: { label: "ドキュメント", icon: FileText, tone: "bg-violet-400/10 text-violet-200" },
+  "ページ": { label: "ページ", icon: House, tone: "bg-secondary text-text-secondary" },
+  project: { label: "プロジェクト", icon: FolderKanban, tone: "bg-brand-muted text-brand" },
+  task: { label: "タスク", icon: ListTodo, tone: "bg-secondary text-text-secondary" },
+  memo: { label: "メモ", icon: NotebookTabs, tone: "bg-status-pending/10 text-status-pending" },
+  document: { label: "ドキュメント", icon: FileText, tone: "bg-secondary text-text-primary" },
+  event: { label: "予定", icon: CalendarDays, tone: "bg-brand-muted text-brand" },
+  journal: { label: "ジャーナル", icon: BookOpen, tone: "bg-secondary text-text-secondary" },
 }
 type Kind = SearchResult["kind"]
 const kinds = Object.keys(categories) as Kind[]
 const shortcuts = [
-  { kind: "プロジェクト", href: "/projects?view=list" },
-  { kind: "Task", href: "/tasks" },
-  { kind: "メモ", href: "/memos" },
-  { kind: "Document", href: "/documents" },
+  { kind: "project", href: "/projects?view=list" },
+  { kind: "task", href: "/tasks" },
+  { kind: "memo", href: "/memos" },
+  { kind: "document", href: "/documents" },
+  { kind: "event", href: "/calendar" },
+  { kind: "journal", href: "/journal" },
 ] as const
 
 // iOS keeps the layout viewport full-height when the software keyboard opens.
@@ -141,94 +112,61 @@ export function GlobalSearch({ compact = false, trigger: Trigger }: {
   const [isLoading, setIsLoading] = useState(false)
   const [results, setResults] = useState<SearchResult[]>([])
   const [error, setError] = useState<string | null>(null)
-  const normalizedQuery = query.trim().toLocaleLowerCase()
-  const navigationResults = useMemo(() => normalizedQuery ? searchNavigation(normalizedQuery) : [], [normalizedQuery])
+  const [owner, setOwner] = useState<string | null>()
+  const [history, setHistory] = useState<string[]>([])
+  const opening = useRef(0)
+  const normalizedQuery = query.trim()
+  const navigationResults = useMemo(() => normalizedQuery ? searchNavigation(normalizedQuery.toLowerCase()) : [], [normalizedQuery])
   const allResults = useMemo(() => [...navigationResults, ...results], [navigationResults, results])
 
   useEffect(() => {
-    if (!normalizedQuery) return
+    if (!normalizedQuery || !owner || [...normalizedQuery].length > 100) return
 
-    let active = true
-    const timer = window.setTimeout(() => {
-      Promise.allSettled([
-        fetchWorkspaceSearchData(normalizedQuery),
-        fetchDocuments({ q: normalizedQuery, limit: MAX_RESULTS_PER_KIND }),
-      ])
-        .then(([workspaceResult, documentsResult]) => {
-          if (!active) return
-
-          const workspace = workspaceResult.status === "fulfilled"
-            ? workspaceResult.value
-            : { projects: [], tasks: [], memos: [], failedSourceCount: 3 }
-          const documents = documentsResult.status === "fulfilled" ? documentsResult.value : []
-          const failedSourceCount = workspace.failedSourceCount + (documentsResult.status === "rejected" ? 1 : 0)
-
-          const nextResults: SearchResult[] = [
-            ...limitResults(
-              workspace.projects
-                .filter((project) => includesQuery(normalizedQuery, project.name, project.description, project.outcome))
-                .map((project) => ({
-                  href: `/projects/${project.id}`,
-                  id: `project-${project.id}`,
-                  kind: "プロジェクト" as const,
-                  title: project.name,
-                  detail: project.description || project.outcome || undefined,
-                })),
-            ),
-            ...limitResults(
-              workspace.tasks
-                .filter((task) => includesQuery(normalizedQuery, task.title, task.project_name, task.source_memo?.memo_text))
-                .map((task) => ({
-                  href: `/tasks/${task.id}`,
-                  id: `task-${task.id}`,
-                  kind: "Task" as const,
-                  title: task.title,
-                  detail: task.project_name ?? task.source_memo?.memo_text,
-                })),
-            ),
-            ...limitResults(
-              workspace.memos
-                .filter((memo) => includesQuery(normalizedQuery, memo.memo_text, memo.protection_enabled ? undefined : memo.project_name))
-                .map((memo) => ({
-                  href: `/memos/${memo.id}`,
-                  id: `memo-${memo.id}`,
-                  kind: "メモ" as const,
-                  title: memo.memo_text,
-                  protected: memo.protection_enabled,
-                  detail: memo.project_name ?? undefined,
-                })),
-            ),
-            ...limitResults(
-              documents.map((document) => ({
-                href: `/documents/${document.id}`,
-                id: `document-${document.id}`,
-                kind: "Document" as const,
-                title: document.title,
-                protected: document.protection_enabled,
-                detail: document.excerpt || document.project?.name || undefined,
-              })),
-            ),
-          ]
-
-          setResults(nextResults)
-          setError(failedSourceCount > 0 ? "一部の検索結果を取得できませんでした" : null)
-        })
-        .finally(() => {
-          if (active) setIsLoading(false)
-        })
-    }, 250)
+    const controller = new AbortController()
+    const { signal } = controller
+    const timer = window.setTimeout(async () => {
+      try {
+        const data = await searchWorkspace(normalizedQuery, owner, signal)
+        if (signal.aborted) return
+        setResults(data.results.map(resultLink))
+        setError(data.failed_types?.length ? "一部の検索結果を取得できませんでした" : null)
+      } catch {
+        if (!signal.aborted) setError("検索結果を取得できませんでした")
+      } finally {
+        if (!signal.aborted) setIsLoading(false)
+      }
+    }, 200)
 
     return () => {
-      active = false
+      controller.abort()
       window.clearTimeout(timer)
     }
-  }, [normalizedQuery])
+  }, [normalizedQuery, owner])
+
+  const resetSearch = useCallback(() => {
+    opening.current++
+    setOwner(undefined)
+    setHistory([])
+    setQuery("")
+    setResults([])
+    setFilter(null)
+    setIsLoading(false)
+    setError(null)
+  }, [])
 
   const openSearch = useCallback(() => {
+    resetSearch()
+    const current = opening.current
+    readFreshBrowserSessionUserId().catch(() => null).then(id => {
+      if (current !== opening.current || !dialogRef.current?.open) return
+      setOwner(id)
+      setHistory(id ? readSearchHistory(id) : [])
+      if (!id) setIsLoading(false)
+    })
     dialogRef.current?.showModal()
     fitSearchToViewport(dialogRef.current)
     inputRef.current?.focus()
-  }, [])
+  }, [resetSearch])
 
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
@@ -257,11 +195,12 @@ export function GlobalSearch({ compact = false, trigger: Trigger }: {
 
   function changeQuery(next: string) {
     setQuery(next)
-    if (normalizedQuery === next.trim().toLocaleLowerCase()) return
+    if (normalizedQuery === next.trim()) return
     setFilter(null)
     setResults([])
-    setError(null)
-    setIsLoading(Boolean(next.trim()))
+    const tooLong = [...next.trim()].length > 100
+    setError(tooLong ? "検索語は100文字以内で入力してください" : null)
+    setIsLoading(Boolean(next.trim()) && !tooLong && owner !== null)
   }
 
   function navigateResults(event: ReactKeyboardEvent<HTMLDialogElement>) {
@@ -316,7 +255,10 @@ export function GlobalSearch({ compact = false, trigger: Trigger }: {
         aria-label="全体検索"
         className="search-glass fixed mx-auto w-[calc(100%-1.5rem)] max-w-[38rem] overflow-hidden p-0 text-text-primary"
         onKeyDown={navigateResults}
-        onClose={() => changeQuery("")}
+        onClose={event => {
+          // Browsers queue close events. A shortcut may already have reopened this dialog.
+          if (!event.currentTarget.open) resetSearch()
+        }}
         onClick={event => {
           if (event.target === event.currentTarget) event.currentTarget.close()
         }}
@@ -347,7 +289,7 @@ export function GlobalSearch({ compact = false, trigger: Trigger }: {
             <button
               aria-label="検索を閉じる"
               type="button"
-              className="action-secondary shrink-0 action-compact"
+              className="action-secondary min-h-11 shrink-0"
               onClick={() => dialogRef.current?.close()}
             >
               閉じる
@@ -355,8 +297,29 @@ export function GlobalSearch({ compact = false, trigger: Trigger }: {
           </div>
           {!normalizedQuery ? (
             <div className="overflow-y-auto px-3 py-5 sm:px-6 sm:py-6">
+              {owner && history.length > 0 && (
+                <section className="mb-4">
+                  <div className="flex items-center justify-between">
+                    <h2 className="pl-1 text-xs font-semibold text-text-secondary">最近の検索</h2>
+                    <button type="button" className="min-h-11 px-2 text-xs text-brand" onClick={() => {
+                      clearSearchHistory(owner)
+                      setHistory([])
+                    }}>すべて削除</button>
+                  </div>
+                  {history.map(term => (
+                    <div className="flex items-center" key={term}>
+                      <button type="button" className="min-h-11 min-w-0 flex-1 truncate rounded-lg px-2 text-left text-sm hover:bg-hover"
+                        onClick={() => { changeQuery(term); inputRef.current?.focus() }}>{term}</button>
+                      <button type="button" className="grid size-11 shrink-0 place-items-center rounded-full text-text-secondary hover:bg-hover"
+                        aria-label={term + "を履歴から削除"} onClick={() => setHistory(updateSearchHistory(owner, term, true))}>
+                        <X aria-hidden className="size-4" />
+                      </button>
+                    </div>
+                  ))}
+                </section>
+              )}
               <h2 className="mb-3 pl-1 text-xs font-semibold text-text-secondary">一覧を開く</h2>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                 {shortcuts.map(({ kind, href }) => {
                   const { label, icon: Icon, tone } = categories[kind]
                   return (
@@ -380,25 +343,23 @@ export function GlobalSearch({ compact = false, trigger: Trigger }: {
             </p>
           ) : (
             <>
-              {available.length > 1 && (
-                <div className="shrink-0 overflow-x-auto px-3 pb-1 pt-3 sm:px-5">
-                  <div data-glass-host="" role="group" aria-label="検索結果の絞り込み" className="glass-track relative isolate flex w-max p-1">
-                    <SelectionLens value={filter ?? "すべて"} />
-                    {[null, ...available].map(kind => (
-                      <button
-                        type="button"
-                        key={kind ?? "all"}
-                        aria-pressed={filter === kind}
-                        onClick={() => setFilter(kind)}
-                        className="relative h-11 min-w-11 rounded-full px-1.5 text-xs font-medium text-text-secondary hover:text-text-primary aria-pressed:text-brand-light sm:px-3 sm:text-sm md:h-8"
-                      >
-                        {filter === kind && <GlassHighlight />}
-                        <span className="relative">{kind ? categories[kind].label : "すべて"}</span>
-                      </button>
-                    ))}
-                  </div>
+              <div className="shrink-0 overflow-x-auto px-3 pb-1 pt-3 sm:px-5">
+                <div data-glass-host="" role="group" aria-label="検索結果の絞り込み" className="glass-track relative isolate flex w-max p-1">
+                  <SelectionLens value={filter ?? "すべて"} />
+                  {[null, ...kinds].map(kind => (
+                    <button
+                      type="button"
+                      key={kind ?? "all"}
+                      aria-pressed={filter === kind}
+                      onClick={() => setFilter(kind)}
+                      className="relative h-11 min-w-11 rounded-full px-1.5 text-xs font-medium text-text-secondary hover:text-text-primary aria-pressed:text-brand-light sm:px-3 sm:text-sm"
+                    >
+                      {filter === kind && <GlassHighlight />}
+                      <span className="relative">{kind ? categories[kind].label : "すべて"}</span>
+                    </button>
+                  ))}
                 </div>
-              )}
+              </div>
               <div key={filter} className="min-h-0 overflow-y-auto overscroll-contain p-2 sm:px-4 sm:py-3">
                 {error && <p className="px-3 py-2 text-xs text-status-failed" role="alert">{error}</p>}
                 <p role="status" className="sr-only">検索結果 {visible.length} 件</p>
@@ -420,14 +381,17 @@ export function GlobalSearch({ compact = false, trigger: Trigger }: {
                           href={item.href}
                           prefetch={false}
                           className="group flex min-h-12 items-center gap-3 rounded-2xl px-3 py-2 hover:bg-white/5 focus-visible:bg-brand-muted focus-visible:outline-brand"
-                          onClick={() => dialogRef.current?.close()}
+                          onClick={() => {
+                            if (owner) updateSearchHistory(owner, normalizedQuery)
+                            dialogRef.current?.close()
+                          }}
                         >
                           <span className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl ${tone}`}>
                             <Icon aria-hidden className="h-[18px] w-[18px]" />
                           </span>
                           <span className="min-w-0 flex-1">
-                            <span className="block truncate text-sm font-semibold">{item.title}</span>
-                            {item.protected ? <ProtectionBadge /> : item.detail && <span className="mt-0.5 block truncate text-xs text-text-secondary">{item.detail}</span>}
+                            <span className="line-clamp-2 break-words text-sm font-semibold"><Highlight text={item.title} query={normalizedQuery} /></span>
+                            {item.protected ? <ProtectionBadge /> : item.detail && <span className="mt-0.5 line-clamp-3 break-words text-xs text-text-secondary"><Highlight text={item.detail} query={normalizedQuery} /></span>}
                           </span>
                           <CornerDownLeft aria-hidden className="hidden h-4 w-4 text-brand group-hover:block group-focus-visible:block" />
                         </Link>

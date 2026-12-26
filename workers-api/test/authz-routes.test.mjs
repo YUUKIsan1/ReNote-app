@@ -70,6 +70,7 @@ const ROUTE_CLASSES = new Map([
   ["/api/v1/notifications", "owner"],
   ["/api/v1/notifications/mark_all_read", "owner"],
   ["/api/v1/notifications/:id", "owner"],
+  ["/api/v1/search", "member"],
   ["/api/v1/journal_review", "owner"],
   ["/api/v1/journal_entries(?:/:id)?", "owner"],
   ["/api/v1/journal_reminder_preference", "owner"],
@@ -340,6 +341,9 @@ const ROUTE_CONTRACTS = new Map([
   ["/api/v1/notifications/:id", [
     "authz-contract.test.mjs: notification: outsider cannot mark read or delete; list scoped",
     "worker.test.mjs: notification writes reject invalid input and map missing records",
+  ]],
+  ["/api/v1/search", [
+    "authz-search.test.mjs: search respects ownership, membership and content protection",
   ]],
   ["/api/v1/journal_review", [
     "authz-journal-review.test.mjs: journal review scopes Tokyo aggregates and document metadata to the owner",

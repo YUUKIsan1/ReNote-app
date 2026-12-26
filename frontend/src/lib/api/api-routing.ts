@@ -35,6 +35,7 @@ export const WORKERS_READ_ROUTES: readonly WorkersRoute[] = [
   { method: "GET", path: /^\/api\/v1\/home\/resume$/, samplePath: "/api/v1/home/resume" },
   { method: "GET", path: /^\/api\/v1\/notifications$/, samplePath: "/api/v1/notifications" },
   { method: "GET", path: /^\/api\/v1\/journal_reminder_preference$/, samplePath: "/api/v1/journal_reminder_preference" },
+  { method: "GET", path: /^\/api\/v1\/search$/, samplePath: "/api/v1/search" },
   { method: "GET", path: /^\/api\/v1\/journal_review$/, samplePath: "/api/v1/journal_review" },
   { method: "GET", path: /^\/api\/v1\/journal_entries$/, samplePath: "/api/v1/journal_entries" },
   { method: "GET", path: /^\/api\/v1\/journal_entries\/\d+$/, samplePath: "/api/v1/journal_entries/7" },

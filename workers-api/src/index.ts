@@ -1,3 +1,4 @@
+import { parseSearch } from "./search.ts";
 import { reviewRange } from "./journal-review.ts";
 import { ProtectionError, requireProtectionAccess } from "./content-protection.ts";
 import { ContentKeyError } from "./content-protection-codec.ts";
@@ -829,6 +830,17 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
       if (mapped) return mapped;
       throw error;
     }
+  }
+
+  if (pathname === "/api/v1/search" && request.method === "GET") {
+    try {
+      const session = await authenticate(request, env);
+      const params = parseSearch(new URL(request.url).searchParams);
+      if (!params) return errorResponse("invalid_parameter", "Invalid search parameters", 400);
+      const read = (reader: ProjectReader) => reader.search(params);
+      const data = readerFactory ? await read(await readerFactory(env, session)) : await withProjectReader(env, session, read);
+      return json(data, 200, { "cache-control": "private, no-store" });
+    } catch (error) { const mapped = migratedReadError(error); if (mapped) return mapped; throw error; }
   }
 
   if (pathname === "/api/v1/journal_review" && request.method === "GET") {
