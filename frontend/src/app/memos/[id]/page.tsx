@@ -159,6 +159,7 @@ function MemoDetail({ refresh, owner }: { refresh: () => void; owner: string }) 
   async function handleSaveMemo() {
     if (!memo || !draftText.trim() || savingMemo) return
 
+    if (memo.protection_enabled && !navigator.onLine) { setError("保護中のメモはオフラインでは保存できません"); return }
     setSavingMemo(true)
     setError(null)
 

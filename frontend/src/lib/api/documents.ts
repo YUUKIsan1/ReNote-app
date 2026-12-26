@@ -1,4 +1,6 @@
-import { apiFetch, apiFetchForOwner } from "@/lib/api/client"
+import { isQueueableSendFailure, QueuedOfflineError } from "@/lib/pwa/outbox"
+import { queuePatch } from "@/lib/pwa/offline-views"
+import { apiFetch, apiFetchForOwner, readFreshBrowserSessionUserId } from "@/lib/api/client"
 import { notifyDocumentsChanged } from "@/lib/documents/events"
 import type { DocumentLinkEntry } from "@/lib/markdown/wiki-link-resolver"
 import type { ImportItem, ImportSkip } from "@/lib/documents/obsidian-import"
@@ -62,14 +64,22 @@ export async function createDocument(input: CreateDocumentInput, expectedUserId?
   return data.document
 }
 
-export async function updateDocument(id: string, input: UpdateDocumentInput, expectedUserId?: string): Promise<DocumentDetail> {
+export async function updateDocument(id: string, input: UpdateDocumentInput, expectedUserId?: string, allowOffline = false): Promise<DocumentDetail> {
   const path = `/api/v1/documents/${encodeURIComponent(id)}`
-  const data = expectedUserId !== undefined
-    ? await apiFetchForOwner<{ document: DocumentDetail }>(path, expectedUserId, { method: "PATCH", body: JSON.stringify({ document: input }) })
-    : await apiFetch<{ document: DocumentDetail }>(path, { method: "PATCH", body: JSON.stringify({ document: input }) })
-
-  notifyDocumentsChanged()
-  return data.document
+  const body = JSON.stringify({ document: input })
+  try {
+    const data = expectedUserId !== undefined
+      ? await apiFetchForOwner<{ document: DocumentDetail }>(path, expectedUserId, { method: "PATCH", body })
+      : await apiFetch<{ document: DocumentDetail }>(path, { method: "PATCH", body })
+    notifyDocumentsChanged()
+    return data.document
+  } catch (error) {
+    if (!allowOffline || !expectedUserId || !input.expected_updated_at || !isQueueableSendFailure(error)
+        || await readFreshBrowserSessionUserId() !== expectedUserId) throw error
+    await queuePatch(expectedUserId, { method: "PATCH", body, path, idempotencyKey: crypto.randomUUID() })
+    window.dispatchEvent(new Event("renote-outbox-changed"))
+    throw new QueuedOfflineError()
+  }
 }
 
 export async function publishDocument(id: string): Promise<{ document: DocumentDetail; public_url: string }> {

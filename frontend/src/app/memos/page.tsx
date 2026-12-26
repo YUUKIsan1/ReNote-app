@@ -1,5 +1,6 @@
 "use client"
 
+import { QueuedOfflineError } from "@/lib/pwa/outbox"
 import { ProtectionBadge } from "@/components/security/ProtectionBadge"
 
 import Link from "next/link"
@@ -70,10 +71,7 @@ export default function MemosPage() {
     [],
   )
 
-  // Apply a mutation to the in-memory list immediately (after the owner
-  // check). Offline view snapshots are paused (), so `persist` is a
-  // no-op that just returns the in-memory result — the unsent outbox is
-  // untouched and still retries on its own.
+  // API writes update IndexedDB. Keep the in-memory mutation scoped to the same owner.
   const commitMutation = useCallback(
     (mutate: (items: MemoRecord[]) => MemoRecord[]) => {
       const state = listStateRef.current
@@ -105,6 +103,12 @@ export default function MemosPage() {
       setDraft("")
       setReadingId(null)
     } catch (error) {
+      if (error instanceof QueuedOfflineError) {
+        setDraft("")
+        setReadingId(null)
+        await loadMemos()
+        return
+      }
       console.error("[memos] failed to create quick memo", error)
       setSaveError("メモを保存できませんでした。少し時間を置いて再度お試しください。")
     } finally {
@@ -138,10 +142,6 @@ export default function MemosPage() {
   const applyLoadFailure = useCallback(
     (owner: string | null) => {
       if (!mountedRef.current) return
-      // Offline view snapshots are paused (): there is no local copy to
-      // fall back to, so the displayed list is kept only when it provably
-      // belongs to this same owner. An account switch or sign-out clears it
-      // so the previous user's rows are never shown under a new session.
       const state = listStateRef.current
       // A load outcome supersedes every in-flight apply: bump the version
       // so a mutation whose owner check resolved before a switch cannot
@@ -166,7 +166,6 @@ export default function MemosPage() {
       fetchForOwner: (owner) => fetchMemosForOwner(owner),
       fetchDefault: () => fetchMemos(),
       isCurrent: (version) => listStateRef.current.version === version,
-      isOffline: () => navigator.onLine === false,
     })
       .then(async (result) => {
         if (result.status === "stale") return
@@ -206,7 +205,10 @@ export default function MemosPage() {
     void Promise.resolve().then(() => {
       if (!cancelled) void loadMemos()
     })
+    const refresh = () => void loadMemos()
+    window.addEventListener("renote-outbox-flushed", refresh)
     return () => {
+      window.removeEventListener("renote-outbox-flushed", refresh)
       cancelled = true
       mountedRef.current = false
     }
@@ -289,8 +291,8 @@ export default function MemosPage() {
             <time className="mt-4 block text-xs tabular-nums text-text-muted">
               {formatMemoTimestamp(reading.created_at)}
             </time>
-            <Link className="action-secondary mt-6 mr-2" href={`/memos/${reading.id}`}>詳細を開く</Link>
-            {!reading.protection_enabled && <button
+            {reading.offline_pending ? <p className="text-xs text-status-pending">送信待ち</p> : <Link className="action-secondary mt-6 mr-2" href={`/memos/${reading.id}`}>詳細を開く</Link>}
+            {!reading.protection_enabled && !reading.offline_pending && <button
               aria-busy={deleting}
               className="action-danger mt-6"
               disabled={deleting}
@@ -333,7 +335,7 @@ export default function MemosPage() {
                           <span className="line-clamp-2 text-sm leading-6 text-text-primary">{memo.memo_text}</span>
                         </span>
                         <time className="shrink-0 text-[11px] tabular-nums text-text-muted">
-                          {formatMemoTimestamp(memo.created_at)}
+                          {memo.offline_pending ? "送信待ち" : formatMemoTimestamp(memo.created_at)}
                         </time>
                       </button>}
                     </li>

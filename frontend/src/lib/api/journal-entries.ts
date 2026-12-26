@@ -1,8 +1,12 @@
-import { apiFetch } from "@/lib/api/client"
+import { createWithOfflineQueue } from "@/lib/pwa/outbox-sync"
+import { enqueueOutbox, QueuedOfflineError } from "@/lib/pwa/outbox"
+import { queuedCreation } from "@/lib/pwa/offline-views"
+import { apiFetch, apiFetchForOwner } from "@/lib/api/client"
 
 export type JournalMode = "focus" | "inner"
 
 export type JournalEntry = {
+  offline_pending?: boolean
   id: string
   entry_date: string
   mode: JournalMode
@@ -58,12 +62,25 @@ export async function fetchJournalEntryDates(params: {
 }
 
 export async function createJournalEntry(input: JournalEntryInput): Promise<JournalEntry> {
-  const data = await apiFetch<{ journal_entry: JournalEntry }>("/api/v1/journal_entries", {
-    method: "POST",
-    body: JSON.stringify({ journal_entry: input }),
-  })
-
-  return data.journal_entry
+  const path = "/api/v1/journal_entries"
+  const body = JSON.stringify({ journal_entry: input })
+  let pending: JournalEntry | undefined
+  try {
+    const data = await createWithOfflineQueue({ method: "POST", path: path, body }, (key, owner) => {
+      const headers = { "Idempotency-Key": key }
+      return owner ? apiFetchForOwner<{ journal_entry: JournalEntry }>(path, owner, { method: "POST", body, headers })
+        : apiFetch<{ journal_entry: JournalEntry }>(path, { method: "POST", body, headers })
+    }, {
+      enqueue: async (owner, item) => {
+        await enqueueOutbox(owner, item)
+        pending = queuedCreation({ ...item, createdAt: Date.now() }, "journal_entries") as JournalEntry
+      },
+    })
+    return data.journal_entry
+  } catch (error) {
+    if (error instanceof QueuedOfflineError && pending) return pending
+    throw error
+  }
 }
 
 export async function updateJournalEntry(

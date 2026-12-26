@@ -2187,3 +2187,23 @@ test("calendar sharing requires authentication and handles invite and member ope
   }
   assert.equal(calls.length, 7);
 });
+
+test("journal POST forwards a bounded idempotency key and the input fingerprint", async () => {
+  const path = "/api/v1/journal_entries";
+  const input = { entry_date: "2026-01-07", mode: "inner", body: "sample" };
+  const { requestFingerprint, IDEMPOTENCY_KEY_MAX_LENGTH } = await import("../src/idempotency.ts");
+  const api = createWorker(() => ({
+    async createJournalEntryIdempotent(key, request, payload) {
+      assert.equal(key, "retry");
+      assert.deepEqual(request, { method: "POST", path, fingerprint: requestFingerprint(input) });
+      assert.deepEqual(payload, input);
+      return Response.json({}, { status: 201, headers: { "Idempotent-Replayed": "true" } });
+    },
+  }));
+  const post = async key => api.fetch(new Request("https://worker.example" + path, {
+    method: "POST", headers: { authorization: `Bearer ${await token()}`, "content-type": "application/json", "Idempotency-Key": key },
+    body: JSON.stringify({ journal_entry: input }),
+  }), env);
+  assert.equal((await post("retry")).headers.get("Idempotent-Replayed"), "true");
+  assert.equal((await post("x".repeat(IDEMPOTENCY_KEY_MAX_LENGTH + 1))).status, 400);
+});

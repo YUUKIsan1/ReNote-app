@@ -3,7 +3,9 @@ import { PROJECTS_CHANGED_EVENT } from "@/lib/projects/events"
 import { apiFetch, apiFetchForOwner } from "@/lib/api/client"
 import { createWithOfflineQueue } from "@/lib/pwa/outbox-sync"
 import type { DocumentDetail, DocumentType } from "@/types/document"
-import type { DelegationType, Task, TaskFilters, TaskSection, TaskStatus } from "@/types/task"
+import { queuePatch } from "@/lib/pwa/offline-views"
+import { QueuedOfflineError } from "@/lib/pwa/outbox"
+import type { DelegationType, ProjectStatusOption, Task, TaskFilters, TaskSection, TaskStatus } from "@/types/task"
 
 export const PREVIEW_TASK_LIMIT = 50
 
@@ -64,7 +66,7 @@ async function mutateTask<T>(work: () => Promise<T>): Promise<T> {
 
 export async function fetchTasks(filters: TaskFilters = {}): Promise<Task[]> {
   const query = taskQuery(filters)
-  if (query) {
+  if (query || typeof indexedDB !== "undefined") {
     const data = await apiFetch<{ tasks: Task[] }>(`/api/v1/tasks${query}`, {
       cache: "no-store",
     })
@@ -196,17 +198,24 @@ export async function reviseTask(id: string, revisionNote: string): Promise<Task
   })
 }
 
-export async function transitionTask(id: string, status: TaskStatus, statusOptionId?: string, scheduledAt?: string | null): Promise<Task> {
+export async function transitionTask(id: string, status: TaskStatus, statusOptionId?: string,
+  scheduledAt?: string | null, previous?: Task, option?: ProjectStatusOption): Promise<Task> {
   return mutateTask(async () => {
-    const data = await apiFetch<{ task: Task }>(`/api/v1/tasks/${id}/transition`, {
-      method: "PATCH",
-      body: JSON.stringify({
-        status,
-        ...(statusOptionId ? { status_option_id: statusOptionId } : {}),
-        scheduled_at: scheduledAt,
-      }),
-    })
-    return data.task
+    const path = `/api/v1/tasks/${id}/transition`
+    const body = JSON.stringify({ status, status_option_id: statusOptionId, scheduled_at: scheduledAt })
+    const send = (_key: string, owner: string | null) => owner
+      ? apiFetchForOwner<{ task: Task }>(path, owner, { method: "PATCH", body })
+      : apiFetch<{ task: Task }>(path, { method: "PATCH", body })
+    try {
+      const data = await createWithOfflineQueue({ method: "PATCH", body, path: path }, send, {
+        enqueue: (owner, item) => queuePatch(owner, item, previous),
+      })
+      return data.task
+    } catch (error) {
+      if (!(error instanceof QueuedOfflineError) || !previous) throw error
+      return { ...previous, status, status_option: option ?? null, offline_pending: true,
+        scheduled_at: scheduledAt === undefined ? previous.scheduled_at : scheduledAt }
+    }
   })
 }
 

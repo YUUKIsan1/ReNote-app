@@ -261,7 +261,7 @@ function TaskDetailContent({
       const deadline = scheduleDirty ? serializeTaskScheduledAt(scheduledAt) || null : undefined
       scheduleError = !statusDirty
       const updated = expectedStatus
-        ? await transitionTask(task.id, expectedStatus, option?.id, deadline)
+        ? await transitionTask(task.id, expectedStatus, option?.id, deadline, task, option)
         : await updateTask(task.id, { scheduled_at: scheduledAt })
       if (!updated || updated.id !== task.id) throw new Error("保存後のタスクを確認できませんでした。再読み込みして確認してください。")
       if (expectedStatus && (updated.status !== expectedStatus || (option && updated.status_option?.id !== option.id))) {
@@ -282,6 +282,7 @@ function TaskDetailContent({
       setStatusDraft(null)
       metadataEdited.current.schedule = false
       setScheduledAt(toDateTimeInputValue(updated.scheduled_at))
+      if (updated.offline_pending) { setSaveMessage("送信待ちです"); return }
       setSaveMessage(statusDirty && scheduleDirty ? "ステータスと期限を保存しました" : statusDirty ? "ステータスを保存しました" : "期限を保存しました")
       router.refresh()
     } catch (updateError) {

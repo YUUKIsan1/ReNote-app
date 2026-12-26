@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises"
 import assert from "node:assert/strict"
 import { after, before, describe, it } from "node:test"
 import {
@@ -10,7 +11,7 @@ import {
   listOutbox,
 } from "./outbox.ts"
 
-// Minimal fake IndexedDB covering BOTH stores, so the startup cleanup can
+// Minimal fake IndexedDB covering BOTH stores, so the sign-out cleanup can
 // be proven to delete only the snapshots store while outbox rows survive.
 class FakeRequest {
   onsuccess: (() => void) | null = null
@@ -188,7 +189,12 @@ describe("failed load across an account switch", () => {
   })
 })
 
-describe("clearListSnapshots", () => {
+describe("snapshot lifetime", () => {
+  it("retains snapshots and pending writes across startup", async () => {
+    const source = await readFile(new URL("../../components/pwa/PwaProvider.tsx", import.meta.url), "utf8")
+    assert.doesNotMatch(source, /clearListSnapshots|clearOutboxForUser|deleteDatabase/)
+  })
+
   it("deletes every user's view snapshot while preserving the unsent outbox", async () => {
     db.stores.snapshots.set("user-a:memos", {
       key: "user-a:memos",

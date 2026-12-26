@@ -77,6 +77,7 @@ export function TaskListItem({
             className="mt-2 block truncate text-sm font-semibold leading-5 text-text-primary after:absolute after:inset-0 after:content-[''] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40"
           >
             {task.title}
+            {task.offline_pending && <span className="ml-1 text-xs text-status-pending">送信待ち</span>}
           </Link>
         </div>
         <div className="relative z-10 flex shrink-0 items-center gap-1">
@@ -136,6 +137,7 @@ export function TaskListItem({
             className="mt-3 block text-base font-semibold leading-6 text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 sm:text-lg"
           >
             {task.title}
+            {task.offline_pending && <span className="ml-1 text-xs text-status-pending">送信待ち</span>}
           </Link>
 
           {summary ? (

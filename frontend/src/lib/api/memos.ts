@@ -6,6 +6,7 @@ import { createWithOfflineQueue } from "@/lib/pwa/outbox-sync"
 
 export type CreateMemoMode = "delegate" | "quick"
 export type MemoRecord = DashboardMemo & {
+  offline_pending?: boolean
   project_id?: string | null
   channels?: ChannelMini[]
   is_shared?: boolean

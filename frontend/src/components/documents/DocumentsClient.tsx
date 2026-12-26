@@ -260,6 +260,7 @@ function DocumentArticleCard({ document, projectId }: { document: DocumentItem; 
         <div className="flex min-w-0 items-center gap-2">
           <h2 className="min-w-0 truncate text-sm font-semibold leading-5 text-text-primary group-hover:text-brand">
             {document.title}
+            {document.offline_pending && <span className="ml-1 text-xs text-status-pending">送信待ち</span>}
           </h2>
           <span className={`hidden shrink-0 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold sm:inline-flex ${meta.className}`}>
             {meta.label}
