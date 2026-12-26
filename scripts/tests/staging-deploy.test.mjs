@@ -105,6 +105,24 @@ test("custom staging origins must match the issuer and both live values exactly"
   await assert.rejects(preflight(JSON.stringify(cfg), creds, metadata([], cfg.vars)), /issuer mismatch/);
 });
 
+test("local staging names and IP literals fail before metadata or health requests", async () => {
+  for (const host of [
+    "localhost", "stg.localhost", "api.staging.localhost", "api-stg.local", "stg.internal",
+    "api.stg.lan", "staging.home.arpa", "127.0.0.1", "192.0.2.1", "[::1]", "[2001:db8::1]",
+  ]) {
+    const value = "https://" + host;
+    const cfg = candidate(value);
+    let requests = 0;
+    const request = (...args) => {
+      requests++;
+      return metadata([], cfg.vars)(...args);
+    };
+    await assert.rejects(preflight(JSON.stringify(cfg), creds, request), /Invalid staging origin/, host);
+    await assert.rejects(checkHealth(value, request, async () => {}), /Invalid staging origin/, host);
+    assert.equal(requests, 0, host);
+  }
+});
+
 test("production, lookalike and non-origin inputs are rejected even if present in live settings", async () => {
   for (const value of [
     "https://api.example.invalid", "https://prod-stg.example.invalid", "https://notstaging.example.invalid",

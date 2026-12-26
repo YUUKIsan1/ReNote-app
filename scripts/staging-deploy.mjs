@@ -1,4 +1,5 @@
 import { readFileSync, writeFileSync } from "node:fs";
+import { isIP } from "node:net";
 import { resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
@@ -12,6 +13,10 @@ function checkedOrigin(origin) {
     throw new StagingError("Invalid staging origin");
   }
   const host = url.hostname;
+  // URL.hostname keeps the brackets around an IPv6 literal.
+  if (isIP(host.replace(/^\[|\]$/g, "")) || /(^|\.)(localhost|local|internal|lan|home\.arpa)$/.test(host)) {
+    throw new StagingError("Invalid staging origin");
+  }
   const labels = host.split(".");
   if (host.length > 253 || labels.length < 2 || labels.some(label => !/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) {
     throw new StagingError("Invalid staging origin");
