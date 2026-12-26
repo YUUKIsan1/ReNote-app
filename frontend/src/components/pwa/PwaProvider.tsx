@@ -1,6 +1,7 @@
 "use client"
 
 import { SerwistProvider } from "@serwist/turbopack/react"
+import { ShareShellWarmup } from "./ShareShellWarmup"
 import { UpdatePrompt } from "./UpdatePrompt"
 // Registers the beforeinstallprompt/appinstalled listeners as part of the
 // app-startup client bundle so a prompt fired before the settings route
@@ -23,6 +24,7 @@ export function PwaProvider({ children }: { children: React.ReactNode }) {
     >
       {children}
       <UpdatePrompt />
+      <ShareShellWarmup />
     </SerwistProvider>
   )
 }

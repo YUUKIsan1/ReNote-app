@@ -1,0 +1,139 @@
+import assert from "node:assert/strict"
+import { after, test } from "node:test"
+import { createRequire } from "node:module"
+import { mkdtempSync, rmSync, readFileSync } from "node:fs"
+import { join } from "node:path"
+import { tmpdir } from "node:os"
+import { fileURLToPath } from "node:url"
+
+const frontend = fileURLToPath(new URL("../../../", import.meta.url)), req = createRequire(join(frontend, "package.json"))
+const { build, stop } = req("esbuild"), { Window } = req("happy-dom"), dir = mkdtempSync(join(tmpdir(), "renote-share-ui-"))
+const mocks = {
+  "next/link": `import React from 'react';export default function Link({children,...props}){return <a {...props}>{children}</a>}`,
+  "@/lib/api/client": `export class ApiException extends Error{};export const readFreshBrowserSessionUserId=async()=>globalThis.__share.owner;`,
+  "@/lib/supabase/client": `export const createSupabaseBrowserClient=()=>({auth:{onAuthStateChange(cb){globalThis.__share.listeners.add(cb);return{data:{subscription:{unsubscribe(){globalThis.__share.listeners.delete(cb)}}}}}}});`,
+  "@/lib/api/memos": `export const createMemo=(input,owner)=>globalThis.__share.save('memo',input,owner);`,
+  "@/lib/api/tasks": `export const createTask=(input,owner)=>globalThis.__share.save('task',input,owner);`,
+  "@/lib/supabase/proxy": `export const updateSession=async()=>({user:globalThis.__share.owner?{}:null,response:{cookies:{getAll:()=>[]}}});`,
+  "@serwist/turbopack": `export const withSerwist=config=>config;`,
+}
+await build({absWorkingDir:frontend,outfile:join(dir,"ui.cjs"),platform:"node",format:"cjs",bundle:true,logLevel:"silent",define:{"import.meta.url":JSON.stringify(new URL("../../../next.config.ts",import.meta.url).href)},stdin:{resolveDir:frontend,loader:"tsx",contents:`export{act,createElement,StrictMode}from'react';export{createRoot}from'react-dom/client';export{ShareTargetClient}from'./src/components/share/ShareTargetClient';export{QueuedOfflineError}from'./src/lib/pwa/outbox';export{proxy}from'./src/proxy';export{NextRequest}from'next/server';export{default as manifest}from'./src/app/manifest';export{default as config}from'./next.config';`},plugins:[{name:"share-ui",setup(b){
+  b.onResolve({filter:/^(?:react|react-dom|next\/server)(?:\/.*)?$/},a=>({path:req.resolve(a.path),external:true}))
+  b.onResolve({filter:/.*/},a=>Object.hasOwn(mocks,a.path)?{path:a.path,namespace:"mock"}:undefined)
+  b.onLoad({filter:/.*/,namespace:"mock"},a=>({contents:mocks[a.path],loader:"tsx",resolveDir:frontend}))
+}}]})
+const win = new Window({url:"https://app.example/share"})
+for(const name of ["document","navigator","HTMLElement","HTMLInputElement","Element","Node","Event","MouseEvent"]) Object.defineProperty(globalThis,name,{configurable:true,value:win[name]})
+Object.defineProperty(globalThis,"window",{configurable:true,value:win})
+globalThis.IS_REACT_ACT_ENVIRONMENT=true
+const {act,createElement,StrictMode,createRoot,ShareTargetClient,QueuedOfflineError,proxy,NextRequest,manifest,config}=req(join(dir,"ui.cjs"))
+after(()=>{stop();win.happyDOM.close();rmSync(dir,{recursive:true,force:true})})
+async function fixture(t,options={}){
+  const search=options.search??new URLSearchParams({title:"記事を読む",text:"確認する本文",url:"https://example.com/read"}).toString()
+  win.history.replaceState({router:"keep"},"","/share?"+search)
+  const s={owner:"owner-a",listeners:new Set(),writes:[],offline:false,fail:false,pending:null,...options}
+  s.save=async(kind,input,owner)=>{s.writes.push({kind,input,owner});if(s.pending)await s.pending;if(s.offline)throw new QueuedOfflineError();if(s.fail)throw Error("failure");return{id:"1"}}
+  globalThis.__share=s
+  const container=document.createElement("div");document.body.append(container);const root=createRoot(container)
+  await act(async()=>root.render(createElement(StrictMode,null,createElement(ShareTargetClient))))
+  t.after(async()=>{await act(()=>root.unmount());container.remove()})
+  const click=async label=>{const button=[...container.querySelectorAll("button")].find(b=>b.textContent===label);assert.ok(button,label);await act(async()=>{button.click();button.click()})}
+  const input=async(selector,value)=>{const el=container.querySelector(selector);assert.ok(el);await act(async()=>{Object.getOwnPropertyDescriptor(el.tagName==="TEXTAREA"?win.HTMLTextAreaElement.prototype:win.HTMLInputElement.prototype,"value").set.call(el,value);el.dispatchEvent(new win.Event("input",{bubbles:true}))})}
+  return{s,container,click,input}
+}
+test("share is protected and login retains every original parameter",async t=>{
+  const f=await fixture(t,{owner:null})
+  assert.equal(f.container.querySelector("textarea"),null)
+  const next="/share?title=fixture&text=example%20note&url=https%3A%2F%2Fexample.com"
+  const response=await proxy(new NextRequest("https://app.example"+next))
+  assert.equal(new URL(response.headers.get("location")).searchParams.get("next"),next)
+  assert.equal(new URL(f.container.querySelector("a").href).searchParams.get("next"),"/share?"+win.location.search.slice(1))
+  assert.notEqual(win.location.search,"")
+})
+test("StrictMode captures before query removal and preserves existing history state",async t=>{
+  const f=await fixture(t)
+  assert.equal(f.container.querySelector("textarea").value,"記事を読む\n確認する本文\nhttps://example.com/read")
+  assert.equal(f.container.querySelector("input").value,"記事を読む")
+  assert.equal(win.location.search,"")
+  assert.deepEqual(win.history.state,{router:"keep"})
+})
+test("memo saves once with quick mode and a pinned owner, then links to its list",async t=>{
+  const f=await fixture(t)
+  await f.input("textarea","編集したメモ")
+  await f.click("メモに保存")
+  assert.deepEqual(f.s.writes,[{kind:"memo",owner:"owner-a",input:{memo_text:"編集したメモ",mode:"quick"}}])
+  assert.match(f.container.textContent,/メモに保存しました/)
+  assert.equal(f.container.querySelector('a[href="/memos"]').textContent,"メモ一覧へ")
+})
+test("task uses editable title, source text and safe external URL exactly once",async t=>{
+  const f=await fixture(t)
+  await f.input("input","次に読む")
+  await f.input("textarea","編集した本文")
+  await f.click("タスクとして保存")
+  assert.deepEqual(f.s.writes,[{kind:"task",owner:"owner-a",input:{title:"次に読む",source_memo_text:"編集した本文\nhttps://example.com/read",delegation_type:"other",time_budget_minutes:30,external_url:"https://example.com/read"}}])
+  assert.match(f.container.textContent,/タスクとして保存しました/)
+  assert.ok(f.container.querySelector('a[href="/tasks"]'))
+})
+for(const kind of ["メモに保存","タスクとして保存"])test(`${kind}: queued save is not an error or a server success`,async t=>{
+  const f=await fixture(t,{offline:true})
+  await f.click(kind)
+  assert.equal(f.s.writes.length,1)
+  assert.match(f.container.textContent,/オンライン復帰時に送信/)
+  assert.doesNotMatch(f.container.textContent,/保存しました/)
+  assert.equal(f.container.querySelector('[role="alert"]'),null)
+})
+test("failure keeps input and permits a deliberate retry; pending save blocks both buttons",async t=>{
+  let finish
+  const f=await fixture(t,{fail:true,pending:new Promise(resolve=>{finish=resolve})})
+  await f.click("メモに保存")
+  assert.ok([...f.container.querySelectorAll("button")].every(b=>b.disabled))
+  await act(async()=>finish())
+  assert.match(f.container.querySelector('[role="alert"]').textContent,/入力を残しています/)
+  assert.match(f.container.querySelector("textarea").value,/確認する本文/)
+  f.s.fail=false;f.s.pending=null
+  await f.click("メモに保存")
+  assert.equal(f.s.writes.length,2)
+})
+test("owner switch hides shared input and blocks saving without an auth event race",async t=>{
+  const f=await fixture(t)
+  f.s.owner="owner-b"
+  await f.click("メモに保存")
+  assert.equal(f.s.writes.length,0)
+  assert.equal(f.container.querySelector("textarea"),null)
+  assert.match(f.container.textContent,/アカウントが変わりました/)
+})
+test("empty share accepts pasted content and unsafe URL stays plain text",async t=>{
+  const f=await fixture(t,{search:""})
+  assert.ok([...f.container.querySelectorAll("button")].every(b=>b.disabled))
+  await f.input("textarea",'<img src=x onerror="alert(1)">\nhttps://user:pass@example.com/')
+  await f.input("input","読む")
+  assert.equal(f.container.querySelector("img"),null)
+  await f.click("タスクとして保存")
+  assert.equal(f.s.writes[0].input.external_url,undefined)
+})
+test("invalid explicit URL is never substituted with a URL from text",async t=>{
+  const f=await fixture(t,{search:new URLSearchParams({title:"読む",text:"https://example.com/read",url:"javascript:alert(1)"}).toString()})
+  await f.click("タスクとして保存")
+  assert.equal(f.s.writes[0].input.external_url,undefined)
+  assert.match(f.s.writes[0].input.source_memo_text,/javascript:/)
+})
+test("manifest adds GET text sharing and keeps its existing launch and assets",()=>{
+  const m=manifest()
+  assert.deepEqual(m.share_target,{action:"/share",method:"GET",params:{title:"title",text:"text",url:"url"}})
+  assert.equal(m.id,"/");assert.equal(m.start_url,"/dashboard");assert.equal(m.name,"ReNote");assert.equal(m.icons.length,4);assert.equal(m.shortcuts.length,4);assert.equal(m.screenshots.length,3)
+})
+test("share and login receive no-referrer and private no-store headers",async()=>{
+  const headers=await config.headers()
+  for(const source of ["/share","/login"]){const entry=headers.find(h=>h.source===source);assert.ok(entry);assert.ok(entry.headers.some(h=>h.key==="Referrer-Policy"&&h.value==="no-referrer"));assert.ok(entry.headers.some(h=>h.key==="Cache-Control"&&h.value.includes("private, no-store")))}
+  const shellless=readFileSync(join(frontend,"src/lib/app-shell-paths.ts"),"utf8")
+  assert.doesNotMatch(shellless,/"\/share"/)
+})
+
+
+test("text-only sharing retains the source URL when the task body is edited",async t=>{
+  const f=await fixture(t,{search:new URLSearchParams({text:"読む https://example.com/read"}).toString()})
+  await f.input("textarea","確認する")
+  await f.click("タスクとして保存")
+  assert.equal(f.s.writes[0].input.source_memo_text,"確認する\nhttps://example.com/read")
+  assert.equal(f.s.writes[0].input.external_url,"https://example.com/read")
+})

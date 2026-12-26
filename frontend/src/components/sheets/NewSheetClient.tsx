@@ -17,12 +17,12 @@ import {DOCUMENT_DRAFT_PREFIX} from '@/lib/documents/unsaved-draft'
 import {SHEET_BUTTON,SHEET_FIELD,SHEET_PRIMARY_BUTTON} from './sheet-controls'
 export {SHEET_BUTTON,SHEET_FIELD} from './sheet-controls'
 import {SheetImportDialog} from './SheetImportDialog'
-export function NewSheetClient({initialProjectId='',returnToProject=false}:{initialProjectId?:string;returnToProject?:boolean}) {return <SheetOwner>{owner=><OwnedNewSheet key={owner} owner={owner} initialProjectId={initialProjectId} returnToProject={returnToProject}/>}</SheetOwner>}
-function OwnedNewSheet({owner,initialProjectId,returnToProject}:{owner:string;initialProjectId:string;returnToProject:boolean}) {
+export function NewSheetClient({initialProjectId='',returnToProject=false,initialImportOpen=false}:{initialProjectId?:string;returnToProject?:boolean;initialImportOpen?:boolean}) {return <SheetOwner>{owner=><OwnedNewSheet key={owner} owner={owner} initialProjectId={initialProjectId} returnToProject={returnToProject} initialImportOpen={initialImportOpen}/>}</SheetOwner>}
+function OwnedNewSheet({owner,initialProjectId,returnToProject,initialImportOpen}:{owner:string;initialProjectId:string;returnToProject:boolean;initialImportOpen:boolean}) {
  const router=useRouter(),offline=useIsOffline(),attempted=useRef(false),inFlight=useRef(false),alive=useRef(true)
  const [title,setTitle]=useState(''),[projectId,setProjectId]=useState(initialProjectId),[projects,setProjects]=useState<{id:string;name:string}[]>([])
  const [template,setTemplate]=useState<SheetTemplateKind>('instagram'),[data,setData]=useState(()=>createSheetTemplate('instagram')),[operation,setOperation]=useState(()=>crypto.randomUUID())
- const [importOpen,setImportOpen]=useState(false)
+ const [importOpen,setImportOpen]=useState(initialImportOpen)
  const [ready,setReady]=useState<boolean|null>(null),[error,setError]=useState<string|null>(null),[saving,setSaving]=useState(false),[dirty,setDirty]=useState(false)
  useEffect(()=>{alive.current=true;return()=>{alive.current=false}},[])
  const key=`${DOCUMENT_DRAFT_PREFIX}sheet-new:${owner}:${returnToProject?initialProjectId:'global'}`
@@ -55,6 +55,6 @@ function OwnedNewSheet({owner,initialProjectId,returnToProject}:{owner:string;in
    {offline&&<p role="status" className="text-sm text-text-secondary">オンラインに戻ってから、作成や取り込みを行ってください。</p>}
    <button aria-busy={saving} className={`${SHEET_PRIMARY_BUTTON} w-full`} disabled={ready!==true||saving||offline||!title.trim()} type="submit"><ActionLabel busy={saving} pendingText="作成中…">スプシを作成する</ActionLabel></button>
   </form>
-  {importOpen&&<SheetImportDialog owner={owner} onClose={()=>setImportOpen(false)} onApply={next=>{if(saving||offline||attempted.current)return;setData(next);setTemplate('custom');setOperation(crypto.randomUUID());setDirty(true);setImportOpen(false)}}/>}
+  {importOpen&&ready===true&&!offline&&<SheetImportDialog owner={owner} onClose={()=>setImportOpen(false)} onApply={next=>{if(saving||offline||attempted.current)return;setData(next);setTemplate('custom');setOperation(crypto.randomUUID());setDirty(true);setImportOpen(false)}}/>}
  </main>
 }

@@ -48,6 +48,8 @@ jobs:
         run: pnpm -C frontend exec tsc --noEmit -p tsconfig.sw.json
       - name: Build frontend from the workspace lock
         run: pnpm -C frontend build
+      - name: Check shared memo and task capture
+        run: pnpm -C frontend test:share
       - name: Check PWA offline and update behavior
         run: pnpm -C frontend test:pwa
       - name: Check Bot passkey browser boundaries

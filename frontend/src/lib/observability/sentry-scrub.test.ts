@@ -256,3 +256,15 @@ it("removes event paths, settings ids, and login return targets", () => {
   assert.equal(scrubUrl("/api/v1/calendar/events/12/registration"), "/api/v1/calendar/events/[id]/registration")
   assert.ok(!redactText(`/login?next=%2Fe%2F${slug}`).includes(slug))
 })
+
+
+it("share payload never survives URL, event or breadcrumb scrubbing", () => {
+  const url = "/share?title=fixture-title&text=fixture-note&url=https%3A%2F%2Fexample.com#fragment"
+  assert.equal(scrubUrl(url), "/share")
+  const event = scrubEvent({ request: { url, data: "fixture-note" }, transaction: url, extra: { text: "fixture-note" }, breadcrumbs: [
+    { category: "navigation", data: { from: url, to: "/login?next=" + encodeURIComponent(url) } },
+    { category: "fetch", data: { url, body: "fixture-note" } },
+    { category: "ui.input", message: "fixture-note" },
+  ] })
+  assert.doesNotMatch(JSON.stringify(event), /fixture-title|fixture-note|example\.com|fragment|next=/)
+})
