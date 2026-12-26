@@ -7,7 +7,21 @@ class StagingError extends Error {}
 const worker = "renote-api-staging";
 
 function checkedOrigin(origin) {
-  if (typeof origin !== "string" || !/^https:\/\/renote-api-staging\.[a-z0-9-]+\.workers\.dev$/.test(origin)) {
+  const url = typeof origin === "string" && URL.parse(origin);
+  if (!url || url.protocol !== "https:" || url.origin !== origin || url.port) {
+    throw new StagingError("Invalid staging origin");
+  }
+  const host = url.hostname;
+  const labels = host.split(".");
+  if (host.length > 253 || labels.length < 2 || labels.some(label => !/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) {
+    throw new StagingError("Invalid staging origin");
+  }
+  // Never interpret a different Workers host as a custom staging domain.
+  if (/(^|\.)workers\.dev(\.|$)/.test(host)) {
+    if (labels.length !== 4 || labels[0] !== worker || !host.endsWith(".workers.dev")) {
+      throw new StagingError("Invalid staging origin");
+    }
+  } else if (!/(^|[.-])(stg|staging)[.-]/.test(host) || /(^|[.-])(prod|production)([.-]|$)/.test(host)) {
     throw new StagingError("Invalid staging origin");
   }
   return origin;
@@ -30,8 +44,15 @@ async function readMetadata({ accountId, token }, path, request) {
 }
 
 function checkBindings(config, bindings) {
+  // A duplicate binding must not mask a mismatch when indexed by name.
+  for (const key of ["MCP_PUBLIC_ORIGIN", "BOT_OAUTH_ISSUER"]) {
+    const matches = bindings.filter(b => b.name === key);
+    if (matches.length !== 1 || matches[0].type !== "plain_text" || matches[0].text !== config.vars[key]) {
+      throw new StagingError("Staging endpoints differ");
+    }
+  }
   const live = new Map(bindings.map(b => [b.name, b]));
-  for (const key of ["MCP_PUBLIC_ORIGIN", "BOT_OAUTH_ISSUER", "SUPABASE_URL", "FRONTEND_URLS", "BOT_CONSENT_FRONTEND_ORIGIN"]) {
+  for (const key of ["SUPABASE_URL", "FRONTEND_URLS", "BOT_CONSENT_FRONTEND_ORIGIN"]) {
     if (config.vars[key] !== live.get(key)?.text) throw new StagingError("Staging endpoints differ");
   }
   for (const binding of bindings) {
@@ -68,13 +89,15 @@ export async function preflight(raw, credentials, request = fetch) {
   }
   if (cfg?.name !== worker || (cfg.account_id && cfg.account_id !== credentials.accountId)
     || !cfg.main || typeof cfg.main !== "string" || cfg.env || cfg.route || cfg.routes?.length
-    || cfg.workers_dev === false || cfg.build?.command) throw new StagingError("Expected an isolated staging Worker");
+    || cfg.build?.command) throw new StagingError("Expected an isolated staging Worker");
   cfg.main = resolve(process.cwd(), "workers-api", cfg.main);
   if (cfg.main !== resolve("workers-api/src/entrypoint.ts")) throw new StagingError("Invalid staging entry point");
   const origin = checkedOrigin(cfg.vars?.MCP_PUBLIC_ORIGIN);
-  const { subdomain } = await readMetadata(credentials, "subdomain", request);
-  if (origin !== `https://${worker}.${subdomain}.workers.dev` || cfg.vars.BOT_OAUTH_ISSUER !== origin) {
-    throw new StagingError("Staging account or issuer mismatch");
+  if (cfg.vars.BOT_OAUTH_ISSUER !== origin) throw new StagingError("Staging issuer mismatch");
+  if (origin.endsWith(".workers.dev")) {
+    if (cfg.workers_dev === false) throw new StagingError("Staging workers.dev endpoint disabled");
+    const { subdomain } = await readMetadata(credentials, "subdomain", request);
+    if (origin !== `https://${worker}.${subdomain}.workers.dev`) throw new StagingError("Staging account mismatch");
   }
   const { bindings } = await readMetadata(credentials, `scripts/${worker}/settings`, request);
   if (!Array.isArray(bindings)) throw new StagingError("Missing staging bindings");
