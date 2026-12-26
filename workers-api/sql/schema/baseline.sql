@@ -256,6 +256,11 @@ CREATE TABLE public.focus_sessions (
     task_id bigint,
     updated_at timestamp(6) without time zone NOT NULL,
     user_id bigint NOT NULL,
+    intention text,
+    completion_note text,
+    channel_log_hidden boolean DEFAULT false NOT NULL,
+    CONSTRAINT focus_sessions_intention_check CHECK (char_length(btrim(intention)) BETWEEN 1 AND 60),
+    CONSTRAINT focus_sessions_completion_note_check CHECK (char_length(btrim(completion_note)) BETWEEN 1 AND 60),
     CONSTRAINT focus_sessions_duration_check CHECK (((duration_seconds >= 0) AND (paused_seconds >= 0))),
     CONSTRAINT focus_sessions_planned_seconds_check CHECK (((planned_seconds >= 300) AND (planned_seconds <= 7200))),
     CONSTRAINT focus_sessions_status_check CHECK ((status = ANY (ARRAY['running'::text, 'paused'::text, 'completed'::text])))

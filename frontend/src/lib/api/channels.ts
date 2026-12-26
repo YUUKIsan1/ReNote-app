@@ -1,3 +1,4 @@
+import type { FocusLog } from "@/types/focus"
 import type { Channel, ChannelFormValues, ChannelMembership, MemoChannel, OpenChannel } from "@/types/channel"
 import type { MemoRecord } from "@/lib/api/memos"
 import { apiFetch } from "@/lib/api/client"
@@ -182,4 +183,15 @@ export async function joinChannelInvite(
   token: string,
 ): Promise<{ channel: { slug: string; name: string }; already_member: boolean }> {
   return apiFetch(`/api/v1/channel-invites/${encodeURIComponent(token)}/join`, { method: "POST" })
+}
+
+export async function fetchChannelFocusLogs(slug: string): Promise<FocusLog[]> {
+  const response = await apiFetch<{ data: FocusLog[] }>(`/api/v1/channels/${encodeURIComponent(slug)}/focus_logs`, {
+    cache: "no-store",
+  })
+  return response.data
+}
+
+export async function deleteChannelFocusLog(slug: string, id: string): Promise<void> {
+  await apiFetch<void>(`/api/v1/channels/${encodeURIComponent(slug)}/focus_logs/${id}`, { method: "DELETE" })
 }

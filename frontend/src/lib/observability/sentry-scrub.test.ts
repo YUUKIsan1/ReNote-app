@@ -198,6 +198,8 @@ describe("sentry scrubber", () => {
     assert.match(serialized, /\/\[frame\]/)
     assert.match(serialized, /\/_next\/static\/chunks\/a\.js/)
     assert.equal(scrubUrl("/api/v1/channels/reorder"), "/api/v1/channels/reorder")
+    assert.equal(scrubUrl(`/api/v1/channels/${slug}/focus_logs`), "/api/v1/channels/[slug]/focus_logs")
+    assert.equal(scrubUrl(`/api/v1/channels/${slug}/focus_logs/12`), "/api/v1/channels/[slug]/focus_logs/[id]")
     assert.equal(scrubUrl("/api/v1/documents"), "/api/v1/documents")
   })
 })

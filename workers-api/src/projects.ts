@@ -38,7 +38,7 @@ import {
   createProjectInvite, deleteProjectInvite, getProjectInvite, getProjectInvitePreview, joinProjectInvite,
   ProjectInviteForbiddenError, ProjectInviteNotFoundError,
 } from "./project-invites.ts";
-import { ChannelForbiddenError, ChannelMemberNotFoundError, ChannelNotFoundError, ChannelOrderError, ChannelOwnerRequiredError, ChannelValidationError, addChannelMember, createChannel, deleteChannel, joinOpenChannel, leaveChannel, pinChannel, queryChannel, queryChannelMemos, queryChannelMembers, queryChannels, queryOpenChannels, removeChannelMember, reorderChannels, updateChannel } from "./channels.ts";
+import { ChannelForbiddenError, ChannelMemberNotFoundError, ChannelNotFoundError, ChannelOrderError, ChannelOwnerRequiredError, ChannelValidationError, addChannelMember, createChannel, deleteChannel, joinOpenChannel, leaveChannel, pinChannel, queryChannel, queryChannelFocusLogs, hideChannelFocusLog, queryChannelMemos, queryChannelMembers, queryChannels, queryOpenChannels, removeChannelMember, reorderChannels, updateChannel } from "./channels.ts";
 import { ChannelInviteForbiddenError, ChannelInviteNotFoundError, createChannelInvite, deleteChannelInvite, getChannelInvite, getChannelInvitePreview, joinChannelInvite } from "./channel-invites.ts";
 import { JournalReminderPreferenceRequestError, queryJournalReminderPreference, updateJournalReminderPreference } from "./journal-reminder-preferences.ts";
 import { querySearch, type SearchParams } from "./search.ts";
@@ -165,6 +165,8 @@ export interface ProjectReader {
   joinOpenChannel(slug: string): Promise<unknown>;
   leaveChannel(slug: string): Promise<void>;
   getChannel(slug: string): Promise<unknown>;
+  listChannelFocusLogs(slug: string): Promise<unknown>;
+  hideChannelFocusLog(slug: string, id: string): Promise<void>;
   listChannelMemos(slug: string, options: { page: number; perPage: number }): Promise<unknown>;
   createChannel(input: Record<string, unknown>): Promise<unknown>;
   updateChannel(slug: string, input: Record<string, unknown>): Promise<unknown>;
@@ -195,7 +197,7 @@ export interface ProjectReader {
   deleteJournalEntry(id: string): Promise<void>;
   focusSessions(options: { channelSlug?: string; includeSummary: boolean }): Promise<unknown>;
   createFocusSession(input: Record<string, unknown>): Promise<unknown>;
-  transitionFocusSession(id: string, action: "pause" | "resume" | "complete"): Promise<unknown>;
+  transitionFocusSession(id: string, action: "pause" | "resume" | "complete", completionNote?: unknown): Promise<unknown>;
   getPublicPost(slug: string): Promise<unknown>;
   listPublicPosts(options: { page: number; perPage: number; postFormat?: string; q?: string; followingSubject?: string }): Promise<unknown>;
   getPublicProfile(username: string): Promise<unknown>;
@@ -472,6 +474,12 @@ export class PostgresProjectReader implements ProjectReader {
   async joinOpenChannel(slug: string) { return joinOpenChannel(this.client, this.userId, slug); }
   async leaveChannel(slug: string) { await leaveChannel(this.client, this.userId, slug); }
   async getChannel(slug: string) { return queryChannel(this.client, this.userId, slug); }
+  async listChannelFocusLogs(slug: string) {
+    return queryChannelFocusLogs(this.client, this.userId, slug);
+  }
+  async hideChannelFocusLog(slug: string, id: string) {
+    return hideChannelFocusLog(this.client, this.userId, slug, id);
+  }
   async listChannelMemos(slug: string, options: { page: number; perPage: number }) {
     return queryChannelMemos(this.client, this.userId, slug, options);
   }
@@ -514,8 +522,8 @@ export class PostgresProjectReader implements ProjectReader {
     return queryFocusSessions(this.client, this.userId, options);
   }
   async createFocusSession(input: Record<string, unknown>) { return createFocusSession(this.client, this.userId, input); }
-  async transitionFocusSession(id: string, action: "pause" | "resume" | "complete") {
-    return transitionFocusSession(this.client, this.userId, id, action);
+  async transitionFocusSession(id: string, action: "pause" | "resume" | "complete", completionNote?: unknown) {
+    return transitionFocusSession(this.client, this.userId, id, action, completionNote);
   }
   async getPublicPost(slug: string) { return queryPublicPost(this.client, slug); }
   async listPublicPosts(options: { page: number; perPage: number; postFormat?: string; q?: string; followingSubject?: string }) {

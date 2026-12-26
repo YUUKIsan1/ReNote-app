@@ -3,7 +3,7 @@
 import { ActionSpinner } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useParams, useRouter, useSearchParams } from "next/navigation"
-import { useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Hash, Search, Send, Settings, Timer, Trash2, UserPlus, Users } from "lucide-react"
 import { ChannelCreatedClient } from "@/components/channels/ChannelCreatedClient"
 import { ChannelInviteShareRow } from "@/components/channels/ChannelInviteShareRow"
@@ -13,23 +13,31 @@ import { useConfirmDialog } from "@/components/common/ConfirmDialogProvider"
 import {
   addChannelMember,
   fetchChannel,
+  deleteChannelFocusLog,
+  fetchChannelFocusLogs,
   fetchChannelMembers,
   fetchChannelMemos,
   leaveChannel,
   removeChannelMember,
 } from "@/lib/api/channels"
 import { createMemo } from "@/lib/api/memos"
+import { ChannelWorkRoom, useRoomRefresh } from "./ChannelWorkRoom"
+import { channelTimeline, focusLogText } from "@/lib/channels/focus-log"
+import { ApiException } from "@/lib/api/client"
 import { fetchFocusState } from "@/lib/api/focus"
 import { searchPeople } from "@/lib/api/people"
 import type { MemoRecord } from "@/lib/api/memos"
 import type { Channel, ChannelMembership } from "@/types/channel"
-import type { FocusState } from "@/types/focus"
+import type { FocusLog, FocusState } from "@/types/focus"
 import type { Person } from "@/types/people"
 
 export function ChannelDetailClient() {
   const params = useParams<{ slug: string }>()
+  return <ChannelDetail key={params.slug} slug={params.slug} />
+}
+
+function ChannelDetail({ slug }: { slug: string }) {
   const searchParams = useSearchParams()
-  const slug = params.slug
   const justCreated = searchParams.get("created") === "1"
   const [channel, setChannel] = useState<Channel | null>(null)
   const [memos, setMemos] = useState<MemoRecord[]>([])
@@ -39,7 +47,50 @@ export function ChannelDetailClient() {
   const [posting, setPosting] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const chronologicalMemos = useMemo(() => [...memos].reverse(), [memos])
+  const [logs, setLogs] = useState<FocusLog[]>([])
+  const [logError, setLogError] = useState("")
+  const [removed, setRemoved] = useState<string[]>([])
+  const [deleting, setDeleting] = useState<string | null>(null)
+  const confirmDelete = useConfirmDialog()
+  const timeline = useMemo(() => channelTimeline(memos, logs.filter(log => !removed.includes(log.id))), [memos, logs, removed])
+  const generation = useRef(0)
+  const refresh = useCallback(() => {
+    const current = ++generation.current
+    function handleError(reason: unknown) {
+      if (generation.current !== current) return
+      if (reason instanceof ApiException && [401, 403, 404].includes(reason.status)) {
+        setChannel(null)
+        setError("チャンネルを表示できません")
+      } else {
+        setLogError("集中状況を更新できませんでした")
+      }
+    }
+    setLogError("")
+    void fetchFocusState(slug, { includeSummary: false }).then(state => {
+      if (generation.current === current) setFocusState(state)
+    }, handleError)
+    void fetchChannelFocusLogs(slug).then(items => {
+      if (generation.current === current) setLogs(items)
+    }, handleError)
+  }, [slug])
+  useRoomRefresh(refresh, true)
+
+  async function removeLog(id: string) {
+    if (deleting || !await confirmDelete({
+      title: "完了ログを削除しますか？",
+      description: "タイムラインから消えます。集中時間の記録は残ります。",
+      confirmLabel: "削除",
+    })) return
+    setDeleting(id)
+    try {
+      await deleteChannelFocusLog(slug, id)
+      setRemoved(ids => [...ids, id])
+    } catch {
+      setLogError("完了ログを削除できませんでした")
+    } finally {
+      setDeleting(null)
+    }
+  }
 
   useEffect(() => {
     let active = true
@@ -63,26 +114,10 @@ export function ChannelDetailClient() {
       })
       .catch((memberError: unknown) => console.warn("[channels] failed to fetch members", memberError))
 
-    fetchFocusState(slug, { includeSummary: false })
-      .then((nextFocusState) => {
-        if (active) setFocusState(nextFocusState)
-      })
-      .catch((focusError: unknown) => console.warn("[focus] failed to load channel presence", focusError))
-
     return () => {
       active = false
     }
   }, [slug])
-
-  useEffect(() => {
-    if (!channel) return
-    const interval = window.setInterval(() => {
-      fetchFocusState(channel.slug, { includeSummary: false })
-        .then(setFocusState)
-        .catch((focusError: unknown) => console.warn("[focus] failed to refresh channel presence", focusError))
-    }, 15_000)
-    return () => window.clearInterval(interval)
-  }, [channel])
 
   async function handlePost() {
     if (!channel || !composerText.trim() || posting) return
@@ -122,8 +157,6 @@ export function ChannelDetailClient() {
     )
   }
 
-  const activeMembers = focusState?.active_members ?? []
-
   return (
     <main className="mx-auto w-full max-w-6xl px-5 py-6 pb-28 md:px-8 md:pb-6">
       <ChannelScreenHeader
@@ -138,13 +171,6 @@ export function ChannelDetailClient() {
                 <Settings aria-hidden className="h-4 w-4" />
               </Link>
             )}
-            <Link
-              className="action-primary"
-              href={`/channels/${channel.slug}/focus`}
-            >
-              <Timer aria-hidden className="h-4 w-4" />
-              {focusState?.active_session ? "Focusへ戻る" : "集中を始める"}
-            </Link>
           </>
         }
         backHref="/channels"
@@ -153,85 +179,68 @@ export function ChannelDetailClient() {
         title={`#${channel.name}`}
       />
 
-      {activeMembers.length > 0 && (
-        <div className="mt-5 flex items-center gap-3 rounded-md border border-border-default bg-card px-4 py-3">
-          <span className="relative flex h-2.5 w-2.5">
-            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-brand opacity-40 motion-reduce:animate-none" />
-            <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-brand" />
-          </span>
-          <p className="text-sm font-semibold text-text-primary">{activeMembers.length}人が集中中</p>
-          <div className="flex -space-x-2">
-            {activeMembers.slice(0, 5).map((session) => (
-              <span
-                aria-label={session.user?.display_name ?? session.user?.username ?? "参加者"}
-                className="grid h-7 w-7 place-items-center rounded-full border-2 border-card bg-primary text-[10px] font-semibold text-text-secondary"
-                key={session.id}
-                role="img"
-                title={session.task?.title ?? "集中しています"}
-              >
-                {session.user?.initials ?? "U"}
-              </span>
-            ))}
-          </div>
-        </div>
-      )}
-
       <div className="mt-5 grid gap-5 lg:grid-cols-[minmax(0,1fr)_280px]">
-        <section className="min-w-0 overflow-hidden rounded-lg border border-border-default bg-card">
-          <div className="min-h-[320px] space-y-2 p-3 sm:p-5">
-            {chronologicalMemos.length === 0 ? (
-              <div className="grid min-h-[280px] place-items-center text-center">
-                <div>
-                  <Hash aria-hidden className="mx-auto h-6 w-6 text-text-muted" />
-                  <h2 className="mt-3 text-sm font-semibold text-text-primary">最初の一言を残しましょう</h2>
-                  <p className="mt-1 text-xs text-text-muted">集中の前後に、いま取り組むことを短く残せます。</p>
+        <div className="min-w-0 space-y-5">
+          <ChannelWorkRoom channel={channel} state={focusState} />
+          {logError && <p className="text-sm text-status-failed" role="alert">{logError}</p>}
+          <section className="min-w-0 overflow-hidden rounded-lg border border-border-default bg-card">
+            <div className="min-h-[320px] space-y-2 p-3 sm:p-5">
+              {timeline.length === 0 ? (
+                <div className="grid min-h-[280px] place-items-center text-center">
+                  <div>
+                    <Hash aria-hidden className="mx-auto h-6 w-6 text-text-muted" />
+                    <h2 className="mt-3 text-sm font-semibold text-text-primary">最初の一言を残しましょう</h2>
+                    <p className="mt-1 text-xs text-text-muted">集中の前後に、いま取り組むことを短く残せます。</p>
+                  </div>
                 </div>
-              </div>
-            ) : (
-              chronologicalMemos.map((memo) => (
-                <ChannelNote channelSlug={channel.slug} key={memo.id} memo={memo} />
-              ))
-            )}
-          </div>
-
-          <div className="border-t border-border-default bg-primary p-3 sm:p-4">
-            <label className="sr-only" htmlFor="channel-note">
-              一言
-            </label>
-            <div className="flex items-end gap-3 rounded-lg border border-border-default bg-card p-2 focus-within:border-brand/60 focus-within:ring-2 focus-within:ring-brand/20">
-              <textarea
-                className="min-h-12 min-w-0 flex-1 resize-none bg-transparent px-2 py-2 text-sm leading-6 text-text-primary outline-none placeholder:text-text-muted"
-                id="channel-note"
-                maxLength={4_000}
-                onChange={(event) => setComposerText(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-                    event.preventDefault()
-                    void handlePost()
-                  }
-                }}
-                placeholder={`#${channel.name} に一言を書く`}
-                value={composerText}
-              />
-              <button
-                aria-busy={posting}
-                aria-label="一言を送る"
-                className="action-icon-primary shrink-0"
-                disabled={!composerText.trim() || posting}
-                onClick={() => void handlePost()}
-                type="button"
-              >
-                {posting ? <ActionSpinner /> : <Send aria-hidden className="h-4 w-4" />}
-              </button>
+              ) : (
+                timeline.map(entry => entry.kind === "memo" ? (
+                  <ChannelNote channelSlug={channel.slug} key={`memo-${entry.item.id}`} memo={entry.item} />
+                ) : (
+                  <CompletionLog key={`log-${entry.item.id}`} log={entry.item} busy={deleting === entry.item.id} onDelete={removeLog} />
+                ))
+              )}
             </div>
-            <p className="mt-2 px-1 text-[11px] text-text-muted">⌘/Ctrl + Enter で送る</p>
-            {error && (
-              <p className="mt-2 px-1 text-xs text-status-failed" role="alert">
-                {error}
-              </p>
-            )}
-          </div>
-        </section>
+
+            <div className="border-t border-border-default bg-primary p-3 sm:p-4">
+              <label className="sr-only" htmlFor="channel-note">
+                一言
+              </label>
+              <div className="flex items-end gap-3 rounded-lg border border-border-default bg-card p-2 focus-within:border-brand/60 focus-within:ring-2 focus-within:ring-brand/20">
+                <textarea
+                  className="min-h-12 min-w-0 flex-1 resize-none bg-transparent px-2 py-2 text-sm leading-6 text-text-primary outline-none placeholder:text-text-muted"
+                  id="channel-note"
+                  maxLength={4_000}
+                  onChange={(event) => setComposerText(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                      event.preventDefault()
+                      void handlePost()
+                    }
+                  }}
+                  placeholder={`#${channel.name} に一言を書く`}
+                  value={composerText}
+                />
+                <button
+                  aria-busy={posting}
+                  aria-label="一言を送る"
+                  className="action-icon-primary shrink-0"
+                  disabled={!composerText.trim() || posting}
+                  onClick={() => void handlePost()}
+                  type="button"
+                >
+                  {posting ? <ActionSpinner /> : <Send aria-hidden className="h-4 w-4" />}
+                </button>
+              </div>
+              <p className="mt-2 px-1 text-[11px] text-text-muted">⌘/Ctrl + Enter で送る</p>
+              {error && (
+                <p className="mt-2 px-1 text-xs text-status-failed" role="alert">
+                  {error}
+                </p>
+              )}
+            </div>
+          </section>
+        </div>
 
         <ChannelMembersPanel
           channel={channel}
@@ -241,6 +250,28 @@ export function ChannelDetailClient() {
         />
       </div>
     </main>
+  )
+}
+
+function CompletionLog({ log, busy, onDelete }: { log: FocusLog; busy: boolean; onDelete: (id: string) => void }) {
+  return (
+    <article className="flex items-start gap-2 rounded-lg bg-hover/50 px-3 py-2 text-xs leading-5 text-text-muted">
+      <Timer className="mt-1 size-4 shrink-0" aria-hidden />
+      <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+        <div className="flex items-baseline gap-2">
+          <span className="truncate">{log.user.display_name}</span>
+          <time className="shrink-0" dateTime={log.ended_at}>{formatTimestamp(log.ended_at)}</time>
+        </div>
+        <p className="text-text-secondary">{focusLogText(log)}</p>
+        {log.completion_note && <p>{log.completion_note}</p>}
+      </div>
+      {log.can_delete && (
+        <button aria-label="完了ログを削除" className="action-icon-danger min-h-11 min-w-11" type="button"
+          disabled={busy} onClick={() => onDelete(log.id)}>
+          {busy ? <ActionSpinner /> : <Trash2 aria-hidden className="size-4" />}
+        </button>
+      )}
+    </article>
   )
 }
 

@@ -107,3 +107,11 @@ test("the channel visibility upgrade grants both writers only the new column", a
   assert.match(sql, /ARRAY\['renote_workers_writer','renote_prod_workers_writer'\]/)
   assert.deepEqual(sql.match(/GRANT [^']+/g), ["GRANT INSERT(visibility), UPDATE(visibility) ON public.channels TO %I"])
 })
+
+test("focus declarations and logs grant only the required columns to both writers", async () => {
+  const sql = await readFile(new URL("../sql/add-focus-channel-log-production.sql", import.meta.url), "utf8")
+  assert.match(sql, /ARRAY\['renote_workers_writer','renote_prod_workers_writer'\]/)
+  assert.deepEqual(sql.match(/GRANT [^']+/g), [
+    "GRANT INSERT(intention), UPDATE(intention, completion_note, channel_log_hidden) ON public.focus_sessions TO %I",
+  ])
+})

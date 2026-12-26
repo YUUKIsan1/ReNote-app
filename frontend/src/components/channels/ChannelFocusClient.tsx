@@ -16,6 +16,9 @@ import {
   Users,
   X,
 } from "lucide-react"
+import { FocusCompletion, FocusLine } from "@/components/focus/FocusLines"
+import { FocusMembers, useRoomRefresh } from "./ChannelWorkRoom"
+import { ApiException } from "@/lib/api/client"
 import { PageLoading } from "@/components/common/PageLoading"
 import { fetchChannel } from "@/lib/api/channels"
 import {
@@ -33,7 +36,8 @@ import {
   FOCUS_MINUTE_RANGE,
   FOCUS_MINUTE_STEP,
   dailyFocusProgress,
-  focusSetupStorageKey,
+  readFocusSetup,
+  saveFocusSetup,
   formatClock,
   formatCountdown,
   formatSignedTimer,
@@ -49,8 +53,11 @@ import type { FocusSession, FocusState } from "@/types/focus"
 
 export function ChannelFocusClient() {
   const params = useParams<{ slug: string }>()
+  return <RoomTimer key={params.slug} slug={params.slug} />
+}
+
+function RoomTimer({ slug }: { slug: string }) {
   const router = useRouter()
-  const slug = params.slug
   const [channel, setChannel] = useState<Channel | null>(null)
   const [focusState, setFocusState] = useState<FocusState | null>(null)
   const [setup, setSetup] = useState<ChannelFocusSetup>(() => normalizeFocusSetup())
@@ -61,8 +68,20 @@ export function ChannelFocusClient() {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const activeSession = focusState?.active_session ?? null
-  const session =
-    activeSession && activeSession.channel && activeSession.channel.slug !== slug ? null : activeSession
+  const session = activeSession?.channel?.slug === slug ? activeSession : null
+  const refreshMembers = useCallback(() => {
+    void fetchFocusState(slug, { includeSummary: false }).then(next => {
+      // Keep the local clock and any unsent completion note mounted during polling.
+      setFocusState(current => current && { ...current, active_members: next.active_members })
+    }).catch((reason: unknown) => {
+      if (reason instanceof ApiException && [401, 403, 404].includes(reason.status)) {
+        setFocusState(null)
+        setChannel(null)
+        setError("チャンネルを表示できません")
+      }
+    })
+  }, [slug])
+  useRoomRefresh(refreshMembers, false)
 
   const reload = useCallback(async () => {
     const state = await fetchFocusState(slug, { includeSummary: true })
@@ -72,13 +91,7 @@ export function ChannelFocusClient() {
 
   useEffect(() => {
     let active = true
-    let stored = normalizeFocusSetup()
-    try {
-      const raw = window.sessionStorage.getItem(focusSetupStorageKey(slug))
-      if (raw) stored = normalizeFocusSetup(JSON.parse(raw) as ChannelFocusSetup)
-    } catch {
-      // Keep defaults when storage is empty or unreadable.
-    }
+    const stored = readFocusSetup(slug)
 
     Promise.all([fetchChannel(slug), fetchFocusState(slug, { includeSummary: true })])
       .then(([channelData, state]) => {
@@ -109,10 +122,10 @@ export function ChannelFocusClient() {
   function persistSetup(next: ChannelFocusSetup) {
     const normalized = normalizeFocusSetup(next)
     setSetup(normalized)
-    window.sessionStorage.setItem(focusSetupStorageKey(slug), JSON.stringify(normalized))
+    saveFocusSetup(slug, normalized)
   }
 
-  async function handleStart() {
+  async function handleStart(intention: string) {
     if (!channel || saving) return
     setSaving(true)
     setError(null)
@@ -121,6 +134,7 @@ export function ChannelFocusClient() {
       const started = await startFocusSession({
         planned_seconds: plannedSeconds(setup.focusMinutes),
         channel_id: channel.id,
+        intention,
       })
       const next = await reload()
       setFocusState({ ...next, active_session: started })
@@ -153,38 +167,22 @@ export function ChannelFocusClient() {
     }
   }
 
-  async function handleComplete() {
+  async function handleFinish(startBreak: boolean, note?: string) {
     if (!session || saving) return
     setSaving(true)
     setError(null)
     try {
-      await completeFocusSession(session.id)
-      await reload()
+      await completeFocusSession(session.id, note)
       setMenuOpen(false)
-      router.push(`/channels/${slug}`)
-    } catch (completeError: unknown) {
-      console.error("[channels] failed to complete focus", completeError)
-      setError("集中時間を保存できませんでした")
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  async function handleStartBreak() {
-    if (saving) return
-    setSaving(true)
-    setError(null)
-    try {
-      if (session) {
-        await completeFocusSession(session.id)
-        await reload()
+      if (startBreak) {
+        setBreakUntil(Date.now() + setup.breakMinutes * 60 * 1000)
+        setFocusState(current => current && { ...current, active_session: null })
+        void reload().catch(() => setError("今日の集中時間を更新できませんでした"))
+      } else {
+        router.push(`/channels/${slug}`)
       }
-      setBreakUntil(Date.now() + setup.breakMinutes * 60 * 1000)
-      setMenuOpen(false)
-      setEditingSetup(false)
-    } catch (breakError: unknown) {
-      console.error("[channels] failed to start break", breakError)
-      setError("休憩に入れませんでした")
+    } catch {
+      setError("集中時間を保存できませんでした")
     } finally {
       setSaving(false)
     }
@@ -227,7 +225,7 @@ export function ChannelFocusClient() {
         focusState={focusState}
         menuOpen={menuOpen}
         onCloseMenu={() => setMenuOpen(false)}
-        onComplete={() => void handleComplete()}
+        onFinish={handleFinish}
         onEditSetup={() => {
           setMenuOpen(false)
           setEditingSetup(true)
@@ -235,7 +233,6 @@ export function ChannelFocusClient() {
         onOpenChannel={() => router.push(`/channels/${slug}`)}
         onOpenMenu={() => setMenuOpen(true)}
         onPauseToggle={() => void handlePauseToggle()}
-        onStartBreak={() => void handleStartBreak()}
         saving={saving}
         session={session}
         setup={setup}
@@ -249,13 +246,13 @@ export function ChannelFocusClient() {
       error={error}
       onBack={session ? () => setEditingSetup(false) : undefined}
       onChange={persistSetup}
-      onStart={() => {
+      onStart={intention => {
         if (session) {
           persistSetup(setup)
           setEditingSetup(false)
           return
         }
-        void handleStart()
+        void handleStart(intention)
       }}
       saving={saving}
       setup={setup}
@@ -278,14 +275,15 @@ function FocusSetupScreen({
   error: string | null
   onBack?: () => void
   onChange: (setup: ChannelFocusSetup) => void
-  onStart: () => void
+  onStart: (intention: string) => void
   saving: boolean
   setup: ChannelFocusSetup
   submitLabel: string
 }) {
+  const [intention, setIntention] = useState("")
   const sets = setCount(setup.dailyGoalMinutes, setup.focusMinutes)
   const backClassName =
-    "inline-flex items-center gap-1 text-sm text-text-secondary transition-colors hover:text-text-primary"
+    "inline-flex min-h-11 items-center gap-1 text-sm text-text-secondary transition-colors hover:text-text-primary"
 
   return (
     <main className="mx-auto flex min-h-[calc(100dvh-8rem)] w-full max-w-[720px] flex-col px-5 py-6 md:px-8">
@@ -304,9 +302,7 @@ function FocusSetupScreen({
       <h1 className="mt-2 text-xl font-semibold text-text-primary">
         {onBack ? "次回の集中を決める" : "今回の集中を決める"}
       </h1>
-      <p className="mt-2 text-sm leading-6 text-text-muted">
-        移動中でも始められるよう、設定はいつもシンプルな初期値にします。
-      </p>
+      {!onBack && <div className="mt-4"><FocusLine value={intention} onChange={setIntention} /></div>}
 
       <h2 className="mt-8 text-sm font-semibold text-text-primary">1セットのリズム</h2>
       <div className="mt-3 grid grid-cols-2 gap-3">
@@ -342,7 +338,7 @@ function FocusSetupScreen({
               {setup.focusMinutes}分の集中を{sets}回、休憩は{setup.breakMinutes}分ずつ。
             </p>
           </div>
-          <div className="flex gap-2">
+          <div className="flex shrink-0 gap-2">
             <StepButton
               label="目標を減らす"
               onClick={() =>
@@ -385,8 +381,8 @@ function FocusSetupScreen({
 
       <button
         className="action-primary mt-auto w-full"
-        disabled={saving}
-        onClick={onStart}
+        disabled={saving || [...intention.trim()].length > 60}
+        onClick={() => onStart(intention.trim())}
         type="button"
       >
         <Timer aria-hidden className="h-4 w-4" />
@@ -402,12 +398,11 @@ function FocusSessionScreen({
   focusState,
   menuOpen,
   onCloseMenu,
-  onComplete,
+  onFinish,
   onEditSetup,
   onOpenChannel,
   onOpenMenu,
   onPauseToggle,
-  onStartBreak,
   saving,
   session,
   setup,
@@ -417,17 +412,17 @@ function FocusSessionScreen({
   focusState: FocusState | null
   menuOpen: boolean
   onCloseMenu: () => void
-  onComplete: () => void
+  onFinish: (startBreak: boolean, note?: string) => void
   onEditSetup: () => void
   onOpenChannel: () => void
   onOpenMenu: () => void
   onPauseToggle: () => void
-  onStartBreak: () => void
   saving: boolean
   session: FocusSession
   setup: ChannelFocusSetup
 }) {
   const [now, setNow] = useState(() => Date.now())
+  const [finishMode, setFinishMode] = useState<"break" | "end" | null>(null)
   const [syncTime] = useState(() => Date.now())
 
   useEffect(() => {
@@ -441,6 +436,23 @@ function FocusSessionScreen({
   const overtimeSeconds = Math.max(0, elapsedSeconds - session.planned_seconds)
   const remainingSeconds = Math.max(0, session.planned_seconds - elapsedSeconds)
   const isOvertime = elapsedSeconds >= session.planned_seconds
+  function finish(mode: "break" | "end") {
+    onCloseMenu()
+    if (isOvertime) setFinishMode(mode)
+    else onFinish(mode === "break")
+  }
+
+  if (finishMode) {
+    return (
+      <main className="mx-auto w-full max-w-md px-5 py-8">
+        <section className="rounded-xl border border-border-default bg-card p-4">
+          <FocusCompletion saving={saving} error={error} startBreak={finishMode === "break"}
+            onCancel={() => setFinishMode(null)} onFinish={note => onFinish(finishMode === "break", note)} />
+        </section>
+      </main>
+    )
+  }
+
   const progress = Math.min(1, elapsedSeconds / Math.max(1, session.planned_seconds))
   const clockNow = new Date(now)
   const endAt = sessionEndAt(clockNow, remainingSeconds)
@@ -467,7 +479,7 @@ function FocusSessionScreen({
     >
       <div className="flex items-center justify-between gap-3">
         <Link
-          className="inline-flex items-center gap-1 text-sm text-text-secondary transition-colors hover:text-text-primary"
+          className="inline-flex min-h-11 items-center gap-1 text-sm text-text-secondary transition-colors hover:text-text-primary"
           href={`/channels/${channel.slug}`}
         >
           <ChevronLeft aria-hidden className="h-4 w-4" />
@@ -487,8 +499,8 @@ function FocusSessionScreen({
       <h1 className="mt-1 text-lg font-semibold text-text-primary">{channel.name}</h1>
       <section className="mt-4 rounded-2xl bg-card px-4 py-4">
         <p className="text-xs font-semibold text-text-muted">今日の宣言</p>
-        <p className="mt-2 text-sm leading-6 text-text-secondary">
-          {channel.description || "宣言はまだありません。"}
+        <p className="mt-2 text-sm leading-6 text-text-secondary [overflow-wrap:anywhere]">
+          {session.intention || channel.description || "宣言はまだありません。"}
         </p>
       </section>
 
@@ -531,6 +543,7 @@ function FocusSessionScreen({
         ) : null}
 
         <button
+          aria-label={session.status === "paused" ? "再開" : "一時停止"}
           className="mt-6 grid h-16 w-16 place-items-center rounded-full bg-brand text-brand-foreground transition-colors hover:bg-brand-hover disabled:opacity-40"
           disabled={saving}
           onClick={onPauseToggle}
@@ -543,7 +556,7 @@ function FocusSessionScreen({
           <button
             className="action-secondary mt-3"
             disabled={saving}
-            onClick={onStartBreak}
+            onClick={() => finish("break")}
             type="button"
           >
             休憩を始める
@@ -571,14 +584,16 @@ function FocusSessionScreen({
       <button
         className="action-secondary mt-6"
         disabled={saving}
-        onClick={onComplete}
+        onClick={() => finish("end")}
         type="button"
       >
         集中を終える
       </button>
 
+      <FocusMembers members={focusState?.active_members ?? []} />
+
       {menuOpen ? (
-        <div className="absolute inset-0 z-10 flex justify-end bg-black/50 p-4">
+        <div className="absolute inset-0 z-10 flex justify-end bg-overlay p-4">
           <section className="h-fit w-full max-w-xs rounded-2xl bg-card p-4">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-semibold text-text-primary">集中のオプション</h2>
@@ -612,7 +627,7 @@ function FocusSessionScreen({
               className="flex w-full items-start gap-3 rounded-xl px-2 py-3 text-left text-status-failed hover:bg-status-failed/10"
               disabled={saving}
               type="button"
-              onClick={onComplete}
+              onClick={() => finish("end")}
             >
               <Square className="mt-0.5 h-4 w-4" />
               <span className="text-sm font-semibold">今回の集中を終える</span>
@@ -705,7 +720,7 @@ function StepButton({
   return (
     <button
       aria-label={label}
-      className="grid h-8 w-8 place-items-center rounded-full bg-hover text-sm font-semibold text-text-primary"
+      className="grid size-11 shrink-0 place-items-center rounded-full bg-hover text-sm font-semibold text-text-primary"
       onClick={onClick}
       type="button"
     >

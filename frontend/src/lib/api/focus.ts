@@ -15,6 +15,7 @@ export async function fetchFocusState(
 export async function startFocusSession(input: {
   planned_seconds: number
   channel_id?: number
+  intention?: string
   task_id?: string
 }): Promise<FocusSession> {
   const response = await apiFetch<{ data: FocusSession }>("/api/v1/focus_sessions", {
@@ -32,16 +33,18 @@ export async function resumeFocusSession(id: string): Promise<FocusSession> {
   return updateFocusSession(id, "resume")
 }
 
-export async function completeFocusSession(id: string): Promise<FocusSession> {
-  return updateFocusSession(id, "complete")
+export async function completeFocusSession(id: string, completionNote?: string): Promise<FocusSession> {
+  return updateFocusSession(id, "complete", completionNote)
 }
 
 async function updateFocusSession(
   id: string,
   action: "pause" | "resume" | "complete",
+  completionNote?: string,
 ): Promise<FocusSession> {
   const response = await apiFetch<{ data: FocusSession }>(`/api/v1/focus_sessions/${id}/${action}`, {
     method: "PATCH",
+    body: completionNote === undefined ? undefined : JSON.stringify({ completion_note: completionNote }),
   })
   return response.data
 }

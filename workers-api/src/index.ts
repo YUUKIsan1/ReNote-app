@@ -678,8 +678,12 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
       const session = await authenticate(request, env);
       const write = async (callback: (writer: ProjectReader) => Promise<unknown>) => readerFactory
         ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback);
+      const body = focusTransition[2] === "complete" ? await readJsonBody(request, JSON_BODY_MAX_BYTES, true) : {};
+      if (body instanceof Response) return body;
+      if (!body || typeof body !== "object" || Array.isArray(body)) return errorResponse("bad_request", "Invalid JSON object", 400);
       return json(await write((writer) => writer.transitionFocusSession(
         focusTransition[1]!, focusTransition[2]! as "pause" | "resume" | "complete",
+        (body as Record<string, unknown>).completion_note,
       )));
     } catch (error) { const mapped = migratedReadError(error); if (mapped) return mapped; throw error; }
   }
@@ -1053,6 +1057,26 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
       if (request.method === "POST" && !channelWrite[1]) return json(await write((writer) => writer.createChannel(input)), 201);
       if (request.method === "PATCH" && channelWrite[1] && !channelWrite[2]) return json(await write((writer) => writer.updateChannel(inviteToken(channelWrite[1]!), input)));
       return errorResponse("not_found", "Not Found", 404);
+    } catch (error) { const mapped = migratedReadError(error); if (mapped) return mapped; throw error; }
+  }
+
+  const focusLogs = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/focus_logs$/);
+  if (request.method === "GET" && focusLogs) {
+    try {
+      const session = await authenticate(request, env);
+      const read = (reader: ProjectReader) => reader.listChannelFocusLogs(inviteToken(focusLogs[1]!));
+      return json(readerFactory ? await read(await readerFactory(env, session)) : await withProjectReader(env, session, read), 200, PRIVATE_CONTENT);
+    } catch (error) { const mapped = migratedReadError(error); if (mapped) return mapped; throw error; }
+  }
+
+  const focusLog = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/focus_logs\/(\d+)$/);
+  if (request.method === "DELETE" && focusLog) {
+    try {
+      const session = await authenticate(request, env);
+      const hide = (writer: ProjectReader) => writer.hideChannelFocusLog(inviteToken(focusLog[1]!), focusLog[2]!);
+      if (readerFactory) await hide(await readerFactory(env, session));
+      else await withProjectWriter(env, session, hide);
+      return new Response(null, { status: 204 });
     } catch (error) { const mapped = migratedReadError(error); if (mapped) return mapped; throw error; }
   }
 

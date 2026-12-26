@@ -31,3 +31,4 @@ add-calendar-event-registrations-production.sql
 add-channel-visibility-production.sql
 add-content-protection-production.sql
 create-document-revisions-production.sql
+add-focus-channel-log-production.sql

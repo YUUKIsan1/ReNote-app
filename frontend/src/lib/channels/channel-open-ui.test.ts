@@ -39,6 +39,7 @@ await build({
       export { ChannelEditClient } from "./src/components/channels/ChannelEditClient"
       export { ChannelListClient } from "./src/components/channels/ChannelListClient"
       export { ChannelDetailClient } from "./src/components/channels/ChannelDetailClient"
+      export { ChannelFocusClient } from "./src/components/channels/ChannelFocusClient"
       export { ChannelInviteShareRow } from "./src/components/channels/ChannelInviteShareRow"
       export { ApiException } from "@/lib/api/client"
     `,
@@ -63,7 +64,7 @@ Object.defineProperty(globalThis, "window", { configurable: true, value: win })
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 const {
   act, createElement, createRoot, ChannelForm, ChannelCreateClient, ChannelEditClient,
-  ChannelListClient, ChannelDetailClient, ChannelInviteShareRow, ApiException,
+  ChannelListClient, ChannelDetailClient, ChannelFocusClient, ChannelInviteShareRow, ApiException,
 } = createRequire(import.meta.url)(outfile)
 after(() => { stop(); win.happyDOM.close(); rmSync(directory, { recursive: true, force: true }) })
 
@@ -114,6 +115,7 @@ function fixture(t: TestContext, setup: (state: ChannelFixture) => void = () => 
       }
       if (path === `/api/v1/channels/${state.channel.slug}/memos`) return { data: [], meta: { total: 0, page: 1, per_page: 20 } }
       if (path === `/api/v1/channels/${state.channel.slug}/members`) return { data: state.members }
+      if (path === `/api/v1/channels/${state.channel.slug}/focus_logs`) return { data: [] }
       if (path.startsWith("/api/v1/focus_sessions")) return { active_members: [], active_session: null }
       if (path === `/api/v1/open-channels/${openChannel.slug}/join` && method === "POST") {
         if (state.joinStatus === 404) throw new ApiException(404, { code: "not_found", message: "Channel not found" })
@@ -276,4 +278,62 @@ test("the create form keeps invite-only when the owner does not change it", asyn
   const ui = fixture(t)
   await ui.render(ChannelForm, { mode: "create", submitLabel: "Channelを作成", onSubmit: async () => {} })
   assert.equal((ui.container.querySelector('input[value="invite_only"]') as HTMLInputElement).checked, true)
+})
+
+test("the work room starts with an optional declaration and confirms hiding only the chosen log", async (t) => {
+  const ui = fixture(t, state => {
+    const fallback = state.fetch
+    state.fetch = async (path, init) => {
+      if (path.endsWith("/focus_logs")) return { data: [
+        { id: "7", user: owner, duration_seconds: 1500, intention: "<em>下書き</em>", completion_note: "初稿完成", ended_at: owned.created_at, can_delete: true },
+        { id: "8", user: member, duration_seconds: 900, intention: "読書", ended_at: owned.created_at, can_delete: false },
+      ] }
+      if (path.endsWith("/focus_logs/7") || path === "/api/v1/focus_sessions") {
+        state.calls.push({ path, init })
+        return { data: {} }
+      }
+      return fallback(path, init)
+    }
+  })
+  await ui.render(ChannelDetailClient)
+  assert.match(ui.text(), /25分集中完了：<em>下書き<\/em>初稿完成/)
+  assert.equal(ui.container.querySelectorAll('[aria-label="完了ログを削除"]').length, 1)
+  await ui.click("完了ログを削除")
+  assert.equal(ui.state.confirmations[0]?.confirmLabel, "削除")
+  assert.ok(ui.state.calls.some(call => call.init?.method === "DELETE" && call.path.endsWith("/focus_logs/7")))
+  assert.doesNotMatch(ui.text(), /初稿完成/)
+  assert.match(ui.text(), /15分集中完了：読書/)
+  await ui.typeName("推敲")
+  await ui.click("15分")
+  await ui.click("宣言して始める")
+  const start = ui.state.calls.find(call => call.path === "/api/v1/focus_sessions")
+  assert.deepEqual(JSON.parse(String(start?.init?.body)), { channel_id: 5, planned_seconds: 900, intention: "推敲" })
+  assert.equal(ui.state.pushes.at(-1), "/channels/morning/focus")
+})
+
+test("a full timer waits for confirmation before a break and sends the optional note", async (t) => {
+  const ui = fixture(t, state => {
+    const fallback = state.fetch
+    state.fetch = async (path, init) => {
+      if (path.startsWith("/api/v1/focus_sessions?")) {
+        const session = { id: "2", channel: owned, planned_seconds: 300, elapsed_seconds: 305, status: "running", intention: "復習" }
+        return { active_session: session, active_members: [{ ...session, user: member, intention: "執筆" }] }
+      }
+      if (path.endsWith("/complete")) {
+        state.calls.push({ path, init })
+        return { data: {} }
+      }
+      return fallback(path, init)
+    }
+  })
+  await ui.render(ChannelFocusClient)
+  assert.match(ui.text(), /今日の宣言復習/)
+  assert.match(ui.text(), /延長中執筆/)
+  await ui.click("休憩を始める")
+  assert.match(ui.text(), /完了メモ/)
+  assert.ok(!ui.state.calls.some(call => call.path.endsWith("/complete")))
+  await ui.typeName("完了")
+  await ui.submit()
+  const finish = ui.state.calls.find(call => call.path.endsWith("/2/complete"))
+  assert.deepEqual(JSON.parse(String(finish?.init?.body)), { completion_note: "完了" })
 })
