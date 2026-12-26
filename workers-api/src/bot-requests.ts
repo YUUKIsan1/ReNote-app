@@ -281,6 +281,7 @@ export async function saveOwnerBotRequest(client: Client, owner: { userId: strin
        ${input.source_kind === "task" ? "s.status" : "s.publication_status AS status"},
        s.xmin::text||':'||to_char(s.updated_at,${stamp})||'Z' AS version
        FROM ${table} s WHERE s.id=$1::bigint AND s.user_id=$2::bigint
+       ${input.source_kind === "document" ? "AND NOT s.protection_enabled" : ""}
        AND s.project_id IS NOT DISTINCT FROM $3::bigint FOR SHARE`, [input.source_id,userId,projectId,input.include_source_text],
     );
     if (!source.rows[0]) throw new BotRequestError("target_unavailable");
@@ -564,6 +565,7 @@ export async function previewBrowserBotRequest(client: Client, session: Authenti
          ${attachmentBytesSql(raw.source_kind)} AS task_body_attachment_bytes,
          ${raw.source_kind === "task" ? "s.status" : "s.publication_status"} AS status
        FROM ${table} s WHERE s.id=$1::bigint AND s.user_id=$2::bigint
+         ${raw.source_kind === "document" ? "AND NOT s.protection_enabled" : ""}
          AND (s.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.id=s.project_id AND p.user_id=s.user_id))`,
       [raw.source_id, userId],
     );
@@ -662,7 +664,7 @@ export interface BotRequestPage {
   last: { at: string; id: string } | null;
 }
 const ownedDraftResult = (request: "bot_requests" | "parent") => `EXISTS(SELECT 1 FROM documents result
-  WHERE result.id=${request}.result_id AND result.user_id=${request}.user_id
+  WHERE NOT result.protection_enabled AND result.id=${request}.result_id AND result.user_id=${request}.user_id
   AND (result.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.id=result.project_id AND p.user_id=${request}.user_id)))`;
 
 // Resolve only the direct parent, in the same snapshot and under the same grant as the page.
@@ -712,7 +714,7 @@ export async function queryBotRequests(
          OR ($3::text='completed' AND state='completed'))
        AND ((source_kind='task' AND EXISTS(SELECT 1 FROM tasks t WHERE t.id=source_task_id AND t.user_id=bot_requests.user_id
             AND t.project_id IS NOT DISTINCT FROM bot_requests.project_id))
-         OR (source_kind='document' AND EXISTS(SELECT 1 FROM documents d WHERE d.id=source_document_id AND d.user_id=bot_requests.user_id
+         OR (source_kind='document' AND EXISTS(SELECT 1 FROM documents d WHERE d.id=source_document_id AND d.user_id=bot_requests.user_id AND NOT d.protection_enabled
             AND d.project_id IS NOT DISTINCT FROM bot_requests.project_id)))
        AND (project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.id=bot_requests.project_id AND p.user_id=bot_requests.user_id))
        AND ($4::timestamptz IS NULL OR ${overnight ? "(created_at,id) > ($4::timestamptz,$5::uuid)" : "(created_at,id) < ($4::timestamptz,$5::uuid)"})
@@ -771,7 +773,7 @@ export function readBrowserBotConversation(client: Client, session: Authenticate
       left(coalesce(d.title,t.title),200) AS result_title,left(d.excerpt,2000) AS result_text,
       (char_length(d.excerpt)>2000) AS result_text_truncated
       FROM bot_requests r LEFT JOIN documents d ON r.state='completed' AND r.operation='create_document_draft'
-        AND d.id=r.result_id AND d.user_id=r.user_id
+        AND d.id=r.result_id AND d.user_id=r.user_id AND NOT d.protection_enabled
       LEFT JOIN tasks t ON r.state='completed' AND r.operation='set_task_status'
         AND t.id=r.result_id AND t.user_id=r.user_id
       WHERE r.user_id=$1::bigint AND r.supabase_subject=$2::uuid AND coalesce(r.conversation_id,r.id)=$3::uuid

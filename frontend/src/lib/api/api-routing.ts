@@ -46,6 +46,7 @@ export const WORKERS_READ_ROUTES: readonly WorkersRoute[] = [
   { method: "GET", path: /^\/api\/v1\/people\/search$/, samplePath: "/api/v1/people/search" },
   { method: "GET", path: /^\/api\/v1\/onboarding$/, samplePath: "/api/v1/onboarding" },
   { method: "GET", path: /^\/api\/v1\/follows\/(?:following|followers|recommendations|search|relation)$/, samplePath: "/api/v1/follows/following" },
+  { method: "GET", path: /^\/api\/v1\/content-protection$/, samplePath: "/api/v1/content-protection" },
   { method: "GET", path: /^\/api\/v1\/memos$/, samplePath: "/api/v1/memos" },
   { method: "GET", path: /^\/api\/v1\/memos\/\d+$/, samplePath: "/api/v1/memos/9" },
   { method: "GET", path: /^\/api\/v1\/memos\/\d+\/shares$/, samplePath: "/api/v1/memos/9/shares" },
@@ -75,6 +76,8 @@ export const WORKERS_READ_ROUTES: readonly WorkersRoute[] = [
 ]
 
 export const WORKERS_WRITE_ROUTES: readonly WorkersRoute[] = [
+  { method: "POST", path: /^\/api\/v1\/documents\/\d+\/protection$/, samplePath: "/api/v1/documents/9/protection" },
+  { method: "POST", path: /^\/api\/v1\/memos\/\d+\/protection$/, samplePath: "/api/v1/memos/9/protection" },
   { method: "PATCH", path: /^\/api\/v1\/calendar\/events\/\d+\/registration$/, samplePath: "/api/v1/calendar/events/7/registration" },
   { method: "POST", path: /^\/api\/v1\/events\/[A-Za-z0-9]{24}\/registrations$/, samplePath: "/api/v1/events/ExampleEventToken1234567/registrations" },
   { method: "DELETE", path: /^\/api\/v1\/events\/[A-Za-z0-9]{24}\/registrations$/, samplePath: "/api/v1/events/ExampleEventToken1234567/registrations" },

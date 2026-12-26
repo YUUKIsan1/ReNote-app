@@ -7,7 +7,7 @@ import { SignJWT } from "jose";
 import { withBotManagementDb } from "../src/bot-management-db.ts";
 import { handleBotRequests } from "../src/bot-request-http.ts";
 import { authzSchemaSql } from '../scripts/schema-source.mjs';
-import { authzDbUrl, authzInitOnce, makeAuthzDb, seedUser, seedProject, seedTask, seedDocument } from "./helpers/authz-db.mjs";
+import { authzDbUrl, authzInitOnce, makeAuthzDb, seedUser, seedProject, seedTask, seedMemo, seedChannel, seedCalendarList, seedDocument } from "./helpers/authz-db.mjs";
 import { queryBotDocument, queryBotDocuments, documentListSchema } from "../src/bot-documents.ts";
 import { handleBotMcp } from "../src/bot-mcp.ts";
 import { bindAssigneeRoute, createMcpBotRequest, createBrowserBotRequest, listBrowserBotRequests, cancelBrowserBotRequest, previewBrowserBotRequest, listBrowserBotAssignees, BotRequestError, readBrowserBotConversation, queryBotRequests, botRequestReadSchema } from "../src/bot-requests.ts";
@@ -1539,4 +1539,119 @@ test("reply results require a live owned document and the original grant, even i
   assert.equal((await read()).reply_to_result_id, f.documentId);
   await f.admin("DELETE FROM documents WHERE id=$1", [f.documentId]);
   assert.equal((await read()).reply_to_result_id, null);
+});
+
+import { changeProtection, listProtected } from "../src/content-protection.ts";
+import { queryDashboard } from "../src/dashboard.ts";
+import { queryHomeResume } from "../src/home-resume.ts";
+import { queryMeFull } from "../src/me.ts";
+import { queryTaskShow } from "../src/tasks.ts";
+import { queryChannelMemos } from "../src/channels.ts";
+import { addMemoChannels } from "../src/memo-collaboration.ts";
+import { calendarMemos } from "../src/calendar-memos.ts";
+import { createWorker } from "../src/index.ts";
+import { PostgresProjectReader } from "../src/projects.ts";
+import { queryDocumentShow, queryDocuments, updateDocument, deleteDocument, publishDocument } from "../src/documents.ts";
+import { queryMemoShow, queryMemos, updateMemo, deleteMemo, delegateMemo } from "../src/memos.ts";
+
+test("content protection keeps only titles visible without fresh TOTP", {skip:!authzDbUrl()}, async t => {
+  const f = await fixture(t);
+  const {client:c, userId:u, documentId:id} = f;
+  const access = {secret:crypto.randomUUID(), session:{...f.session, authentication:{
+    aal:"aal2", methods:[{method:"totp", timestamp:Math.floor(Date.now()/1000)}],
+  }}};
+  const body = "架空のサンプル本文";
+  await f.admin("UPDATE documents SET excerpt=$1 WHERE id=$2",[body,id]);
+  const request = await f.create(await f.input({source_kind:"document",source_id:id,include_source_text:true}));
+  await c.query("RESET ROLE");
+  for (let i=0;i<2;i++) await c.query(file("add-content-protection-production.sql"));
+  await c.query(file("verify-content-protection-production.sql"));
+  const other = await seedUser(c,"other_reader");
+  const mid = await seedMemo(c,u,{text:body});
+  await c.query("UPDATE tasks SET source_memo_id=$1,source_memo_text=$2 WHERE id=$3",[mid,body,f.taskId]);
+  const start = {enabled:true,protection_label:"見出し"};
+  const conflict = {status:409};
+  const published = await seedDocument(c,u,{publicationStatus:"published"});
+  const sheet = await seedDocument(c,u);
+  await c.query("UPDATE documents SET content_format='sheet' WHERE id=$1",[sheet]);
+  for (const target of [published,sheet]) await assert.rejects(changeProtection(c,u,"document",target,start,access),conflict);
+  const shared = await seedMemo(c,u,{sharedWith:[other]});
+  await assert.rejects(changeProtection(c,u,"memo",shared,start,access),conflict);
+  for (const [kind,target] of [["memo",mid],["document",id]]) {
+    await assert.rejects(changeProtection(c,u,kind,target,start),{status:403});
+    await assert.rejects(changeProtection(c,other,kind,target,start,access),{status:404});
+    await changeProtection(c,u,kind,target,start,access);
+  }
+  assert.equal((await c.query("SELECT source_snapshot FROM bot_requests WHERE id=$1",[request.id])).rows[0].source_snapshot,null);
+  const taskCopy = async () => (await c.query("SELECT source_memo_text FROM tasks WHERE id=$1",[f.taskId])).rows[0].source_memo_text;
+  assert.equal(await taskCopy(),"");
+  const state = (await c.query(`SELECT excerpt,excerpt_ciphertext,memo_text,memo_text_ciphertext,ai_suggestion
+    FROM documents,memos WHERE documents.id=$1 AND memos.id=$2`,[id,mid])).rows[0];
+  assert.equal(state.excerpt+state.memo_text,"");
+  assert.deepEqual(state.ai_suggestion,{});
+  for(const encrypted of [state.excerpt_ciphertext,state.memo_text_ciphertext]) assert.match(encrypted,/^v1\./);
+  assert.equal((await listProtected(c,u)).items.length,2);
+  assert.deepEqual((await listProtected(c,other)).items,[]);
+  assert.equal((await queryDocumentShow(c,u,id)).document.locked,true);
+  assert.equal((await queryMemoShow(c,u,mid)).memo.memo_text,"見出し");
+  assert.equal((await queryDocumentShow(c,u,id,access)).document.body,body);
+  assert.equal((await queryMemoShow(c,u,mid,access)).memo.memo_text,body);
+  assert.equal((await queryDocuments(c,u,{q:body,paginate:false})).documents.length,0);
+  assert.equal((await queryMemos(c,u,{q:body})).memos.length,0);
+  await assert.rejects(queryBotDocument(c,{userId:u,kind:"bot",scopes:["documents:read"]},{id}));
+  const channel = await seedChannel(c,u,{memberIds:[other]});
+  await assert.rejects(addMemoChannels(c,u,mid,[channel.id]));
+  await assert.rejects(delegateMemo(c,u,mid));
+  await assert.rejects(publishDocument(c,u,id),conflict);
+  await assert.rejects(updateDocument(c,u,id,{document_kind:"post"},access),conflict);
+  const listId = await seedCalendarList(c,u);
+  const list = {kind:"lists",id:listId};
+  const calendar = await seedMemo(c,u,{text:"カレンダー用"});
+  await c.query("UPDATE memos SET calendar_list_id=$1 WHERE id=$2",[listId,calendar]);
+  await assert.rejects(changeProtection(c,u,"memo",calendar,start,access),conflict);
+  for (const response of [
+    await queryDashboard(c,u), await queryHomeResume(c,u), await queryMeFull(c,u),
+    await queryTaskShow(c,u,f.taskId), await queryChannelMemos(c,other,channel.slug,{page:1,perPage:10}),
+    await calendarMemos(c,u,list), await queryMemos(c,u,{}), await queryDocuments(c,u,{paginate:false}),
+  ]) assert.doesNotMatch(JSON.stringify(response),/架空のサンプル本文|ciphertext/);
+  const env = {SUPABASE_URL:"https://example.invalid",SUPABASE_JWT_SECRET:crypto.randomUUID()};
+  const worker = createWorker(async (config,session) => new PostgresProjectReader(c,u,[],{
+    session,secret:config.CONTENT_PROTECTION_KEY,
+  }));
+  const now = Math.floor(Date.now()/1000);
+  async function read(path,aal,timestamp,secret) {
+    const token = await new SignJWT({role:"authenticated",session_id:crypto.randomUUID(),aal,amr:[{method:"totp",timestamp}]})
+      .setProtectedHeader({alg:"HS256"}).setSubject(f.subject).setIssuer(env.SUPABASE_URL+"/auth/v1")
+      .setAudience("authenticated").setIssuedAt().setExpirationTime("5m").sign(new TextEncoder().encode(env.SUPABASE_JWT_SECRET));
+    return worker.fetch(new Request("https://worker.example/api/v1/"+path,{headers:{authorization:"Bearer "+token}}),
+      {...env,CONTENT_PROTECTION_KEY:secret});
+  }
+  for(const path of ["documents/"+id,"documents/"+id+"/markdown","memos/"+mid]) {
+    for(const [aal,ts] of [["aal1",now],["aal2",now-601],["aal2",now+90]]) {
+      const res = await read(path,aal,ts,access.secret);
+      assert.equal(res.status,403);
+      const locked = await res.json();
+      assert.equal(locked.error.code,"protection_locked");
+      assert.doesNotMatch(JSON.stringify(locked),/架空のサンプル本文|ciphertext/);
+    }
+    assert.equal((await read(path,"aal2",now)).status,503);
+    const res = await read(path,"aal2",now,access.secret);
+    assert.equal(res.status,200);
+    assert.equal(res.headers.get("cache-control"),"private, no-store");
+    const text = await res.text();
+    assert.ok(text.includes(body));
+    assert.doesNotMatch(text,/ciphertext/);
+  }
+  await assert.rejects(updateDocument(c,u,id,{excerpt:"changed"}),{status:403});
+  await assert.rejects(updateMemo(c,u,mid,{memo_text:"changed"}),{status:403});
+  await assert.rejects(deleteDocument(c,u,id),{status:403});
+  await assert.rejects(deleteMemo(c,u,mid),{status:403});
+  await updateDocument(c,u,id,{excerpt:"edited"},access);
+  await updateDocument(c,u,id,{title:"新しいタイトル"});
+  await updateMemo(c,u,mid,{memo_text:"edited"},access);
+  for (const [kind,target] of [["memo",mid],["document",id]])
+    await changeProtection(c,u,kind,target,{enabled:false},access);
+  assert.equal((await queryDocumentShow(c,u,id)).document.body,"edited");
+  assert.equal((await queryMemoShow(c,u,mid)).memo.memo_text,"edited");
+  assert.equal(await taskCopy(),"edited");
 });

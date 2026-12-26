@@ -346,7 +346,7 @@ async function recentFlights(client: PoolClient, userId: string, range: ReturnTy
   );
 
   const memos = await client.query(
-    `SELECT m.id, m.memo_text, m.status, m.created_at,
+    `SELECT m.id, coalesce(m.protection_label,m.memo_text) AS memo_text, m.status, m.created_at,
             c.id AS channel_id, c.name AS channel_name, c.slug AS channel_slug, c.color AS channel_color
      FROM memos m
      LEFT JOIN LATERAL (

@@ -1,5 +1,8 @@
 "use client"
 
+import { useReducer } from "react"
+import { ContentProtection, useProtectionExpiry } from "@/components/security/ContentProtection"
+
 import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useParams, useRouter } from "next/navigation"
@@ -55,11 +58,18 @@ const DELEGATION_TYPE_LABEL: Record<string, string> = {
 }
 
 export default function MemoDetailPage() {
+  const [revision, refresh] = useReducer(n => n + 1, 0)
+  const { id } = useParams<{ id: string }>()
+  return <MemoDetail key={`${id}:${revision}`} refresh={refresh} />
+}
+
+function MemoDetail({ refresh }: { refresh: () => void }) {
   const confirmDelete = useConfirmDialog()
   const params = useParams<{ id: string }>()
   const router = useRouter()
   const id = params.id
   const [memo, setMemo] = useState<MemoRecord | null>(null)
+  useProtectionExpiry(memo?.unlocked_until, refresh)
   const [loading, setLoading] = useState(true)
   const [delegating, setDelegating] = useState(false)
   const [selectedChannelIds, setSelectedChannelIds] = useState<number[]>([])
@@ -73,8 +83,8 @@ export default function MemoDetailPage() {
 
   const suggestion = useMemo(() => (memo ? fallbackSuggestion(memo) : null), [memo])
   const canDelegate = memo?.status === "pending" || memo?.status === "suggested"
-  const showDelegationPlan = canDelegate || memo?.status === "accepted"
-  const isSimpleNote = memo?.status === "stored"
+  const showDelegationPlan = !memo?.protection_enabled && (canDelegate || memo?.status === "accepted")
+  const isSimpleNote = memo?.protection_enabled || memo?.status === "stored"
   const isReadOnly = Boolean(memo?.is_shared)
   const primaryChannel = memo?.channels?.[0]
   const returnedToChannel = returnTo?.startsWith("/channels/") ? returnTo : null
@@ -240,9 +250,14 @@ export default function MemoDetailPage() {
     )
   }
 
+  if (memo.locked) return <div className="mx-auto max-w-lg px-4 py-6">
+    <Link href={backHref} className="text-sm text-text-secondary">← {backLabel}</Link>
+    <ContentProtection kind="memo" id={memo.id} enabled lockedTitle={memo.protection_label ?? memo.memo_text} refresh={refresh} />
+  </div>
+
   return (
-    <div className="mx-auto w-full max-w-6xl px-8 py-8">
-      <div className="mb-7 flex items-center justify-between gap-4">
+    <div className="mx-auto w-full max-w-6xl px-4 py-8 sm:px-8">
+      <div className="mb-7 flex flex-wrap items-center justify-between gap-4">
         <Link
           href={backHref}
           className="inline-flex items-center gap-2 text-sm font-medium text-text-secondary transition-colors hover:text-text-primary"
@@ -282,6 +297,7 @@ export default function MemoDetailPage() {
         </div>
       </div>
 
+      {!isReadOnly && !editing && <ContentProtection kind="memo" id={memo.id} enabled={memo.protection_enabled} refresh={refresh} />}
       <section className={isSimpleNote ? "grid gap-6" : "grid gap-6 lg:grid-cols-[minmax(0,1fr)_380px]"}>
         <article className="rounded-xl border border-border-default bg-card p-6">
           <div className="flex items-start justify-between gap-4">
@@ -290,7 +306,7 @@ export default function MemoDetailPage() {
                 {showDelegationPlan ? "Source memo" : "Note detail"}
               </p>
               <h1 className="mt-2 text-2xl font-semibold text-text-primary">
-                {showDelegationPlan ? "委託するメモ" : "ノート詳細"}
+                {memo.protection_label ?? (showDelegationPlan ? "委託するメモ" : "ノート詳細")}
               </h1>
             </div>
           </div>

@@ -1,5 +1,7 @@
 "use client"
 
+import { ProtectionBadge } from "@/components/security/ProtectionBadge"
+
 import { ActionSpinner } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useEffect, useMemo, useState } from "react"
@@ -102,7 +104,7 @@ export function MePostsClient() {
         <div className="mt-5 grid gap-2">
           {visible.map((document) => {
             const publishedPost = document.publication_status === "published"
-            const href =
+            const href = document.protection_enabled ? `/documents/${document.id}` :
               publishedPost && document.slug ? `/p/${document.slug}?from=me` : `/posts/${document.id}/edit`
             const Icon = document.post_format === "slide" ? Presentation : FileText
             const when = document.published_at || document.generated_at
@@ -129,7 +131,7 @@ export function MePostsClient() {
                   {document.excerpt ? (
                     <span className="mt-1 block line-clamp-2 text-xs leading-5 text-text-secondary">{document.excerpt}</span>
                   ) : null}
-                  {publishedPost ? (
+                  {document.protection_enabled ? <ProtectionBadge /> : publishedPost ? (
                     <span className="mt-1 block text-xs text-text-muted">公開ページを開く</span>
                   ) : (
                     <span className="mt-1 block text-xs text-text-muted">あとで編集して公開</span>
@@ -137,7 +139,7 @@ export function MePostsClient() {
                 </span>
                 <ChevronRight aria-hidden className="mt-1 h-4 w-4 text-text-muted" />
               </Link>
-                <button
+                {!document.protection_enabled && <button
                   aria-busy={deletingId === document.id}
                   aria-label="この投稿を削除"
                   className="action-icon-danger shrink-0"
@@ -146,7 +148,7 @@ export function MePostsClient() {
                   type="button"
                 >
                   {deletingId === document.id ? <ActionSpinner /> : <Trash2 className="h-4 w-4" />}
-                </button>
+                </button>}
               </div>
             )
           })}

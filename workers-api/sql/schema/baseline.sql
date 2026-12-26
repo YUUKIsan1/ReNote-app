@@ -1586,3 +1586,26 @@ CREATE TABLE public.calendar_event_registrations (
 CREATE INDEX calendar_event_registered_idx ON public.calendar_event_registrations (calendar_event_id, updated_at)
     WHERE status = 'registered';
 CREATE INDEX calendar_event_registrations_user_idx ON public.calendar_event_registrations (user_id);
+
+ALTER TABLE public.documents
+  ADD COLUMN protection_enabled boolean NOT NULL DEFAULT false,
+  ADD COLUMN excerpt_ciphertext text,
+  ADD COLUMN protection_key_version smallint,
+  ADD COLUMN protected_at timestamptz;
+ALTER TABLE public.memos
+  ADD COLUMN protection_enabled boolean NOT NULL DEFAULT false,
+  ADD COLUMN protection_label text,
+  ADD COLUMN memo_text_ciphertext text,
+  ADD COLUMN protection_key_version smallint,
+  ADD COLUMN protected_at timestamptz;
+
+ALTER TABLE public.documents ADD CONSTRAINT documents_protection_check CHECK (
+      (NOT protection_enabled AND excerpt_ciphertext IS NULL AND protection_key_version IS NULL AND protected_at IS NULL)
+      OR (protection_enabled AND excerpt='' AND coalesce(excerpt_ciphertext,'')<>'' AND protection_key_version IS NOT NULL
+        AND protected_at IS NOT NULL AND content_format='page' AND publication_status='draft'));
+ALTER TABLE public.memos ADD CONSTRAINT memos_protection_check CHECK (
+      (NOT protection_enabled AND memo_text_ciphertext IS NULL AND protection_label IS NULL AND protection_key_version IS NULL AND protected_at IS NULL)
+      OR (protection_enabled AND memo_text='' AND ai_suggestion='{}'::jsonb AND coalesce(memo_text_ciphertext,'')<>''
+        AND protection_key_version IS NOT NULL AND protected_at IS NOT NULL
+        AND char_length(btrim(coalesce(protection_label,''))) BETWEEN 1 AND 60
+        AND calendar_list_id IS NULL AND calendar_event_id IS NULL));

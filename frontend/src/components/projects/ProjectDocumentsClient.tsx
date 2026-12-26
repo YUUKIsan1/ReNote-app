@@ -1,5 +1,7 @@
 "use client"
 
+import { ProtectionBadge } from "@/components/security/ProtectionBadge"
+
 import { LoadingRows } from "@/components/common/LoadingRows"
 import { RetryLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
@@ -46,7 +48,7 @@ function DocumentLibrary() {
           <Link aria-current={documentId === item.id ? "page" : undefined} className="block min-h-11 p-4 [overflow-wrap:anywhere] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand" href={projectDocumentsPath(projectId, item.id)}>
             <div className="flex items-start gap-2"><FileText aria-hidden className="h-5 w-5 shrink-0 text-brand" /><h3 className="text-sm font-semibold text-text-primary">{item.title || "無題のドキュメント"}</h3></div>
             <p className="mt-2 text-xs text-text-muted">{item.content_format === "sheet" ? "スプシ" : DOCUMENT_LABEL[item.document_type] ?? "ドキュメント"}</p>
-            {item.excerpt && <p className="mt-2 line-clamp-3 whitespace-pre-wrap text-sm leading-6 text-text-secondary">{item.excerpt}</p>}
+            {item.protection_enabled ? <ProtectionBadge /> : item.excerpt && <p className="mt-2 line-clamp-3 whitespace-pre-wrap text-sm leading-6 text-text-secondary">{item.excerpt}</p>}
           </Link>
           {slide && <a className="flex min-h-11 items-center gap-2 border-t border-border-default px-4 text-xs text-text-secondary" href={slide} rel="noopener noreferrer" target="_blank"><Paperclip aria-hidden className="h-4 w-4" />添付を開く<ExternalLink aria-hidden className="h-3.5 w-3.5" /></a>}
         </li>
@@ -73,12 +75,17 @@ function DocumentReader({ documentId, owner, projectId }: { documentId: string; 
     let active = true
     void fetchDocument(documentId, owner).then((value) => {
       if (value.id !== documentId || value.project?.id !== projectId) throw new Error("Document mismatch")
-      if (active) { setDocument(value); setFailed(false) }
+      if (active) { setDocument(value.protection_enabled ? { ...value, body: "", excerpt: "" } : value); setFailed(false) }
     }).catch(() => { if (active) setFailed(true) })
     return () => { active = false }
   }, [documentId, owner, projectId, attempt, revision])
   if (failed) return <div role="alert" className="space-y-3"><p className="text-text-secondary">ドキュメントを読み込めません。削除済みか、アクセス権がない可能性があります。</p><button className={PROJECT_CONTROL} onClick={() => { setDocument(null); setFailed(false); setAttempt((n) => n + 1) }}><RetryLabel /></button></div>
   if (!document) return <LoadingRows label="本文を読み込み中…" />
+  if (document.protection_enabled) return <div className="grid gap-3">
+    <ProtectionBadge />
+    <h2 className="break-words font-semibold">{document.title}</h2>
+    <Link className="action-secondary justify-self-start" href={`/documents/${documentId}?project_id=${projectId}`}>保護中のドキュメントを開く</Link>
+  </div>
   return document.content_format === "sheet" ? <DocumentSheetClient documentId={documentId} projectId={projectId} owner={owner} embedded /> : <DocumentBody document={document} projectId={projectId} />
 }
 

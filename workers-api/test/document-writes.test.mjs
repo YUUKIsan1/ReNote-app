@@ -205,7 +205,7 @@ test("document deletion removes its polymorphic vault embedding before the owned
   await deleteDocument(client, "7", "20");
 
   assert.deepEqual(calls.map((call) => call.text.trim().split(/\s+/).slice(0, 3).join(" ")), [
-    "BEGIN", "SELECT id::text FROM", "DELETE FROM documents", "COMMIT",
+    "BEGIN", "SELECT id::text, protection_enabled", "DELETE FROM documents", "COMMIT",
   ]);
   assert.deepEqual(calls[2].values, ["7", "20"]);
 });

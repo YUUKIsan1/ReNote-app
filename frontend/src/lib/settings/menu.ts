@@ -17,6 +17,7 @@ const BASE_SETTINGS_MENU_GROUPS: SettingsMenuGroup[] = [
     rows: [
       { href: "/me/edit", title: "プロフィール", description: "表示名・自己紹介・公開範囲" },
       { href: "/settings/account", title: "アカウント", description: "アカウント情報・パスワード・クイックメモ" },
+      { href: "/settings/security", title: "セキュリティ", description: "暗号化して保護したドキュメント・メモ" },
       { href: "/settings/account#settings-account-withdrawal", title: "データとプライバシー", description: "書き出し・アカウントの管理" },
     ],
   },

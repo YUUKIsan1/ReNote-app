@@ -19,7 +19,8 @@ const mocks = {
   "next/navigation": "export function useRouter(){return {push(path){globalThis.__documentSubmit.pushed.push(path)}}}",
   "@/lib/api/documents": "export async function fetchDocument(){if(globalThis.__documentSubmit.fetchDocument)return globalThis.__documentSubmit.fetchDocument();return {id:'1',title:'保存済み',body:'本文',document_type:'draft',updated_at:'2026-11-29T01:00:00.123456Z'}};export async function updateDocument(id,input){globalThis.__documentSubmit.updated=input;if(globalThis.__documentSubmit.respondUpdate)return globalThis.__documentSubmit.respondUpdate();throw new (globalThis.__documentApiException)(409,{code:'document_conflict',message:'conflict'})};export async function createDocument(input){globalThis.__documentSubmit.created.push(input);if(globalThis.__documentSubmit.respond)return globalThis.__documentSubmit.respond();return {id:'created-document',project:null}}",
   "@/lib/api/projects": "export async function fetchProjects(){return []}",
-  "@/lib/api/client": "export class ApiException extends Error{constructor(status,error){super(error.message);this.status=status;this.error=error}};export async function readFreshBrowserSessionUserId(){return globalThis.__documentSubmit.sessionOwner??'fixture-owner'};export async function apiFetchForOwner(){return {sheet_capabilities:{enabled:false}}}",
+  "@/lib/bot/passkey-totp": "export const prepareBotTotp=async()=>({mode:'verify',factorId:'sample'});export const verifyBotTotp=async()=>({dispose(){}})",
+  "@/lib/api/client": "export const invalidateBrowserSessionCache=()=>{};export class ApiException extends Error{constructor(status,error){super(error.message);this.status=status;this.error=error}};export async function readFreshBrowserSessionUserId(){return globalThis.__documentSubmit.sessionOwner??'fixture-owner'};export async function apiFetchForOwner(){return {sheet_capabilities:{enabled:false}}}",
   "@/lib/supabase/client": "export const createSupabaseBrowserClient=()=>({auth:{onAuthStateChange(cb){if(!globalThis.__documentSubmit.listeners)Object.defineProperty(globalThis.__documentSubmit,'listeners',{value:new Set(),configurable:true});globalThis.__documentSubmit.listeners.add(cb);return{data:{subscription:{unsubscribe(){globalThis.__documentSubmit.listeners?.delete(cb)}}}}}}})",
   "@/hooks/useDocumentWikiLinks": "export function useDocumentWikiLinks(){return undefined}",
   "@/components/common/ConfirmDialogProvider": "export const useConfirmDialog=()=>async()=>false",
@@ -347,4 +348,26 @@ test("the reviewed version still conflicts if another update arrives before savi
  await act(async()=>container.querySelector("form").requestSubmit());
  assert.equal(state.updated.expected_updated_at,"2026-11-29T02:00:00.123456Z");assert.ok(container.textContent.includes("別の端末で更新"));assert.equal(container.querySelector('button[type="submit"]').disabled,true);
  assert.ok(localStorage.getItem("renote:doc-draft:1"));assert.equal(container.querySelector('input[placeholder="無題"]').value,"保存済み");assert.deepEqual(state.pushed,[]);
+})
+
+test("protected editor clears old backups and never persists subsequent changes", async t => {
+  sessionStorage.clear()
+  localStorage.clear()
+  localStorage.setItem("renote:doc-draft:1", "stale")
+  globalThis.__documentSubmit = {pushed:[],created:[],fetchDocument:async()=>({
+    id:"1",title:"資料",body:"架空の本文",document_type:"draft",protection_enabled:true,locked:false,
+    updated_at:"2026-11-29T01:00:00.123456Z",
+  })}
+  const container=document.createElement("div")
+  document.body.append(container)
+  const root=createRoot(container)
+  t.after(async()=>{await act(()=>root.unmount());container.remove()})
+  await act(async()=>root.render(createElement(EditDocumentClient,{documentId:"1"})))
+  const title=container.querySelector('input[placeholder="無題"]')
+  await act(async()=>{
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(title),"value").set.call(title,"編集したタイトル")
+    title.dispatchEvent(new win.Event("input",{bubbles:true}))
+  })
+  assert.equal(title.value,"編集したタイトル")
+  assert.equal(localStorage.getItem("renote:doc-draft:1"), null)
 })

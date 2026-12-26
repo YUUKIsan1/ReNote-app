@@ -470,7 +470,7 @@ export async function runBotAppend(
     // Owner's Document in an owner Project (or unfiled). Anything else is indistinguishable from absent.
     const owned = await client.query(
       `SELECT d.content_format,d.publication_status FROM documents d
-       WHERE d.id=$1::bigint AND d.user_id=$2::bigint
+       WHERE d.id=$1::bigint AND d.user_id=$2::bigint AND NOT d.protection_enabled
          AND (d.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.id=d.project_id AND p.user_id=$2::bigint))`,
       [receipt ? receipt.id : input.document_id, session.userId],
     );
@@ -513,7 +513,7 @@ export async function runBotAppend(
     } else {
       const locked = await client.query(
         `SELECT ${VERSION("d")} AS version, octet_length(coalesce(d.excerpt,'')) AS body_bytes FROM documents d
-         WHERE d.id=$1::bigint AND d.user_id=$2::bigint AND d.content_format='page' AND d.publication_status='draft'
+         WHERE d.id=$1::bigint AND d.user_id=$2::bigint AND d.content_format='page' AND d.publication_status='draft' AND NOT d.protection_enabled
            AND (d.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.id=d.project_id AND p.user_id=$2::bigint))
          FOR UPDATE OF d`,
         [input.document_id, session.userId],
@@ -525,7 +525,7 @@ export async function runBotAppend(
       // Append only: the stored prefix is concatenated server-side, never re-sent or rewritten.
       const updated = await client.query(
         `UPDATE documents d SET excerpt=coalesce(d.excerpt,'') || $3, updated_at=NOW()
-         WHERE d.id=$1::bigint AND d.user_id=$2::bigint AND d.content_format='page' AND d.publication_status='draft'
+         WHERE d.id=$1::bigint AND d.user_id=$2::bigint AND d.content_format='page' AND d.publication_status='draft' AND NOT d.protection_enabled
          RETURNING ${VERSION("d")} AS version`,
         [input.document_id, session.userId, section],
       );

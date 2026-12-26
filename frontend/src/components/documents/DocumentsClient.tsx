@@ -1,5 +1,7 @@
 "use client"
 
+import { ProtectionBadge } from "@/components/security/ProtectionBadge"
+
 import { ActionLabel, RetryLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { Table2 } from "lucide-react"
@@ -250,7 +252,7 @@ function DocumentArticleCard({ document, projectId }: { document: DocumentItem; 
           <Icon className="h-5 w-5" />
         </div>
         <p className="relative mt-3 line-clamp-2 max-w-full text-center text-xs leading-5 text-text-muted">
-          {document.excerpt || "本文はまだありません"}
+          {document.protection_enabled ? <ProtectionBadge /> : document.excerpt || "本文はまだありません"}
         </p>
       </div>
 

@@ -49,7 +49,7 @@ export async function queryBotDocument(client: Client, session: BotSession, inpu
   const result = await client.query(
     `SELECT ${SUMMARY}, octet_length(coalesce(d.excerpt,'')) AS body_bytes,
       CASE WHEN octet_length(coalesce(d.excerpt,''))<=65536 THEN coalesce(d.excerpt,'') END AS body
-     FROM documents d WHERE ${OWNED} AND d.id=$2::bigint`,
+     FROM documents d WHERE ${OWNED} AND d.id=$2::bigint AND NOT d.protection_enabled`,
     [session.userId, input.id],
   );
   const row = result.rows[0];

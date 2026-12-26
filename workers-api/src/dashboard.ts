@@ -149,7 +149,7 @@ export async function queryDashboard(
      FROM tasks WHERE user_id = $1::bigint ORDER BY created_at DESC LIMIT 12`, [userId],
   );
   const memoResult = await client.query(
-    `SELECT m.id, m.memo_text, m.status, m.created_at, p.name AS project_name, m.ai_suggestion
+    `SELECT m.id, m.memo_text, m.protection_enabled, m.protection_label, m.status, m.created_at, p.name AS project_name, m.ai_suggestion
      FROM memos m LEFT JOIN projects p ON p.id = m.project_id WHERE m.user_id = $1::bigint ORDER BY m.created_at DESC LIMIT 5`, [userId],
   );
   const notificationResult = await client.query(
@@ -171,7 +171,7 @@ export async function queryDashboard(
     [userId, range.day.toISOString(), range.week.toISOString(), range.month.toISOString(), now.toISOString()],
   );
   payload.tasks = taskResult.rows.map((row) => ({ id: String(row.id), title: row.title, status: row.status, delegation_type: row.delegation_type, time_budget_minutes: row.time_budget_minutes, scheduled_at: iso(row.scheduled_at), created_at: iso(row.created_at), approved_at: iso(row.approved_at), source_memo: row.source_memo_text, objective: row.objective, expected_output: row.expected_output, ai_plan: row.ai_plan, checklist: row.checklist }));
-  payload.memos = memoResult.rows.map((row) => ({ id: String(row.id), memo_text: row.memo_text, status: row.status, created_at: iso(row.created_at), project_name: row.project_name, ai_suggestion: presentJson(row.ai_suggestion) }));
+  payload.memos = memoResult.rows.map((row) => ({ id: String(row.id), memo_text: row.protection_enabled ? row.protection_label : row.memo_text, ...(row.protection_enabled ? { protection_enabled: true, locked: true } : {}), status: row.status, created_at: iso(row.created_at), project_name: row.project_name, ai_suggestion: presentJson(row.ai_suggestion) }));
   payload.notifications = notificationResult.rows.map((row) => ({ id: String(row.id), kind: row.kind, title: row.title, body: row.body, created_at: iso(row.created_at), is_read: row.is_read, cta: presentJson(row.cta) }));
   for (const row of achievementResult.rows) payload.achievement[row.period as "day" | "week" | "month"] = stats(row);
   payload.insight = insight(achievementResult.rows[0]);

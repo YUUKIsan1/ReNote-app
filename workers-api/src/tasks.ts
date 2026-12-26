@@ -531,6 +531,11 @@ export async function updateTask(client: PoolClient, userId: string, taskId: str
       set("time_budget_minutes", value);
     }
     if (has("scheduled_at")) set("scheduled_at", input.scheduled_at == null || String(input.scheduled_at).trim() === "" ? null : input.scheduled_at);
+    if (has("source_memo_text") && input.source_memo_text) {
+      const protectedSource = await client.query(`SELECT 1 FROM tasks t JOIN memos m ON m.id=t.source_memo_id
+        WHERE t.id=$1 AND m.protection_enabled`, [taskId]);
+      if (protectedSource.rows.length) throw new TaskNotFoundError(taskId);
+    }
     for (const [key, column] of [["source_memo_text", "source_memo_text"], ["description", "description"], ["objective", "objective"], ["expected_output", "expected_output"]] as const) {
       if (has(key)) set(column, String(input[key] ?? ""));
     }

@@ -77,6 +77,7 @@ export interface Env {
   /** Obsidian 取り込み（1リクエスト50件）専用の予算。 */
   RATE_LIMIT_IMPORT?: RateLimitBinding;
   SECRET_KEY_BASE?: string;
+  CONTENT_PROTECTION_KEY?: string;
   GOOGLE_CALENDAR_CLIENT_ID?: string;
   GOOGLE_CALENDAR_CLIENT_SECRET?: string;
   GOOGLE_CALENDAR_OAUTH_REDIRECT_URI?: string;

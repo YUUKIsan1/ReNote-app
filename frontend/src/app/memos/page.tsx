@@ -1,5 +1,9 @@
 "use client"
 
+import { ProtectionBadge } from "@/components/security/ProtectionBadge"
+
+import Link from "next/link"
+
 import { LoadingRows } from "@/components/common/LoadingRows"
 import { ActionLabel, RetryLabel } from "@/components/common/ActionFeedback"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
@@ -285,7 +289,8 @@ export default function MemosPage() {
             <time className="mt-4 block text-xs tabular-nums text-text-muted">
               {formatMemoTimestamp(reading.created_at)}
             </time>
-            <button
+            <Link className="action-secondary mt-6 mr-2" href={`/memos/${reading.id}`}>詳細を開く</Link>
+            {!reading.protection_enabled && <button
               aria-busy={deleting}
               className="action-danger mt-6"
               disabled={deleting}
@@ -293,7 +298,7 @@ export default function MemosPage() {
               type="button"
             >
               <ActionLabel busy={deleting} pendingText="削除中…">このメモを削除</ActionLabel>
-            </button>
+            </button>}
             {saveError && (
               <p className="mt-3 text-sm text-status-failed" role="alert">
                 {saveError}
@@ -315,6 +320,10 @@ export default function MemosPage() {
                 <ul className="mt-1 divide-y divide-border-default">
                   {group.memos.map((memo) => (
                     <li key={memo.id}>
+                      {memo.protection_enabled ? <Link className="flex min-h-14 items-center gap-2 text-sm" href={`/memos/${memo.id}`}>
+                        <ProtectionBadge />
+                        <span className="truncate">{memo.memo_text}</span>
+                      </Link> :
                       <button
                         className="flex min-h-14 w-full items-start gap-3 py-3 text-left outline-none hover:text-brand focus-visible:ring-2 focus-visible:ring-brand/40"
                         onClick={() => setReadingId(memo.id)}
@@ -326,7 +335,7 @@ export default function MemosPage() {
                         <time className="shrink-0 text-[11px] tabular-nums text-text-muted">
                           {formatMemoTimestamp(memo.created_at)}
                         </time>
-                      </button>
+                      </button>}
                     </li>
                   ))}
                 </ul>

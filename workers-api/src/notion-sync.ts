@@ -28,15 +28,16 @@ function editedAt(value: unknown, now: Date): Date {
 async function upsertDocument(client: Client, userId: string, page: Record<string, unknown>, databaseId: string, markdown: string, now: Date) {
   const pageId = String(page.id ?? "");
   const generatedAt = editedAt(page.last_edited_time, now);
-  const existing = await client.query(`SELECT id::text, updated_at FROM documents
+  const existing = await client.query(`SELECT id::text, updated_at, protection_enabled FROM documents
     WHERE user_id = $1::bigint AND external_source = 'notion' AND external_id = $2 LIMIT 1`, [userId, pageId]);
   const row = existing.rows[0];
-  if (row && generatedAt <= new Date(row.updated_at)) return "skipped" as const;
+  if (row && (row.protection_enabled || generatedAt <= new Date(row.updated_at))) return "skipped" as const;
   const values = [notionPageTitle(page), excerpt(markdown), generatedAt];
   if (row) {
-    await client.query(`UPDATE documents SET title = $1, excerpt = $2, generated_at = $3, updated_at = $4
-      WHERE id = $5::bigint AND user_id = $6::bigint`,
+    const updated = await client.query(`UPDATE documents SET title = $1, excerpt = $2, generated_at = $3, updated_at = $4
+      WHERE id = $5::bigint AND user_id = $6::bigint AND NOT protection_enabled`,
     [...values, now, row.id, userId]);
+    if (updated.rowCount === 0) return "skipped" as const;
     return "updated" as const;
   }
   await client.query(`INSERT INTO documents (
