@@ -1,6 +1,14 @@
 import { openDb, type OutboxItem } from "./outbox.ts"
 
 export const CACHE_NOTICE = "renote-offline-read"
+export type CacheNotice = { resource: string; savedAt: number | null }
+
+export function notifyViewRead(path: string, savedAt: number | null) {
+  // Do not include search terms or pagination tokens in the event.
+  const detail: CacheNotice = { resource: path.split("?")[0], savedAt }
+  window.dispatchEvent(new CustomEvent(CACHE_NOTICE, { detail }))
+}
+
 export const viewKinds = ["memos", "tasks", "journal_entries", "documents"] as const
 export type Kind = typeof viewKinds[number]
 const singular = { memos: "memo", tasks: "task", journal_entries: "journal_entry", documents: "document" }

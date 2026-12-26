@@ -21,7 +21,7 @@ import {
   summarizeOutbox,
 } from "@/lib/pwa/outbox-status"
 import { readFreshBrowserSessionUserId } from "@/lib/api/client"
-import { CACHE_NOTICE, rebaseConflict, type ServerVersion } from "@/lib/pwa/offline-views"
+import { CACHE_NOTICE, rebaseConflict, type CacheNotice, type ServerVersion } from "@/lib/pwa/offline-views"
 import { useIsOffline } from "@/lib/pwa/online-status"
 import { isShelllessPath } from "@/lib/app-shell-paths"
 import { createSupabaseBrowserClient } from "@/lib/supabase/client"
@@ -43,7 +43,8 @@ export function OutboxStatusBar({ placement }: { placement: "inline" | "fixed" }
 
 function OutboxStatusBarInner({ placement }: { placement: "inline" | "fixed" }) {
   const isOffline = useIsOffline()
-  const [cachedAt, setCachedAt] = useState(0)
+  const [notice, setNotice] = useState<CacheNotice | null>(null)
+  const cachedAt = notice?.savedAt
   const [items, setItems] = useState<OutboxItem[]>([])
   const [sendingId, setSendingId] = useState<number | null>(null)
   const [open, setOpen] = useState(false)
@@ -63,7 +64,7 @@ function OutboxStatusBarInner({ placement }: { placement: "inline" | "fixed" }) 
   const clearView = useCallback(() => {
     readGenRef.current += 1
     ownerRef.current = null
-    setCachedAt(0)
+    setNotice(null)
     setItems([])
     setSendingId(null)
     setOpen(false)
@@ -92,11 +93,19 @@ function OutboxStatusBarInner({ placement }: { placement: "inline" | "fixed" }) 
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void reload()
     const onChange = () => void reload()
-    const onCache = (event: Event) => setCachedAt((event as CustomEvent<number>).detail)
+    const onOnline = () => {
+      setNotice(null)
+      void reload()
+    }
+    const onCache = (event: Event) => {
+      const { detail } = event as CustomEvent<CacheNotice>
+      if (detail.savedAt) setNotice(detail)
+      else setNotice(current => current?.resource === detail.resource ? null : current)
+    }
     window.addEventListener(CACHE_NOTICE, onCache)
     window.addEventListener(OUTBOX_FLUSHED_EVENT, onChange)
     window.addEventListener(OUTBOX_CHANGED_EVENT, onChange)
-    window.addEventListener("online", onChange)
+    window.addEventListener("online", onOnline)
     const { data: authListener } = supabase().auth.onAuthStateChange((_event, session) => {
       // サインアウト・別アカウントへの切り替えでは、前の人の行・送信中表示・シートを先に消す。
       if (shouldResetOutboxView(ownerRef.current, session?.user?.id ?? null)) clearView()
@@ -106,7 +115,7 @@ function OutboxStatusBarInner({ placement }: { placement: "inline" | "fixed" }) 
       window.removeEventListener(CACHE_NOTICE, onCache)
       window.removeEventListener(OUTBOX_FLUSHED_EVENT, onChange)
       window.removeEventListener(OUTBOX_CHANGED_EVENT, onChange)
-      window.removeEventListener("online", onChange)
+      window.removeEventListener("online", onOnline)
       authListener.subscription.unsubscribe()
     }
   }, [clearView, reload])

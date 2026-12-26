@@ -1,4 +1,4 @@
-import { CACHE_NOTICE, matchView, readCachedResponse, remember } from "@/lib/pwa/offline-views"
+import { matchView, notifyViewRead, readCachedResponse, remember } from "@/lib/pwa/offline-views"
 import { isQueueableSendFailure } from "@/lib/pwa/outbox"
 import { createSupabaseBrowserClient } from "@/lib/supabase/client"
 import {
@@ -297,6 +297,7 @@ export async function apiFetchForOwner<T>(path: string, owner: string, init?: Re
     await assertOwner()
     await remember(owner, path, data, method, started).catch(() => {})
     await assertOwner()
+    if (method === "GET" && !networkOnly) notifyViewRead(path, null)
     return data
   } catch (error) {
     if (method === "GET" && error instanceof ApiException && [403, 404].includes(error.status)) {
@@ -306,7 +307,7 @@ export async function apiFetchForOwner<T>(path: string, owner: string, init?: Re
     const cached = await readCachedResponse(owner, path).catch(() => null)
     if (!cached) throw error
     await assertOwner()
-    window.dispatchEvent(new CustomEvent(CACHE_NOTICE, { detail: cached.savedAt }))
+    notifyViewRead(path, cached.savedAt)
     return cached.data as T
   }
 }
