@@ -1,3 +1,5 @@
+import { ProtectionError, requireProtectionAccess } from "./content-protection.ts";
+import { ContentKeyError } from "./content-protection-codec.ts";
 import { RegistrationError, type RegistrationAction } from "./calendar-registrations.ts";
 import { CalendarMemoError, type CalendarMemoTarget } from "./calendar-memos.ts";
 import { CalendarSharingError, type CalendarShareRequest } from "./calendar-sharing.ts";
@@ -139,7 +141,19 @@ function inviteToken(raw: string): string {
   catch { return raw; }
 }
 
+const PRIVATE_CONTENT = { "cache-control": "private, no-store" };
+
+function contentDetail(payload: unknown) {
+  const data = payload as { document?: { locked?: boolean }; memo?: { locked?: boolean }; locked?: boolean };
+  if (data?.locked || data?.document?.locked || data?.memo?.locked) {
+    return json({ ...data, error: { code: "protection_locked", message: "認証アプリで再認証してください。" } }, 403, PRIVATE_CONTENT);
+  }
+  return json(payload, 200, PRIVATE_CONTENT);
+}
+
 function migratedReadError(error: unknown): Response | null {
+  if (error instanceof ProtectionError) return errorResponse(error.code, error.message, error.status);
+  if (error instanceof ContentKeyError) return errorResponse("protection_unavailable", error.message, 503);
   if (error instanceof AuthenticationServiceUnavailableError) return errorResponse("service_unavailable", error.message, 503);
   if (error instanceof AuthenticationError) return errorResponse("unauthorized", UNAUTHORIZED_MESSAGE, 401);
   if (error instanceof UserNotProvisionedError || error instanceof AccountWithdrawnError) return errorResponse("unauthorized", UNAUTHORIZED_MESSAGE, 401);
@@ -1034,6 +1048,30 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
     }
   }
 
+  const documentProtection = pathname.match(/^\/api\/v1\/documents\/(\d+)\/protection$/);
+  const memoProtection = pathname.match(/^\/api\/v1\/memos\/(\d+)\/protection$/);
+  const protectionId = documentProtection?.[1] ?? memoProtection?.[1];
+  const protectionList = request.method === "GET" && pathname === "/api/v1/content-protection";
+  if (protectionList || (request.method === "POST" && protectionId)) {
+    try {
+      const session = await authenticate(request, env);
+      if (protectionList) {
+        const list = (reader: ProjectReader) => reader.protectedContent();
+        return json(await (readerFactory ? list(await readerFactory(env, session)) : withProjectReader(env, session, list)), 200, PRIVATE_CONTENT);
+      }
+      requireProtectionAccess({ session });
+      const input = await readJsonBody(request, 4096);
+      if (input instanceof Response) return input;
+      if (!input || typeof input !== "object") return errorResponse("bad_request", "保護状態を指定してください。", 400);
+      const change = (writer: ProjectReader) => writer.protect(documentProtection ? "document" : "memo", protectionId!, input);
+      return json(await (readerFactory ? change(await readerFactory(env, session)) : withProjectWriter(env, session, change)), 200, PRIVATE_CONTENT);
+    } catch (error) {
+      const mapped = migratedReadError(error);
+      if (mapped) return mapped;
+      throw error;
+    }
+  }
+
   const memoRead = pathname.match(/^\/api\/v1\/memos(?:\/(\d+))?$/);
   if (request.method === "GET" && memoRead) {
     try {
@@ -1042,7 +1080,7 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
       const run = async (callback: (reader: ProjectReader) => Promise<unknown>) => readerFactory
         ? callback(await readerFactory(env, session))
         : withProjectReader(env, session, callback);
-      if (memoRead[1]) return json(await run((reader) => reader.getMemo(memoRead[1]!)));
+      if (memoRead[1]) return contentDetail(await run((reader) => reader.getMemo(memoRead[1]!)));
       return json(await run((reader) => reader.listMemos({
         q: textParam(url.searchParams.get("q")), limit: integer(url.searchParams.get("limit"), 50),
       })));
@@ -1148,7 +1186,7 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
         }
         return json(await write((writer) => writer.createMemo(input)), 201);
       }
-      if (request.method === "PATCH" && memoWrite[1]) return json(await write((writer) => writer.updateMemo(memoWrite[1]!, input)));
+      if (request.method === "PATCH" && memoWrite[1]) return json(await write((writer) => writer.updateMemo(memoWrite[1]!, input)), 200, PRIVATE_CONTENT);
       return errorResponse("not_found", "Not Found", 404);
     } catch (error) { const mapped = migratedReadError(error); if (mapped) return mapped; throw error; }
   }
@@ -1445,7 +1483,7 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
           if (env.DOCUMENT_SHEETS_ENABLED !== 'true') throw new SheetUnavailableError();
           return json(await write(writer=>writer.updateDocumentSheet(match[1]!,input)),200,{"cache-control":"private, no-store"});
         }
-        return json(await write((writer) => writer.updateDocument(match[1]!, (body as { document: object }).document)));
+        return json(await write((writer) => writer.updateDocument(match[1]!, (body as { document: object }).document)), 200, PRIVATE_CONTENT);
       }
 
       if (request.method === "DELETE" && match[1]) {
@@ -1456,7 +1494,7 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
       }
 
       if (match[1] && match[2] === "/markdown") {
-        return json(await run((reader) => reader.getDocumentMarkdown(match[1]!)), 200, { "cache-control": "private, no-store" });
+        return contentDetail(await run((reader) => reader.getDocumentMarkdown(match[1]!)));
       }
 
       if (match[1]) {
@@ -1465,7 +1503,7 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
           if (env.DOCUMENT_SHEETS_ENABLED !== 'true') throw new SheetUnavailableError();
           return json(await run(reader=>reader.getDocumentSheet(match[1]!)),200,{"cache-control":"private, no-store"});
         }
-        return json(await run((reader) => reader.getDocument(match[1]!)));
+        return contentDetail(await run((reader) => reader.getDocument(match[1]!)));
       }
 
       const projectId = textParam(url.searchParams.get("project_id"));

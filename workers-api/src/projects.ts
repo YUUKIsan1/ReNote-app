@@ -1,3 +1,5 @@
+import { changeProtection, listProtected, ProtectionError, type ProtectionAccess } from "./content-protection.ts";
+import { ContentKeyError, type ContentKind } from "./content-protection-codec.ts";
 import { eventRegistration, RegistrationError, type RegistrationAction } from "./calendar-registrations.ts";
 import { calendarMemos, CalendarMemoError, type CalendarMemoTarget } from "./calendar-memos.ts";
 import { CalendarSharingError, shareCalendar, type CalendarShareRequest } from "./calendar-sharing.ts";
@@ -134,6 +136,8 @@ export {
 };
 
 export interface ProjectReader {
+  protectedContent(): Promise<unknown>;
+  protect(kind: ContentKind, id: string, input: object): Promise<unknown>;
   calendar(params: { startAt?: string; endAt?: string; projectId?: string }): Promise<unknown>;
   createCalendarList(input: Record<string, unknown>): Promise<unknown>;
   updateCalendarList(id: string, input: Record<string, unknown>): Promise<unknown>;
@@ -410,7 +414,15 @@ export class PostgresProjectReader implements ProjectReader {
 
   private frontendOrigins: readonly string[];
 
-  constructor(client: PoolClient, userId: string, frontendOrigins: readonly string[] = []) {
+  private readonly protection?: ProtectionAccess;
+
+  protectedContent() { return listProtected(this.client, this.userId); }
+  protect(kind: ContentKind, id: string, input: object) {
+    return changeProtection(this.client, this.userId, kind, id, input, this.protection);
+  }
+
+  constructor(client: PoolClient, userId: string, frontendOrigins: readonly string[] = [], protection?: ProtectionAccess) {
+    this.protection = protection;
     this.frontendOrigins = frontendOrigins;
     this.client = client;
     this.userId = userId;
@@ -445,7 +457,7 @@ export class PostgresProjectReader implements ProjectReader {
   }
 
   async getMemo(id: string) {
-    return queryMemoShow(this.client, this.userId, id);
+    return queryMemoShow(this.client, this.userId, id, this.protection);
   }
   async listChannels(pinned: boolean) { return queryChannels(this.client, this.userId, pinned); }
   async listOpenChannels(options: { page: number; perPage: number }) { return queryOpenChannels(this.client, this.userId, options); }
@@ -538,8 +550,8 @@ export class PostgresProjectReader implements ProjectReader {
       };
     });
   }
-  async updateMemo(id: string, input: object) { return updateMemo(this.client, this.userId, id, input); }
-  async deleteMemo(id: string) { await deleteMemo(this.client, this.userId, id); }
+  async updateMemo(id: string, input: object) { return updateMemo(this.client, this.userId, id, input, this.protection); }
+  async deleteMemo(id: string) { await deleteMemo(this.client, this.userId, id, this.protection); }
   async delegateMemo(id: string) { return delegateMemo(this.client, this.userId, id); }
   async listMemoShares(id: string) { return queryMemoShares(this.client, this.userId, id); }
   async rejectMemoShareCreation(id: string) { return rejectMemoShareCreation(this.client, this.userId, id); }
@@ -746,11 +758,11 @@ export class PostgresProjectReader implements ProjectReader {
   async updateDocumentSheet(id: string,input: unknown) { return updateDocumentSheet(this.client,this.userId,id,input,this.frontendOrigins); }
 
   async getDocument(id: string) {
-    return queryDocumentShow(this.client, this.userId, id);
+    return queryDocumentShow(this.client, this.userId, id, this.protection);
   }
 
   async getDocumentMarkdown(id: string, now?: Date) {
-    return queryDocumentMarkdown(this.client, this.userId, id, now);
+    return queryDocumentMarkdown(this.client, this.userId, id, now, this.protection);
   }
 
   async getDocumentLinkIndex() {
@@ -770,11 +782,11 @@ export class PostgresProjectReader implements ProjectReader {
   }
 
   async updateDocument(id: string, input: DocumentUpdateInput) {
-    return updateDocument(this.client, this.userId, id, input);
+    return updateDocument(this.client, this.userId, id, input, this.protection);
   }
 
   async deleteDocument(id: string) {
-    return deleteDocument(this.client, this.userId, id);
+    return deleteDocument(this.client, this.userId, id, this.protection);
   }
 
   async publishDocument(id: string) {
@@ -1161,7 +1173,7 @@ export async function ensureUserProvisioned(client: Pick<PoolClient, "query">, s
       return id;
     } catch (error) {
       try { await client.query("ROLLBACK"); } catch { /* already outside tx */ }
-      if (error instanceof SheetUnavailableError || error instanceof SheetConflictError || error instanceof AccountWithdrawnError || error instanceof RejoinRequiredError || error instanceof UserNotProvisionedError) throw error;
+      if (error instanceof ProtectionError || error instanceof ContentKeyError || error instanceof SheetUnavailableError || error instanceof SheetConflictError || error instanceof AccountWithdrawnError || error instanceof RejoinRequiredError || error instanceof UserNotProvisionedError) throw error;
       if (isUniqueViolation(error) && attempt < PROVISION_MAX_ATTEMPTS - 1) continue;
       throw error;
     }
@@ -1189,10 +1201,10 @@ export async function withProjectReader<T>(env: Env, session: AuthenticatedSessi
     try {
       const user = await client.query("SELECT id::text FROM users WHERE supabase_id = $1::uuid LIMIT 1", [session.subject]);
       const userId = user.rows[0]?.id ?? await provisionUserWithWriter(env, session);
-      return await fn(new PostgresProjectReader(client, userId, (env.FRONTEND_URLS ?? "http://localhost:3000").split(",").map(value=>value.trim()).filter(Boolean)));
+      return await fn(new PostgresProjectReader(client, userId, (env.FRONTEND_URLS ?? "http://localhost:3000").split(",").map(value=>value.trim()).filter(Boolean), { session, secret: env.CONTENT_PROTECTION_KEY }));
     } finally { client.release(); }
   } catch (error) {
-    if (error instanceof SheetUnavailableError || error instanceof SheetConflictError || error instanceof AccountWithdrawnError || error instanceof RejoinRequiredError || error instanceof UserNotProvisionedError || error instanceof ProjectNotFoundError || error instanceof ProjectForbiddenError
+    if (error instanceof ProtectionError || error instanceof ContentKeyError || error instanceof SheetUnavailableError || error instanceof SheetConflictError || error instanceof AccountWithdrawnError || error instanceof RejoinRequiredError || error instanceof UserNotProvisionedError || error instanceof ProjectNotFoundError || error instanceof ProjectForbiddenError
       || error instanceof OwnedProjectNotFoundError || error instanceof DocumentNotFoundError || error instanceof DocumentConflictError || error instanceof DocumentValidationError
       || error instanceof AccessibleProjectNotFoundError || error instanceof TaskNotFoundError
       || error instanceof ProjectInviteForbiddenError || error instanceof ProjectInviteNotFoundError
@@ -1215,10 +1227,10 @@ export async function withProjectWriter<T>(env: Env, session: AuthenticatedSessi
     try {
       const user = await client.query("SELECT id::text FROM users WHERE supabase_id = $1::uuid LIMIT 1", [session.subject]);
       const userId = user.rows[0]?.id ?? await ensureUserProvisioned(client, session);
-      return await fn(new PostgresProjectReader(client, userId, (env.FRONTEND_URLS ?? "http://localhost:3000").split(",").map(value=>value.trim()).filter(Boolean)));
+      return await fn(new PostgresProjectReader(client, userId, (env.FRONTEND_URLS ?? "http://localhost:3000").split(",").map(value=>value.trim()).filter(Boolean), { session, secret: env.CONTENT_PROTECTION_KEY }));
     } finally { client.release(); }
   } catch (error) {
-    if (error instanceof SheetUnavailableError || error instanceof SheetConflictError || error instanceof AccountWithdrawnError || error instanceof RejoinRequiredError || error instanceof UserNotProvisionedError || error instanceof ProjectNotFoundError || error instanceof ProjectForbiddenError
+    if (error instanceof ProtectionError || error instanceof ContentKeyError || error instanceof SheetUnavailableError || error instanceof SheetConflictError || error instanceof AccountWithdrawnError || error instanceof RejoinRequiredError || error instanceof UserNotProvisionedError || error instanceof ProjectNotFoundError || error instanceof ProjectForbiddenError
       || error instanceof RegistrationError || error instanceof CalendarMemoError || error instanceof CalendarSharingError || error instanceof CalendarListNotFoundError || error instanceof CalendarListValidationError
       || error instanceof CalendarEventNotFoundError || error instanceof CalendarEventValidationError
       || error instanceof CalendarParticipantNotFoundError || error instanceof CalendarResponseRequestError

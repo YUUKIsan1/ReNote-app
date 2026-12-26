@@ -1,5 +1,7 @@
 "use client"
 
+import { ProtectionBadge } from "@/components/security/ProtectionBadge"
+
 import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useEffect, useState } from "react"
@@ -159,7 +161,7 @@ function PostCard({
           </span>
         </div>
         <p className="mt-1 line-clamp-2 text-xs leading-5 text-text-secondary">
-          {document.excerpt || "本文はまだありません"}
+          {document.protection_enabled ? <ProtectionBadge /> : document.excerpt || "本文はまだありません"}
         </p>
         {(document.tags?.length ?? 0) > 0 && (
           <div className="mt-2 flex flex-wrap gap-1">
@@ -178,12 +180,12 @@ function PostCard({
         </span>
         <Link
           className="action-secondary action-compact"
-          href={`/posts/${document.id}/edit`}
+          href={document.protection_enabled ? `/documents/${document.id}` : `/posts/${document.id}/edit`}
         >
           <Pencil className="h-3.5 w-3.5" />
-          編集
+          {document.protection_enabled ? "開く" : "編集"}
         </Link>
-        <button
+        {!document.protection_enabled && <button
           aria-busy={deleting}
           className="action-danger"
           disabled={deleting}
@@ -191,7 +193,7 @@ function PostCard({
           type="button"
         >
           <ActionLabel busy={deleting} pendingText="削除中…" icon={<Trash2 className="h-3.5 w-3.5" />}>削除</ActionLabel>
-        </button>
+        </button>}
       </div>
     </div>
   )

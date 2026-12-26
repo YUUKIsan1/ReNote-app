@@ -19,6 +19,8 @@ import {
   seedUser,
 } from "./helpers/authz-db.mjs";
 
+import { changeProtection } from "../src/content-protection.ts";
+import { queryDashboard } from "../src/dashboard.ts";
 import { delegateMemo, queryMemos, queryMemoShow, updateMemo, deleteMemo } from "../src/memos.ts";
 import { queryMemoShares, deleteMemoShare } from "../src/memo-shares.ts";
 import { addMemoChannels, listMemoComments } from "../src/memo-collaboration.ts";
@@ -487,6 +489,70 @@ test("task list: project member sees tasks, outsider gets not-found", { skip: !D
   const memberTasks = await queryTasks(client, member, { projectId });
   assert.ok(memberTasks.tasks.some((task) => task.id === taskId));
   await assert.rejects(queryTasks(client, outsider, { projectId }), notFound);
+});
+
+test("memo protection hides the delegation-time title after edits and restores only cleared snapshots", { skip: !DB_READY }, async t => {
+  const { client, owner, member } = await seededDb(t);
+  const projectId = await seedProject(client, owner, "P", { memberIds: [member] });
+  const access = { secret: crypto.randomUUID(), session: { kind: "browser", authentication: {
+    aal: "aal2", methods: [{ method: "totp", timestamp: Math.floor(Date.now() / 1000) }],
+  } } };
+  const original = "委託時の本文🌙" + "あ".repeat(40);
+  const label = "観察ノート";
+  const id = await seedMemo(client, owner, { projectId, text: original });
+  const { task } = await delegateMemo(client, owner, id);
+  assert.equal(task.title, [...original].slice(0, 36).join(""));
+  const { task: renamed } = await delegateMemo(client, owner, id);
+  await updateTask(client, owner, renamed.id, { title: "手動で変更した名前" });
+  const empty = await seedTask(client, owner, { projectId, title: "本文なし" });
+  // A task can also carry the original automatic title after its own snapshot is cleared.
+  const { task: suggestionOnly } = await delegateMemo(client, owner, id);
+  await updateTask(client, owner, suggestionOnly.id, { source_memo_text: "" });
+  await client.query("UPDATE tasks SET source_memo_id=$1 WHERE id=$2", [id, empty]);
+  const snapshot = async taskId =>
+    (await client.query("SELECT title, source_memo_text FROM tasks WHERE id=$1", [taskId])).rows[0];
+
+  await updateMemo(client, owner, id, { memo_text: "委託後の本文" });
+  assert.equal((await snapshot(task.id)).source_memo_text, original);
+  await changeProtection(client, owner, "memo", id, { enabled: true, protection_label: label }, access);
+  assert.deepEqual(await snapshot(task.id), { title: label, source_memo_text: "" });
+  assert.deepEqual(await snapshot(suggestionOnly.id), { title: label, source_memo_text: "" });
+  assert.deepEqual(await snapshot(renamed.id), { title: "手動で変更した名前", source_memo_text: "" });
+  for (const viewer of [owner, member]) {
+    const list = await queryTasks(client, viewer, { projectId });
+    assert.equal(list.tasks.find(row => row.id === task.id)?.title, label);
+    assert.doesNotMatch(JSON.stringify(list), /委託時の本文|委託後の本文/);
+    assert.doesNotMatch(JSON.stringify(await queryDashboard(client, viewer)), /委託時の本文|委託後の本文/);
+    assert.equal((await queryTasks(client, viewer, { projectId, q: "委託時の本文" })).tasks.length, 0);
+  }
+
+  await updateMemo(client, owner, id, { memo_text: "保護中の更新" }, access);
+  await changeProtection(client, owner, "memo", id, { enabled: false }, access);
+  assert.equal((await snapshot(task.id)).source_memo_text, "保護中の更新");
+  assert.equal((await snapshot(renamed.id)).title, "手動で変更した名前");
+  assert.equal((await snapshot(empty)).source_memo_text, "");
+  assert.equal((await snapshot(suggestionOnly.id)).source_memo_text, "");
+  const pending = await client.query("SELECT id FROM tasks WHERE source_memo_id=$1 AND source_memo_text_redacted", [id]);
+  assert.equal(pending.rowCount, 0);
+
+  await changeProtection(client, owner, "memo", id, { enabled: true, protection_label: label }, access);
+  await deleteMemo(client, owner, id, access);
+  const detached = await client.query("SELECT source_memo_id, source_memo_text_redacted FROM tasks WHERE id=$1", [task.id]);
+  assert.deepEqual(detached.rows[0], { source_memo_id: null, source_memo_text_redacted: false });
+});
+
+test("memo protection recognizes snapshot titles without a saved suggestion", { skip: !DB_READY }, async t => {
+  const { client, owner } = await seededDb(t);
+  const id = await seedMemo(client, owner, { text: "書き換え後" });
+  const title = "委託時の見出し";
+  const taskId = await seedTask(client, owner, { title });
+  await client.query("UPDATE tasks SET source_memo_id=$1, source_memo_text=$2 WHERE id=$3", [id, title, taskId]);
+  await changeProtection(client, owner, "memo", id, { enabled: true, protection_label: "保護ラベル" }, {
+    secret: crypto.randomUUID(), session: { kind: "browser", authentication: {
+      aal: "aal2", methods: [{ method: "totp", timestamp: Math.floor(Date.now() / 1000) }],
+    } },
+  });
+  assert.equal((await queryTaskShow(client, owner, taskId)).task.title, "保護ラベル");
 });
 
 // A shared task exposes its source memo's body only to users who can read the

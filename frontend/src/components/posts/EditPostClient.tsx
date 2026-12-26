@@ -55,6 +55,7 @@ export function EditPostClient({ postId }: { postId: string }) {
     void fetchDocument(postId)
       .then((document) => {
         if (!active) return
+        if (document.protection_enabled) { router.replace(`/documents/${postId}`); return }
         if (document.document_kind !== "post") {
           setError("この原稿は投稿ではありません")
           setIsEditablePost(false)
@@ -87,7 +88,7 @@ export function EditPostClient({ postId }: { postId: string }) {
     return () => {
       active = false
     }
-  }, [postId])
+  }, [postId, router])
 
   function addTag(raw: string) {
     const tag = normalizeTagInput(raw)

@@ -1,3 +1,5 @@
+import { ProtectionError, protectionExpiry, requireProtectionAccess, type ProtectionAccess } from "./content-protection.ts";
+import { CONTENT_KEY_VERSION, decryptContent, encryptContent } from "./content-protection-codec.ts";
 import type { PoolClient, QueryResultRow } from "pg";
 import { encodeCursor, type Cursor } from "./cursor.ts";
 import { emitProductEvent } from "./events.ts";
@@ -129,7 +131,8 @@ function documentPayload(row: QueryResultRow) {
     content_format: row.content_format === "sheet" ? "sheet" as const : "page" as const,
     document_kind: row.document_kind,
     post_format: row.post_format,
-    excerpt: row.excerpt,
+    excerpt: row.protection_enabled ? "" : row.excerpt,
+    ...(row.protection_enabled ? { protection_enabled: true, locked: true } : {}),
     slide_url: row.slide_url,
     generated_at: iso(row.generated_at),
     publication_status: row.publication_status,
@@ -247,14 +250,14 @@ function expectedDocumentVersion(input: DocumentUpdateInput): string | undefined
   return raw; // Keep PostgreSQL microseconds; Date serialization would truncate them.
 }
 
-export async function updateDocument(client: PoolClient, userId: string, documentId: string, input: DocumentUpdateInput) {
+export async function updateDocument(client: PoolClient, userId: string, documentId: string, input: DocumentUpdateInput, access?: ProtectionAccess) {
   const expectedVersion = expectedDocumentVersion(input);
   await client.query("BEGIN");
   try {
     if (!/^\d+$/.test(documentId) || BigInt(documentId) <= 0n) throw new DocumentNotFoundError(documentId);
     const locked = await client.query(
       `SELECT id::text, title, to_jsonb(documents)->>'content_format' AS content_format, document_type, document_kind, post_format, excerpt, slide_url,
-        project_id::text, tags, publication_status, closed_at, ship_on
+        project_id::text, tags, publication_status, closed_at, ship_on, protection_enabled
        FROM documents
        WHERE id = $1::bigint AND user_id = $2::bigint
        LIMIT 1 FOR UPDATE`,
@@ -266,12 +269,16 @@ export async function updateDocument(client: PoolClient, userId: string, documen
       throw new DocumentValidationError('スプシの本文はテーブル画面から編集してください。形式や公開先は変更できません。', { sheet: ['はテーブル画面から編集してください'] });
     }
 
+    const protectedEdit = current.protection_enabled && hasOwn(input, "excerpt");
+    if (protectedEdit) requireProtectionAccess(access);
     const title = hasOwn(input, "title") ? String(input.title ?? "").trim() : String(current.title);
     if (!title) throw new DocumentValidationError("Title can't be blank", { title: ["can't be blank"] });
     const documentType = hasOwn(input, "document_type")
       ? createAllowed(DOCUMENT_TYPES, input.document_type, current.document_type) : current.document_type;
     const documentKind = hasOwn(input, "document_kind")
       ? createAllowed(DOCUMENT_KINDS, input.document_kind, current.document_kind) : current.document_kind;
+    if (current.protection_enabled && documentKind === "post" && current.document_kind !== "post")
+      throw new ProtectionError(409, "保護中のドキュメントは投稿にできません。");
     const postFormat = hasOwn(input, "post_format")
       ? createAllowed(POST_FORMATS, input.post_format, current.post_format) : current.post_format;
     const excerpt = hasOwn(input, "excerpt") ? String(input.excerpt ?? "").trim() : String(current.excerpt);
@@ -320,15 +327,18 @@ export async function updateDocument(client: PoolClient, userId: string, documen
       String(projectId ?? "") !== String(current.project_id ?? "");
     const saveKind = contentChanged ? "content" : metadataChanged ? "metadata" : null;
 
+    const body = protectedEdit
+      ? await encryptContent(access?.secret, { kind: "document", userId, id: String(current.id) }, excerpt)
+      : excerpt;
     const changed = await client.query(
       `UPDATE documents SET title = $2, document_type = $3, document_kind = $4, post_format = $5,
-        excerpt = $6, slide_url = $7, project_id = $8::bigint, tags = $9::text[], closed_at = $10,
+        ${protectedEdit ? `excerpt_ciphertext = $6, protection_key_version = ${CONTENT_KEY_VERSION}` : "excerpt = $6"}, slide_url = $7, project_id = $8::bigint, tags = $9::text[], closed_at = $10,
         ship_on = $11::date, updated_at = ${expectedVersion ? "GREATEST(clock_timestamp() AT TIME ZONE 'UTC', updated_at + interval '1 microsecond')" : "NOW()"}
        WHERE id = $1::bigint${expectedVersion ? " AND updated_at = $12::timestamp RETURNING id" : ""}`,
-      [documentId, title, documentType, documentKind, postFormat, excerpt, slideUrl, projectId, tags, closedAt, shipOn, ...(expectedVersion ? [expectedVersion] : [])],
+      [documentId, title, documentType, documentKind, postFormat, body, slideUrl, projectId, tags, closedAt, shipOn, ...(expectedVersion ? [expectedVersion] : [])],
     );
     if (expectedVersion && changed.rowCount !== 1) throw new DocumentConflictError();
-    const payload = await queryDocumentShow(client, userId, documentId);
+    const payload = await queryDocumentShow(client, userId, documentId, access);
     await client.query("COMMIT");
     if (saveKind) {
       await emitProductEvent(client, userId, "document_saved", {
@@ -344,17 +354,18 @@ export async function updateDocument(client: PoolClient, userId: string, documen
   }
 }
 
-export async function deleteDocument(client: PoolClient, userId: string, documentId: string): Promise<void> {
+export async function deleteDocument(client: PoolClient, userId: string, documentId: string, access?: ProtectionAccess): Promise<void> {
   await client.query("BEGIN");
   try {
     if (!/^\d+$/.test(documentId) || BigInt(documentId) <= 0n) throw new DocumentNotFoundError(documentId);
     const locked = await client.query(
-      `SELECT id::text FROM documents
+      `SELECT id::text, protection_enabled FROM documents
        WHERE id = $1::bigint AND user_id = $2::bigint
        LIMIT 1 FOR UPDATE`,
       [documentId, userId],
     );
     if (!locked.rows[0]) throw new DocumentNotFoundError(documentId);
+    if (locked.rows[0].protection_enabled) requireProtectionAccess(access);
     await client.query(
       "DELETE FROM documents WHERE user_id = $1::bigint AND id = $2::bigint",
       [userId, documentId],
@@ -381,7 +392,7 @@ export async function publishDocument(client: PoolClient, userId: string, docume
     if (!/^\d+$/.test(documentId) || BigInt(documentId) <= 0n) throw new DocumentNotFoundError(documentId);
     const locked = await client.query(
       `SELECT d.id::text, d.title, to_jsonb(d)->>'content_format' AS content_format, d.post_format, d.excerpt, d.slide_url, d.publication_status,
-        d.published_at, d.slug, u.username
+        d.published_at, d.slug, u.username, d.protection_enabled
        FROM documents d JOIN users u ON u.id = d.user_id
        WHERE d.id = $1::bigint AND d.user_id = $2::bigint
        LIMIT 1 FOR UPDATE OF d`,
@@ -389,6 +400,7 @@ export async function publishDocument(client: PoolClient, userId: string, docume
     );
     const document = locked.rows[0];
     if (!document) throw new DocumentNotFoundError(documentId);
+    if (document.protection_enabled) throw new ProtectionError(409, "保護中のドキュメントは公開できません。");
     if (document.content_format === 'sheet') throw new DocumentValidationError('スプシは公開できません。素材と下書きの管理に使用してください。', { sheet: ['は非公開です'] });
 
     let slug = document.slug as string | null;
@@ -444,7 +456,7 @@ export async function queryDocuments(client: PoolClient, userId: string, params:
   const result = await client.query(
     `SELECT d.id, d.title, to_jsonb(d)->>'content_format' AS content_format, d.document_type, d.document_kind, d.post_format, d.excerpt,
       d.slide_url, d.generated_at, d.publication_status, d.published_at, d.slug, d.tags,
-      d.external_source, d.external_id,
+      d.external_source, d.external_id, d.protection_enabled,
       d.closed_at, d.ship_on,
       to_char(d.generated_at, 'YYYY-MM-DD"T"HH24:MI:SS.US') || 'Z' AS cursor_generated_at,
       p.id AS joined_project_id, p.name AS joined_project_name,
@@ -454,7 +466,7 @@ export async function queryDocuments(client: PoolClient, userId: string, params:
      LEFT JOIN projects p ON p.id = d.project_id
      LEFT JOIN tasks t ON t.id = d.source_task_id
      WHERE d.user_id = $1
-       AND ($2::text IS NULL OR d.title ILIKE $2 OR d.excerpt ILIKE $2)
+       AND ($2::text IS NULL OR d.title ILIKE $2 OR (NOT d.protection_enabled AND d.excerpt ILIKE $2))
        AND ($3::text IS NULL OR d.document_type = $3)
        AND ($4::text IS NULL OR d.document_kind = $4)
        AND ($5::bigint IS NULL OR d.project_id = $5)
@@ -488,7 +500,7 @@ export async function queryMeLite(client: PoolClient, userId: string) {
   return { user: { avatar_url: row.avatar_url, initials } };
 }
 
-export async function queryDocumentShow(client: PoolClient, userId: string, documentId: string) {
+export async function queryDocumentShow(client: PoolClient, userId: string, documentId: string, access?: ProtectionAccess) {
   if (!/^\d+$/.test(documentId) || BigInt(documentId) <= 0n) {
     throw new DocumentNotFoundError(documentId);
   }
@@ -496,8 +508,8 @@ export async function queryDocumentShow(client: PoolClient, userId: string, docu
   const result = await client.query(
     `SELECT d.id, d.title, to_jsonb(d)->>'content_format' AS content_format, d.document_type, d.document_kind, d.post_format, d.excerpt,
       d.slide_url, d.generated_at, d.publication_status, d.published_at, d.slug, d.tags,
-      d.external_source, d.external_id,
-      d.source_task_id, d.closed_at, d.ship_on,
+      d.external_source, d.external_id, d.protection_enabled,
+      d.source_task_id, d.closed_at, d.ship_on, d.excerpt_ciphertext, d.protection_key_version,
       to_char(d.updated_at, 'YYYY-MM-DD"T"HH24:MI:SS.US') || 'Z' AS saved_version, CURRENT_TIMESTAMP AS _read_at,
       p.id AS joined_project_id, p.name AS joined_project_name,
       t.id AS joined_task_id, t.title AS joined_task_title, t.status AS joined_task_status,
@@ -513,14 +525,25 @@ export async function queryDocumentShow(client: PoolClient, userId: string, docu
   if (!row) throw new DocumentNotFoundError(documentId);
 
   const base = documentPayload(row);
+  const content = await documentBody(row, userId, access);
 
   return {
     document: {
       ...base,
-      body: row.excerpt,
+      ...content,
+      excerpt: content.body,
       updated_at: typeof row.saved_version === "string" ? row.saved_version : iso(row.updated_at),
     },
   };
+}
+
+async function documentBody(row: QueryResultRow, userId: string, access?: ProtectionAccess) {
+  if (!row.protection_enabled) return { body: row.excerpt };
+  const expires = protectionExpiry(access);
+  if (!expires) return { body: "", locked: true, protection_enabled: true };
+  const body = await decryptContent(access?.secret, { kind: "document", userId, id: String(row.id) },
+    row.excerpt_ciphertext, row.protection_key_version);
+  return { body, locked: false, protection_enabled: true, unlocked_until: expires };
 }
 
 function yamlValue(value: unknown): string {
@@ -580,13 +603,13 @@ function documentMarkdown(row: QueryResultRow, now: Date) {
   ].join("\n");
 }
 
-export async function queryDocumentMarkdown(client: PoolClient, userId: string, documentId: string, now = new Date()) {
+export async function queryDocumentMarkdown(client: PoolClient, userId: string, documentId: string, now = new Date(), access?: ProtectionAccess) {
   if (!/^\d+$/.test(documentId) || BigInt(documentId) <= 0n) {
     throw new DocumentNotFoundError(documentId);
   }
 
   const result = await client.query(
-    `SELECT d.id, d.title, to_jsonb(d)->>'content_format' AS content_format, d.document_type, d.excerpt, d.generated_at, d.project_id, d.source_task_id,
+    `SELECT d.id, d.title, to_jsonb(d)->>'content_format' AS content_format, d.document_type, d.excerpt, d.generated_at, d.project_id, d.source_task_id, d.protection_enabled, d.excerpt_ciphertext, d.protection_key_version,
       p.id AS joined_project_id, p.name AS joined_project_name,
       t.title AS joined_task_title
      FROM documents d
@@ -599,7 +622,9 @@ export async function queryDocumentMarkdown(client: PoolClient, userId: string, 
   const row = result.rows[0];
   if (!row) throw new DocumentNotFoundError(documentId);
 
-  return { markdown: documentMarkdown(row, now), filename: `document-${row.id}.md` };
+  const content = await documentBody(row, userId, access);
+  if (content.locked) return { ...content, title: row.title, markdown: "", filename: `document-${row.id}.md` };
+  return { markdown: documentMarkdown({ ...row, excerpt: content.body }, now), filename: `document-${row.id}.md` };
 }
 
 /**

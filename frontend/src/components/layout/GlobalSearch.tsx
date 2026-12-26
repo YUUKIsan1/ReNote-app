@@ -1,5 +1,7 @@
 "use client"
 
+import { ProtectionBadge } from "@/components/security/ProtectionBadge"
+
 import { ArrowDown, ArrowUp, CornerDownLeft, FileText, FolderKanban, House, ListTodo, LoaderCircle, NotebookTabs, Search, X } from "lucide-react"
 import Link from "next/link"
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ComponentType } from "react"
@@ -17,6 +19,7 @@ type SearchResult = {
   kind: "ページ" | "プロジェクト" | "Task" | "メモ" | "Document"
   title: string
   detail?: string
+  protected?: boolean
 }
 
 const MAX_RESULTS_PER_KIND = 4
@@ -185,12 +188,13 @@ export function GlobalSearch({ compact = false, trigger: Trigger }: {
             ),
             ...limitResults(
               workspace.memos
-                .filter((memo) => includesQuery(normalizedQuery, memo.memo_text, memo.project_name))
+                .filter((memo) => includesQuery(normalizedQuery, memo.memo_text, memo.protection_enabled ? undefined : memo.project_name))
                 .map((memo) => ({
                   href: `/memos/${memo.id}`,
                   id: `memo-${memo.id}`,
                   kind: "メモ" as const,
                   title: memo.memo_text,
+                  protected: memo.protection_enabled,
                   detail: memo.project_name ?? undefined,
                 })),
             ),
@@ -200,6 +204,7 @@ export function GlobalSearch({ compact = false, trigger: Trigger }: {
                 id: `document-${document.id}`,
                 kind: "Document" as const,
                 title: document.title,
+                protected: document.protection_enabled,
                 detail: document.excerpt || document.project?.name || undefined,
               })),
             ),
@@ -422,7 +427,7 @@ export function GlobalSearch({ compact = false, trigger: Trigger }: {
                           </span>
                           <span className="min-w-0 flex-1">
                             <span className="block truncate text-sm font-semibold">{item.title}</span>
-                            {item.detail && <span className="mt-0.5 block truncate text-xs text-text-secondary">{item.detail}</span>}
+                            {item.protected ? <ProtectionBadge /> : item.detail && <span className="mt-0.5 block truncate text-xs text-text-secondary">{item.detail}</span>}
                           </span>
                           <CornerDownLeft aria-hidden className="hidden h-4 w-4 text-brand group-hover:block group-focus-visible:block" />
                         </Link>

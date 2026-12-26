@@ -1,5 +1,9 @@
 "use client"
 
+import { SheetOwner as PrivateOwner } from "@/components/sheets/SheetOwner"
+import { useReducer } from "react"
+import { ContentProtection, useProtectionExpiry } from "@/components/security/ContentProtection"
+
 import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useParams, useRouter } from "next/navigation"
@@ -55,11 +59,18 @@ const DELEGATION_TYPE_LABEL: Record<string, string> = {
 }
 
 export default function MemoDetailPage() {
+  const [revision, refresh] = useReducer(n => n + 1, 0)
+  const { id } = useParams<{ id: string }>()
+  return <PrivateOwner>{owner => <MemoDetail key={`${owner}:${id}:${revision}`} owner={owner} refresh={refresh} />}</PrivateOwner>
+}
+
+function MemoDetail({ refresh, owner }: { refresh: () => void; owner: string }) {
   const confirmDelete = useConfirmDialog()
   const params = useParams<{ id: string }>()
   const router = useRouter()
   const id = params.id
   const [memo, setMemo] = useState<MemoRecord | null>(null)
+  useProtectionExpiry(memo?.unlocked_until, refresh)
   const [loading, setLoading] = useState(true)
   const [delegating, setDelegating] = useState(false)
   const [selectedChannelIds, setSelectedChannelIds] = useState<number[]>([])
@@ -73,8 +84,8 @@ export default function MemoDetailPage() {
 
   const suggestion = useMemo(() => (memo ? fallbackSuggestion(memo) : null), [memo])
   const canDelegate = memo?.status === "pending" || memo?.status === "suggested"
-  const showDelegationPlan = canDelegate || memo?.status === "accepted"
-  const isSimpleNote = memo?.status === "stored"
+  const showDelegationPlan = !memo?.protection_enabled && (canDelegate || memo?.status === "accepted")
+  const isSimpleNote = memo?.protection_enabled || memo?.status === "stored"
   const isReadOnly = Boolean(memo?.is_shared)
   const primaryChannel = memo?.channels?.[0]
   const returnedToChannel = returnTo?.startsWith("/channels/") ? returnTo : null
@@ -98,7 +109,7 @@ export default function MemoDetailPage() {
   useEffect(() => {
     let active = true
 
-    fetchMemo(id)
+    fetchMemo(id, owner)
       .then((data) => {
         if (!active) return
         setMemo(data)
@@ -126,7 +137,7 @@ export default function MemoDetailPage() {
     return () => {
       active = false
     }
-  }, [id])
+  }, [id, owner])
 
   async function handleDelegate() {
     if (!memo || delegating) return
@@ -152,7 +163,7 @@ export default function MemoDetailPage() {
     setError(null)
 
     try {
-      const updated = await updateMemo(memo.id, { memo_text: draftText.trim() })
+      const updated = await updateMemo(memo.id, { memo_text: draftText.trim() }, owner)
       setMemo(updated)
       setDraftText(updated.memo_text)
       setEditing(false)
@@ -184,7 +195,7 @@ export default function MemoDetailPage() {
     setError(null)
 
     try {
-      await deleteMemo(memo.id)
+      await deleteMemo(memo.id, owner)
       router.push("/memos")
     } catch (deleteError) {
       console.error("[memos] failed to delete memo", deleteError)
@@ -208,7 +219,7 @@ export default function MemoDetailPage() {
         await assignChannels(memo.id, idsToAdd)
       }
       await Promise.all(idsToRemove.map((channelId) => removeChannel(memo.id, channelId)))
-      const updated = await fetchMemo(memo.id)
+      const updated = await fetchMemo(memo.id, owner)
       setMemo(updated)
       setSelectedChannelIds((updated.channels ?? []).map((channel) => channel.id))
     } catch (saveError) {
@@ -240,9 +251,14 @@ export default function MemoDetailPage() {
     )
   }
 
+  if (memo.locked) return <div className="mx-auto max-w-lg px-4 py-6">
+    <Link href={backHref} className="text-sm text-text-secondary">← {backLabel}</Link>
+    <ContentProtection kind="memo" owner={owner} id={memo.id} enabled lockedTitle={memo.protection_label ?? memo.memo_text} refresh={refresh} />
+  </div>
+
   return (
-    <div className="mx-auto w-full max-w-6xl px-8 py-8">
-      <div className="mb-7 flex items-center justify-between gap-4">
+    <div className="mx-auto w-full max-w-6xl px-4 py-8 sm:px-8">
+      <div className="mb-7 flex flex-wrap items-center justify-between gap-4">
         <Link
           href={backHref}
           className="inline-flex items-center gap-2 text-sm font-medium text-text-secondary transition-colors hover:text-text-primary"
@@ -257,7 +273,7 @@ export default function MemoDetailPage() {
             </span>
           ) : (
             <>
-              <button
+              {!isSimpleNote && <button
                 className="action-secondary"
                 onClick={() => {
                   setDraftText(memo.memo_text)
@@ -267,7 +283,7 @@ export default function MemoDetailPage() {
               >
                 {editing ? <X className="h-4 w-4" /> : <Pencil className="h-4 w-4" />}
                 {editing ? "閉じる" : "編集"}
-              </button>
+              </button>}
               <button
                 aria-busy={deletingMemo}
                 className="action-danger"
@@ -282,6 +298,7 @@ export default function MemoDetailPage() {
         </div>
       </div>
 
+      {!isReadOnly && !editing && !savingMemo && draftText === memo.memo_text && <ContentProtection kind="memo" owner={owner} id={memo.id} enabled={memo.protection_enabled} refresh={refresh} />}
       <section className={isSimpleNote ? "grid gap-6" : "grid gap-6 lg:grid-cols-[minmax(0,1fr)_380px]"}>
         <article className="rounded-xl border border-border-default bg-card p-6">
           <div className="flex items-start justify-between gap-4">
@@ -290,7 +307,7 @@ export default function MemoDetailPage() {
                 {showDelegationPlan ? "Source memo" : "Note detail"}
               </p>
               <h1 className="mt-2 text-2xl font-semibold text-text-primary">
-                {showDelegationPlan ? "委託するメモ" : "ノート詳細"}
+                {memo.protection_label ?? (showDelegationPlan ? "委託するメモ" : "ノート詳細")}
               </h1>
             </div>
           </div>

@@ -69,18 +69,18 @@ test("quick memo create completes even when the telemetry insert fails", async (
 });
 
 test("memo update changes only an owned memo and keeps project_id when omitted", async () => {
-  const client = clientWith([[{ id: 9 }], [row]]);
+  const client = clientWith([[], [{ id: "9" }], [{ id: 9 }], [row], []]);
   await updateMemo(client, "7", "9", { memo_text: "updated" });
-  assert.match(client.calls[0].text, /WHERE id = \$1::bigint AND user_id = \$2::bigint/);
-  assert.match(client.calls[0].text, /CASE WHEN \$4::boolean THEN \$5::bigint ELSE project_id END/);
-  assert.deepEqual(client.calls[0].values, ["9", "7", "updated", false, null]);
+  assert.match(client.calls[2].text, /WHERE id = \$1::bigint AND user_id = \$2::bigint/);
+  assert.match(client.calls[2].text, /CASE WHEN \$4::boolean THEN \$5::bigint ELSE project_id END/);
+  assert.deepEqual(client.calls[2].values, ["9", "7", "updated", false, null]);
 });
 
 test("memo update can attach an owned project without clearing omitted fields", async () => {
-  const client = clientWith([[{ id: 3 }], [{ id: 9 }], [row]]);
+  const client = clientWith([[{ id: 3 }], [], [{ id: "9" }], [{ id: 9 }], [row], []]);
   await updateMemo(client, "7", "9", { memo_text: "updated", project_id: "3" });
   assert.deepEqual(client.calls[0].values, ["3", "7"]);
-  assert.deepEqual(client.calls[1].values, ["9", "7", "updated", true, "3"]);
+  assert.deepEqual(client.calls[3].values, ["9", "7", "updated", true, "3"]);
 });
 
 test("memo delete locks ownership before removing Rails-dependent records", async () => {
@@ -88,7 +88,7 @@ test("memo delete locks ownership before removing Rails-dependent records", asyn
   await deleteMemo(client, "7", "9");
   assert.deepEqual(client.calls.map((call) => call.text.trim().split(/\s+/).slice(0, 3).join(" ")), [
     "BEGIN",
-    "SELECT id FROM",
+    "SELECT id, protection_enabled",
     "UPDATE tasks SET",
     "DELETE FROM memo_channels",
     "DELETE FROM channel_suggestion_rejections",
@@ -105,7 +105,7 @@ test("memo delete rejects inaccessible ids before touching related records", asy
   await assert.rejects(deleteMemo(client, "7", "9"), MemoNotFoundError);
   assert.deepEqual(client.calls.map((call) => call.text.trim()), [
     "BEGIN",
-    "SELECT id FROM memos WHERE id = $1::bigint AND user_id = $2::bigint FOR UPDATE",
+    "SELECT id, protection_enabled FROM memos WHERE id = $1::bigint AND user_id = $2::bigint FOR UPDATE",
     "ROLLBACK",
   ]);
 });
@@ -116,7 +116,7 @@ test("memo delete rolls back when dependent cleanup fails", async () => {
     calls,
     async query(text, values) {
       calls.push({ text, values });
-      if (text.startsWith("SELECT id FROM memos")) return { rows: [{ id: 9 }] };
+      if (text.startsWith("SELECT id, protection_enabled FROM memos")) return { rows: [{ id: 9 }] };
       if (text.startsWith("DELETE FROM memo_comments")) throw new Error("cleanup failed");
       return { rows: [] };
     },

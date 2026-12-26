@@ -51,7 +51,7 @@ const BROWSER_SESSION_CACHE_MS = 4000
 // auth-js only times out the lock acquire, not the work inside the lock.
 const BROWSER_SESSION_READ_TIMEOUT_MS = 8000
 
-function invalidateBrowserSessionCache() {
+export function invalidateBrowserSessionCache() {
   browserSessionRead = null
   browserSessionCache = undefined
   browserSessionCachedAt = 0
@@ -393,6 +393,15 @@ async function apiFetchWithSession<T>(
       body,
       response.statusText || `リクエストに失敗しました (HTTP ${response.status})`,
     )
+    // Only the two detail views can render a locked metadata response.
+    if (response.status === 403 && error.code === "protection_locked" &&
+      (init?.method ?? "GET") === "GET" && /^\/api\/v1\/(documents|memos)\/\d+$/.test(path)) {
+      const { document, memo } = body as { document?: Record<string, unknown>; memo?: Record<string, unknown> }
+      if (document?.locked === true && document.protection_enabled && document.body === "" && document.excerpt === "")
+        return { document } as T
+      if (memo?.locked === true && memo.protection_enabled && memo.memo_text === memo.protection_label)
+        return { memo } as T
+    }
     if (isNetworkErrorMessage(error.message)) {
       error.message = "サーバーに接続できませんでした"
     } else {

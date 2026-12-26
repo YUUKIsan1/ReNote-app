@@ -1,3 +1,5 @@
+import { protectionExpiry, requireProtectionAccess, type ProtectionAccess } from "./content-protection.ts";
+import { CONTENT_KEY_VERSION, decryptContent, encryptContent } from "./content-protection-codec.ts";
 import type { PoolClient, QueryResultRow } from "pg";
 import { emitProductEvent } from "./events.ts";
 
@@ -34,11 +36,13 @@ function buildSuggestion(text: string): MemoSuggestion {
 function payload(row: QueryResultRow, currentUserId: string) {
   const privateDetails = row.personally_visible === true;
   return {
-    id: String(row.id), memo_text: row.memo_text, status: row.status, created_at: iso(row.created_at),
+    id: String(row.id), memo_text: row.protection_enabled ? row.protection_label : row.memo_text,
+    ...(row.protection_enabled ? { protection_enabled: true, protection_label: row.protection_label, locked: true } : {}),
+    status: row.status, created_at: iso(row.created_at),
     project_name: privateDetails ? row.project_name : null,
     project_id: privateDetails && row.project_id != null ? String(row.project_id) : null,
     ai_suggestion: privateDetails ? presentJson(row.ai_suggestion) : null,
-    is_shared: String(row.user_id) !== currentUserId, can_comment: privateDetails && !row.calendar_linked,
+    is_shared: String(row.user_id) !== currentUserId, can_comment: privateDetails && !row.calendar_linked && !row.protection_enabled,
     owner: {
       id: String(row.user_id), username: row.username, public_id: row.public_id,
       display_name: row.display_name, initials: [...String(row.username ?? "")].slice(0, 2).join("").toUpperCase() || "U",
@@ -61,7 +65,7 @@ const CHANNELS_SQL = `COALESCE((SELECT jsonb_agg(jsonb_build_object(
       SELECT 1 FROM channel_memberships cm WHERE cm.channel_id = c.id AND cm.user_id = $1::bigint
     ))), '[]'::jsonb) AS channels`;
 
-const BASE_SELECT = `SELECT m.id, m.memo_text, m.status, m.created_at, m.project_id, m.ai_suggestion, m.user_id,
+const BASE_SELECT = `SELECT m.id, m.memo_text, m.status, m.created_at, m.project_id, m.ai_suggestion, m.user_id, m.protection_enabled, m.protection_label,
   u.username, u.public_id, u.display_name, p.name AS project_name, NOT ${nonCalendarMemoSql("m")} AS calendar_linked,`;
 
 // Read permission for a memo row from the requesting user's perspective:
@@ -71,7 +75,7 @@ const BASE_SELECT = `SELECT m.id, m.memo_text, m.status, m.created_at, m.project
 // same rule, matching queryMemoShow's WHERE clause.
 export function memoReadableSql(memoAlias: string, userParam: string): string {
   return `(${memoAlias}.user_id = ${userParam}::bigint
-    OR (${nonCalendarMemoSql(memoAlias)} AND (EXISTS (SELECT 1 FROM memo_shares ms WHERE ms.memo_id = ${memoAlias}.id AND ms.user_id = ${userParam}::bigint)
+    OR (NOT ${memoAlias}.protection_enabled AND ${nonCalendarMemoSql(memoAlias)} AND (EXISTS (SELECT 1 FROM memo_shares ms WHERE ms.memo_id = ${memoAlias}.id AND ms.user_id = ${userParam}::bigint)
     OR EXISTS (SELECT 1 FROM memo_channels mc JOIN channels c ON c.id = mc.channel_id
       WHERE mc.memo_id = ${memoAlias}.id AND mc.source IN ('user', 'ai_approved')
         AND (c.user_id = ${userParam}::bigint OR EXISTS (
@@ -85,23 +89,29 @@ export async function queryMemos(client: PoolClient, userId: string, options: { 
     FROM memos m JOIN users u ON u.id = m.user_id LEFT JOIN projects p ON p.id = m.project_id
     WHERE (m.user_id = $1::bigint OR EXISTS (
       SELECT 1 FROM memo_shares ms WHERE ms.memo_id = m.id AND ms.user_id = $1::bigint
-        AND ${nonCalendarMemoSql("m")}
-    )) AND ($2::text IS NULL OR m.memo_text ILIKE '%' || $2 || '%' ESCAPE '\\'
-      OR p.name ILIKE '%' || $2 || '%' ESCAPE '\\')
+        AND NOT m.protection_enabled AND ${nonCalendarMemoSql("m")}
+    )) AND ($2::text IS NULL OR (CASE WHEN m.protection_enabled THEN m.protection_label ELSE m.memo_text END) ILIKE '%' || $2 || '%' ESCAPE '\\'
+      OR NOT m.protection_enabled AND p.name ILIKE '%' || $2 || '%' ESCAPE '\\')
     ORDER BY m.created_at DESC
     LIMIT COALESCE($3::integer, 2147483647)`, [userId, q, options.limit ?? null]);
   return { memos: result.rows.map((row) => payload(row, userId)) };
 }
 
-export async function queryMemoShow(client: PoolClient, userId: string, id: string) {
-  const result = await client.query(`${BASE_SELECT}
+export async function queryMemoShow(client: PoolClient, userId: string, id: string, access?: ProtectionAccess) {
+  const result = await client.query(`${BASE_SELECT} m.memo_text_ciphertext, m.protection_key_version,
     (m.user_id = $1::bigint OR EXISTS (
       SELECT 1 FROM memo_shares ms WHERE ms.memo_id = m.id AND ms.user_id = $1::bigint
     )) AS personally_visible, ${CHANNELS_SQL}
     FROM memos m JOIN users u ON u.id = m.user_id LEFT JOIN projects p ON p.id = m.project_id
     WHERE m.id = $2::bigint AND ${memoReadableSql("m", "$1")} LIMIT 1`, [userId, id]);
   if (!result.rows[0]) throw new MemoNotFoundError(id);
-  return { memo: payload(result.rows[0], userId) };
+  const row = result.rows[0];
+  const memo = payload(row, userId);
+  const expires = protectionExpiry(access);
+  if (!row.protection_enabled || !expires || memo.is_shared) return { memo };
+  const text = await decryptContent(access?.secret, { kind: "memo", userId, id: String(row.id) },
+    row.memo_text_ciphertext, row.protection_key_version);
+  return { memo: { ...memo, memo_text: text, locked: false, unlocked_until: expires } };
 }
 
 /**
@@ -142,7 +152,7 @@ export async function createMemo(client: PoolClient, userId: string, input: { me
   } catch (error) { await client.query("ROLLBACK"); throw error; }
 }
 
-export async function updateMemo(client: PoolClient, userId: string, id: string, input: { memo_text?: unknown; project_id?: unknown }) {
+export async function updateMemo(client: PoolClient, userId: string, id: string, input: { memo_text?: unknown; project_id?: unknown }, access?: ProtectionAccess) {
   const text = typeof input.memo_text === "string" ? input.memo_text.trim() : "";
   if (!text) throw new MemoValidationError("Memo text can't be blank");
   if (Object.hasOwn(input, "calendar_list_id") || Object.hasOwn(input, "calendar_event_id")) throw new MemoNotFoundError(id);
@@ -154,21 +164,38 @@ export async function updateMemo(client: PoolClient, userId: string, id: string,
     const project = await client.query("SELECT id FROM projects WHERE id = $1::bigint AND user_id = $2::bigint", [projectId, userId]);
     if (!project.rows[0]) throw new MemoNotFoundError(id);
   }
-  const result = await client.query(`UPDATE memos SET memo_text = $3, project_id = CASE WHEN $4::boolean THEN $5::bigint ELSE project_id END, updated_at = CURRENT_TIMESTAMP
-    WHERE id = $1::bigint AND user_id = $2::bigint AND (NOT $4::boolean OR ${nonCalendarMemoSql("memos")}) RETURNING id`, [id, userId, text, projectSpecified, projectId]);
-  if (!result.rows[0]) throw new MemoNotFoundError(id);
-  return queryMemoShow(client, userId, id);
+  await client.query("BEGIN");
+  try {
+    const { rows: [row] } = await client.query(
+      "SELECT id::text, protection_enabled FROM memos WHERE id=$1 AND user_id=$2 FOR UPDATE", [id, userId]);
+    if (!row) throw new MemoNotFoundError(id);
+    if (row.protection_enabled) requireProtectionAccess(access);
+    const body = row.protection_enabled
+      ? await encryptContent(access?.secret, { kind: "memo", userId, id: String(row.id) }, text) : text;
+    const assignment = row.protection_enabled
+      ? `memo_text_ciphertext = $3, protection_key_version = ${CONTENT_KEY_VERSION}` : "memo_text = $3";
+    const result = await client.query(`UPDATE memos SET ${assignment}, project_id = CASE WHEN $4::boolean THEN $5::bigint ELSE project_id END, updated_at = CURRENT_TIMESTAMP
+      WHERE id = $1::bigint AND user_id = $2::bigint AND (NOT $4::boolean OR ${nonCalendarMemoSql("memos")}) RETURNING id`, [id, userId, body, projectSpecified, projectId]);
+    if (!result.rows[0]) throw new MemoNotFoundError(id);
+    const response = await queryMemoShow(client, userId, id, access);
+    await client.query("COMMIT");
+    return response;
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  }
 }
 
-export async function deleteMemo(client: PoolClient, userId: string, id: string) {
+export async function deleteMemo(client: PoolClient, userId: string, id: string, access?: ProtectionAccess) {
   await client.query("BEGIN");
   try {
     const owned = await client.query(
-      "SELECT id FROM memos WHERE id = $1::bigint AND user_id = $2::bigint FOR UPDATE",
+      "SELECT id, protection_enabled FROM memos WHERE id = $1::bigint AND user_id = $2::bigint FOR UPDATE",
       [id, userId],
     );
     if (!owned.rows[0]) throw new MemoNotFoundError(id);
-    await client.query("UPDATE tasks SET source_memo_id = NULL WHERE source_memo_id = $1::bigint", [id]);
+    if (owned.rows[0].protection_enabled) requireProtectionAccess(access);
+    await client.query("UPDATE tasks SET source_memo_id = NULL, source_memo_text_redacted = false WHERE source_memo_id = $1::bigint", [id]);
     await client.query("DELETE FROM memo_channels WHERE memo_id = $1::bigint", [id]);
     await client.query("DELETE FROM channel_suggestion_rejections WHERE memo_id = $1::bigint", [id]);
     await client.query("DELETE FROM memo_comments WHERE memo_id = $1::bigint", [id]);
@@ -185,7 +212,7 @@ export async function delegateMemo(client: PoolClient, userId: string, id: strin
   await client.query("BEGIN");
   try {
     const memoResult = await client.query(`SELECT id::text, memo_text, project_id::text, ai_suggestion
-      FROM memos WHERE id = $1::bigint AND user_id = $2::bigint AND ${nonCalendarMemoSql("memos")} FOR UPDATE`, [id, userId]);
+      FROM memos WHERE id = $1::bigint AND user_id = $2::bigint AND NOT protection_enabled AND ${nonCalendarMemoSql("memos")} FOR UPDATE`, [id, userId]);
     const memo = memoResult.rows[0];
     if (!memo) throw new MemoNotFoundError(id);
     const existing = presentJson(memo.ai_suggestion) as MemoSuggestion | null;
