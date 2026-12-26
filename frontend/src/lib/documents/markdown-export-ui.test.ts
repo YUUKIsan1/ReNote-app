@@ -11,7 +11,7 @@ const { build, stop } = req("esbuild"), { Window } = req("happy-dom"), dir = mkd
 const mocks = {
   "next/link": "import React from 'react';export default function Link({children,...p}){return React.createElement('a',p,children)}",
   "next/navigation": "export const useRouter=()=>({push(){},refresh(){}})",
-  "@/lib/bot/passkey-totp": "export const prepareBotTotp=async()=>({mode:'verify',factorId:'sample'});export const verifyBotTotp=async()=>({dispose(){}})",
+  "@/lib/bot/passkey-totp": "export const prepareBotTotp=async()=>globalThis.__mdExport.enroll?{mode:'enroll',factorId:'sample',qrCode:'<svg></svg>'}:{mode:'verify',factorId:'sample'};export const verifyBotTotp=async()=>({dispose(){}})",
   "@/lib/api/client": "export const invalidateBrowserSessionCache=()=>{};export class ApiException extends Error{constructor(status,error){super(error.message);this.status=status;this.error=error}};export const apiFetch=(p,i)=>globalThis.__mdExport.api(p,undefined,i);export const apiFetchForOwner=(p,o,i)=>{if(o!==globalThis.__mdExport.owner)throw new ApiException(0,{code:'session_mismatch',message:'account changed'});return globalThis.__mdExport.api(p,o,i)};export const readFreshBrowserSessionUserId=async()=>globalThis.__mdExport.owner",
   "@/lib/supabase/client": "export const createSupabaseBrowserClient=()=>({auth:{onAuthStateChange(cb){globalThis.__mdExport.listeners.add(cb);return{data:{subscription:{unsubscribe(){globalThis.__mdExport.listeners.delete(cb)}}}}}}})",
   "@/components/sheets/DocumentSheetClient": "export const DocumentSheetClient=()=>null",
@@ -27,7 +27,7 @@ const mocks = {
   "@/lib/last-visited": "export const dropVisitedEntity=()=>{};export const recordEntityVisit=()=>{}",
   "@/lib/product-events": "export const trackProjectRevisited=()=>{}",
 }
-await build({absWorkingDir:frontend,outfile:join(dir,"fixture.cjs"),platform:"node",format:"cjs",bundle:true,logLevel:"silent",stdin:{resolveDir:frontend,loader:"tsx",contents:"export{act,createElement}from'react';export{createRoot}from'react-dom/client';export{default as SecurityPage}from'./src/app/settings/security/page';export{DocumentDetailClient}from'./src/components/documents/DocumentDetailClient'"},plugins:[{name:"fixture",setup(b){
+await build({absWorkingDir:frontend,outfile:join(dir,"fixture.cjs"),platform:"node",format:"cjs",bundle:true,logLevel:"silent",stdin:{resolveDir:frontend,loader:"tsx",contents:"export{act,createElement}from'react';export{createRoot}from'react-dom/client';export{ContentProtection}from'./src/components/security/ContentProtection';export{default as SecurityPage}from'./src/app/settings/security/page';export{DocumentDetailClient}from'./src/components/documents/DocumentDetailClient'"},plugins:[{name:"fixture",setup(b){
   b.onResolve({filter:/^(react|react-dom)(\/.*)?$/},a=>({path:req.resolve(a.path),external:true}))
   b.onResolve({filter:/.*/},a=>Object.hasOwn(mocks,a.path)?{path:a.path,namespace:"mock"}:undefined)
   b.onLoad({filter:/.*/,namespace:"mock"},a=>({contents:mocks[a.path],loader:"js"}))
@@ -35,7 +35,7 @@ await build({absWorkingDir:frontend,outfile:join(dir,"fixture.cjs"),platform:"no
 const win = new Window({url:"https://app.example/documents/1"})
 for(const key of ["window","document","navigator","localStorage","HTMLElement","Event","CustomEvent","Node"])Object.defineProperty(globalThis,key,{configurable:true,value:key==="window"?win:win[key]})
 globalThis.IS_REACT_ACT_ENVIRONMENT=true
-const {act,createElement,createRoot,DocumentDetailClient,SecurityPage}=req(join(dir,"fixture.cjs"))
+const {act,createElement,createRoot,DocumentDetailClient,SecurityPage,ContentProtection}=req(join(dir,"fixture.cjs"))
 after(()=>{stop();win.happyDOM.close();rmSync(dir,{recursive:true,force:true})})
 function deferred(){let resolve;const promise=new Promise(r=>{resolve=r});return{promise,resolve}}
 async function fixture(t,configure=()=>{}){
@@ -178,4 +178,34 @@ test("security settings link to both kinds by title only", async t => {
   await act(async () => f.root.render(createElement(SecurityPage)))
   assert.match(f.container.querySelector('a[href="/documents/1"]').textContent,/星空の観察/)
   assert.match(f.container.querySelector('a[href="/memos/2"]').textContent,/持ち物/)
+})
+
+test("memo protection offers enrollment and sends only the label after confirmation", async t => {
+  const f = await fixture(t)
+  f.s.enroll = true
+  let saved, refreshed = false
+  f.s.api = async (path, owner, init) => {
+    assert.equal(path, "/api/v1/memos/3/protection")
+    assert.equal(owner, f.s.owner)
+    saved = JSON.parse(init.body)
+  }
+  await act(async () => f.root.render(createElement(ContentProtection, {
+    kind: "memo", id: "3", owner: f.s.owner, refresh() { refreshed = true },
+  })))
+  await f.press("暗号化して保護")
+  assert.ok(f.container.querySelector('img[alt="認証アプリ登録用QRコード"]'))
+  const [label, code] = f.container.querySelectorAll("input")
+  const enter = (input, text) => act(async () => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input),"value").set.call(input,text)
+    input.dispatchEvent(new win.Event("input",{bubbles:true}))
+  })
+  await enter(label, " ".repeat(3))
+  await enter(code, "123456")
+  await act(async () => f.container.querySelector("form").requestSubmit())
+  assert.equal(saved, undefined)
+  await enter(label, "星空メモ")
+  await act(async () => f.container.querySelector("form").requestSubmit())
+  await f.flush()
+  assert.deepEqual(saved,{enabled:true, protection_label:"星空メモ"})
+  assert.equal(refreshed, true)
 })

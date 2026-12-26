@@ -7,6 +7,7 @@
   },
   "scripts": {
     "check": "bin/check",
+    "test:content-protection": "node --experimental-strip-types --test workers-api/test/content-protection.test.mjs frontend/src/lib/documents/implicit-submit.test.ts frontend/src/lib/documents/markdown-export-ui.test.ts",
     "test:navigation": "node --experimental-strip-types --test frontend/src/lib/navigation/*.test.ts frontend/src/lib/mascot-ui.test.ts",
     "dev": "pnpm -C frontend dev",
     "build": "pnpm -C frontend build",

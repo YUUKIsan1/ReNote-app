@@ -1541,6 +1541,7 @@ test("reply results require a live owned document and the original grant, even i
   assert.equal((await read()).reply_to_result_id, null);
 });
 
+import { ContentKeyError } from "../src/content-protection-codec.ts";
 import { changeProtection, listProtected } from "../src/content-protection.ts";
 import { queryDashboard } from "../src/dashboard.ts";
 import { queryHomeResume } from "../src/home-resume.ts";
@@ -1570,6 +1571,7 @@ test("content protection keeps only titles visible without fresh TOTP", {skip:!a
   const mid = await seedMemo(c,u,{text:body});
   await c.query("UPDATE tasks SET source_memo_id=$1,source_memo_text=$2 WHERE id=$3",[mid,body,f.taskId]);
   const start = {enabled:true,protection_label:"見出し"};
+  const missingKey = {session:access.session};
   const conflict = {status:409};
   const published = await seedDocument(c,u,{publicationStatus:"published"});
   const sheet = await seedDocument(c,u);
@@ -1580,7 +1582,10 @@ test("content protection keeps only titles visible without fresh TOTP", {skip:!a
   for (const [kind,target] of [["memo",mid],["document",id]]) {
     await assert.rejects(changeProtection(c,u,kind,target,start),{status:403});
     await assert.rejects(changeProtection(c,other,kind,target,start,access),{status:404});
+    await assert.rejects(changeProtection(c,u,kind,target,start,missingKey),ContentKeyError);
     await changeProtection(c,u,kind,target,start,access);
+    await assert.rejects(changeProtection(c,u,kind,target,{enabled:false},missingKey),ContentKeyError);
+    await assert.rejects(changeProtection(c,u,kind,target,{enabled:false}),{status:403});
   }
   assert.equal((await c.query("SELECT source_snapshot FROM bot_requests WHERE id=$1",[request.id])).rows[0].source_snapshot,null);
   const taskCopy = async () => (await c.query("SELECT source_memo_text FROM tasks WHERE id=$1",[f.taskId])).rows[0].source_memo_text;
@@ -1592,6 +1597,8 @@ test("content protection keeps only titles visible without fresh TOTP", {skip:!a
   for(const encrypted of [state.excerpt_ciphertext,state.memo_text_ciphertext]) assert.match(encrypted,/^v1\./);
   assert.equal((await listProtected(c,u)).items.length,2);
   assert.deepEqual((await listProtected(c,other)).items,[]);
+  await assert.rejects(updateDocument(c,u,id,{excerpt:"変更"},missingKey),ContentKeyError);
+  await assert.rejects(updateMemo(c,u,mid,{memo_text:"変更"},missingKey),ContentKeyError);
   assert.equal((await queryDocumentShow(c,u,id)).document.locked,true);
   assert.equal((await queryMemoShow(c,u,mid)).memo.memo_text,"見出し");
   assert.equal((await queryDocumentShow(c,u,id,access)).document.body,body);
@@ -1654,4 +1661,6 @@ test("content protection keeps only titles visible without fresh TOTP", {skip:!a
   assert.equal((await queryDocumentShow(c,u,id)).document.body,"edited");
   assert.equal((await queryMemoShow(c,u,mid)).memo.memo_text,"edited");
   assert.equal(await taskCopy(),"edited");
+  const cleared = await c.query("SELECT excerpt_ciphertext,memo_text_ciphertext FROM documents,memos WHERE documents.id=$1 AND memos.id=$2",[id,mid]);
+  assert.deepEqual(cleared.rows[0],{excerpt_ciphertext:null,memo_text_ciphertext:null});
 });

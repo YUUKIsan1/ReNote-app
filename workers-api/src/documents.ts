@@ -271,14 +271,14 @@ export async function updateDocument(client: PoolClient, userId: string, documen
 
     const protectedEdit = current.protection_enabled && hasOwn(input, "excerpt");
     if (protectedEdit) requireProtectionAccess(access);
-    if (current.protection_enabled && input.document_kind === "post" && current.document_kind !== "post")
-      throw new ProtectionError(409, "保護中のドキュメントは投稿にできません。");
     const title = hasOwn(input, "title") ? String(input.title ?? "").trim() : String(current.title);
     if (!title) throw new DocumentValidationError("Title can't be blank", { title: ["can't be blank"] });
     const documentType = hasOwn(input, "document_type")
       ? createAllowed(DOCUMENT_TYPES, input.document_type, current.document_type) : current.document_type;
     const documentKind = hasOwn(input, "document_kind")
       ? createAllowed(DOCUMENT_KINDS, input.document_kind, current.document_kind) : current.document_kind;
+    if (current.protection_enabled && documentKind === "post" && current.document_kind !== "post")
+      throw new ProtectionError(409, "保護中のドキュメントは投稿にできません。");
     const postFormat = hasOwn(input, "post_format")
       ? createAllowed(POST_FORMATS, input.post_format, current.post_format) : current.post_format;
     const excerpt = hasOwn(input, "excerpt") ? String(input.excerpt ?? "").trim() : String(current.excerpt);

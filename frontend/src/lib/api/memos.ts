@@ -50,11 +50,13 @@ export async function fetchMemosForOwner(
   return data.memos
 }
 
-export async function fetchMemo(id: string): Promise<MemoRecord> {
-  const data = await apiFetch<{ memo: MemoRecord }>(`/api/v1/memos/${id}`, {
-    cache: "no-store",
-  })
+async function memoRequest<T>(id: string, owner: string | undefined, init: RequestInit) {
+  const path = `/api/v1/memos/${id}`
+  return owner === undefined ? apiFetch<T>(path, init) : apiFetchForOwner<T>(path, owner, init)
+}
 
+export async function fetchMemo(id: string, owner?: string): Promise<MemoRecord> {
+  const data = await memoRequest<{ memo: MemoRecord }>(id, owner, { cache: "no-store" })
   return data.memo
 }
 
@@ -99,8 +101,9 @@ export async function updateMemo(
     memo_text: string
     project_id?: string
   },
+  owner?: string,
 ): Promise<MemoRecord> {
-  const data = await apiFetch<{ memo: MemoRecord }>(`/api/v1/memos/${id}`, {
+  const data = await memoRequest<{ memo: MemoRecord }>(id, owner, {
     method: "PATCH",
     body: JSON.stringify({ memo: input }),
   })
@@ -108,8 +111,8 @@ export async function updateMemo(
   return data.memo
 }
 
-export async function deleteMemo(id: string): Promise<void> {
-  await apiFetch<void>(`/api/v1/memos/${id}`, {
+export async function deleteMemo(id: string, owner?: string): Promise<void> {
+  await memoRequest<void>(id, owner, {
     method: "DELETE",
   })
 }

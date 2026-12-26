@@ -5,22 +5,27 @@ import Link from "next/link"
 import { ChevronRight, LockKeyhole } from "lucide-react"
 import { ChannelScreenHeader } from "@/components/channels/ChannelScreenHeader"
 import { RetryLabel } from "@/components/common/ActionFeedback"
-import { apiFetch } from "@/lib/api/client"
+import { SheetOwner as PrivateOwner } from "@/components/sheets/SheetOwner"
+import { apiFetchForOwner } from "@/lib/api/client"
 
 type ProtectedItem = { kind: "document" | "memo"; id: string; title: string }
 
 export default function SecurityPage() {
+  return <PrivateOwner>{owner => <ProtectedList key={owner} owner={owner} />}</PrivateOwner>
+}
+
+function ProtectedList({ owner }: { owner: string }) {
   const [items, setItems] = useState<ProtectedItem[]>()
   const [failed, setFailed] = useState(false)
   const [revision, setRevision] = useState(0)
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
-    apiFetch<{ items: ProtectedItem[] }>("/api/v1/content-protection", { cache: "no-store", signal })
+    apiFetchForOwner<{ items: ProtectedItem[] }>("/api/v1/content-protection", owner, { cache: "no-store", signal })
       .then(data => { if (!signal.aborted) setItems(data.items) })
       .catch(() => { if (!signal.aborted) setFailed(true) })
     return () => controller.abort()
-  }, [revision])
+  }, [owner, revision])
   return <main className="mx-auto w-full max-w-3xl px-5 py-6 sm:py-8">
     <ChannelScreenHeader backHref="/settings" backLabel="設定" title="セキュリティ" />
     <h2 className="mt-8 font-semibold text-text-primary">保護中のドキュメント・メモ</h2>

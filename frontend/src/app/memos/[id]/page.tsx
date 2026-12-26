@@ -1,5 +1,6 @@
 "use client"
 
+import { SheetOwner as PrivateOwner } from "@/components/sheets/SheetOwner"
 import { useReducer } from "react"
 import { ContentProtection, useProtectionExpiry } from "@/components/security/ContentProtection"
 
@@ -60,10 +61,10 @@ const DELEGATION_TYPE_LABEL: Record<string, string> = {
 export default function MemoDetailPage() {
   const [revision, refresh] = useReducer(n => n + 1, 0)
   const { id } = useParams<{ id: string }>()
-  return <MemoDetail key={`${id}:${revision}`} refresh={refresh} />
+  return <PrivateOwner>{owner => <MemoDetail key={`${owner}:${id}:${revision}`} owner={owner} refresh={refresh} />}</PrivateOwner>
 }
 
-function MemoDetail({ refresh }: { refresh: () => void }) {
+function MemoDetail({ refresh, owner }: { refresh: () => void; owner: string }) {
   const confirmDelete = useConfirmDialog()
   const params = useParams<{ id: string }>()
   const router = useRouter()
@@ -108,7 +109,7 @@ function MemoDetail({ refresh }: { refresh: () => void }) {
   useEffect(() => {
     let active = true
 
-    fetchMemo(id)
+    fetchMemo(id, owner)
       .then((data) => {
         if (!active) return
         setMemo(data)
@@ -136,7 +137,7 @@ function MemoDetail({ refresh }: { refresh: () => void }) {
     return () => {
       active = false
     }
-  }, [id])
+  }, [id, owner])
 
   async function handleDelegate() {
     if (!memo || delegating) return
@@ -162,7 +163,7 @@ function MemoDetail({ refresh }: { refresh: () => void }) {
     setError(null)
 
     try {
-      const updated = await updateMemo(memo.id, { memo_text: draftText.trim() })
+      const updated = await updateMemo(memo.id, { memo_text: draftText.trim() }, owner)
       setMemo(updated)
       setDraftText(updated.memo_text)
       setEditing(false)
@@ -194,7 +195,7 @@ function MemoDetail({ refresh }: { refresh: () => void }) {
     setError(null)
 
     try {
-      await deleteMemo(memo.id)
+      await deleteMemo(memo.id, owner)
       router.push("/memos")
     } catch (deleteError) {
       console.error("[memos] failed to delete memo", deleteError)
@@ -218,7 +219,7 @@ function MemoDetail({ refresh }: { refresh: () => void }) {
         await assignChannels(memo.id, idsToAdd)
       }
       await Promise.all(idsToRemove.map((channelId) => removeChannel(memo.id, channelId)))
-      const updated = await fetchMemo(memo.id)
+      const updated = await fetchMemo(memo.id, owner)
       setMemo(updated)
       setSelectedChannelIds((updated.channels ?? []).map((channel) => channel.id))
     } catch (saveError) {
@@ -252,7 +253,7 @@ function MemoDetail({ refresh }: { refresh: () => void }) {
 
   if (memo.locked) return <div className="mx-auto max-w-lg px-4 py-6">
     <Link href={backHref} className="text-sm text-text-secondary">← {backLabel}</Link>
-    <ContentProtection kind="memo" id={memo.id} enabled lockedTitle={memo.protection_label ?? memo.memo_text} refresh={refresh} />
+    <ContentProtection kind="memo" owner={owner} id={memo.id} enabled lockedTitle={memo.protection_label ?? memo.memo_text} refresh={refresh} />
   </div>
 
   return (
@@ -272,7 +273,7 @@ function MemoDetail({ refresh }: { refresh: () => void }) {
             </span>
           ) : (
             <>
-              <button
+              {!isSimpleNote && <button
                 className="action-secondary"
                 onClick={() => {
                   setDraftText(memo.memo_text)
@@ -282,7 +283,7 @@ function MemoDetail({ refresh }: { refresh: () => void }) {
               >
                 {editing ? <X className="h-4 w-4" /> : <Pencil className="h-4 w-4" />}
                 {editing ? "閉じる" : "編集"}
-              </button>
+              </button>}
               <button
                 aria-busy={deletingMemo}
                 className="action-danger"
@@ -297,7 +298,7 @@ function MemoDetail({ refresh }: { refresh: () => void }) {
         </div>
       </div>
 
-      {!isReadOnly && !editing && <ContentProtection kind="memo" id={memo.id} enabled={memo.protection_enabled} refresh={refresh} />}
+      {!isReadOnly && !editing && !savingMemo && draftText === memo.memo_text && <ContentProtection kind="memo" owner={owner} id={memo.id} enabled={memo.protection_enabled} refresh={refresh} />}
       <section className={isSimpleNote ? "grid gap-6" : "grid gap-6 lg:grid-cols-[minmax(0,1fr)_380px]"}>
         <article className="rounded-xl border border-border-default bg-card p-6">
           <div className="flex items-start justify-between gap-4">
