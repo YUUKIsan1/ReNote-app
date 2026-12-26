@@ -41,6 +41,7 @@ await build({
       export { ChannelDetailClient } from "./src/components/channels/ChannelDetailClient"
       export { ChannelFocusClient } from "./src/components/channels/ChannelFocusClient"
       export { ChannelInviteShareRow } from "./src/components/channels/ChannelInviteShareRow"
+      export { hasPopStateGuard } from "@/lib/navigation/history-guard"
       export { ApiException } from "@/lib/api/client"
     `,
     resolveDir: frontend,
@@ -64,7 +65,7 @@ Object.defineProperty(globalThis, "window", { configurable: true, value: win })
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 const {
   act, createElement, createRoot, ChannelForm, ChannelCreateClient, ChannelEditClient,
-  ChannelListClient, ChannelDetailClient, ChannelFocusClient, ChannelInviteShareRow, ApiException,
+  ChannelListClient, ChannelDetailClient, ChannelFocusClient, ChannelInviteShareRow, ApiException, hasPopStateGuard,
 } = createRequire(import.meta.url)(outfile)
 after(() => { stop(); win.happyDOM.close(); rmSync(directory, { recursive: true, force: true }) })
 
@@ -94,7 +95,10 @@ function fixture(t: TestContext, setup: (state: ChannelFixture) => void = () => 
     channel: owned,
     members: [{ id: 1, role: "owner", user: owner }],
     joinStatus: 200,
-    router: { push: (href: string) => { state.pushes.push(href) } },
+    router: {
+      push: (href: string) => { state.pushes.push(href) },
+      replace: (href: string) => { state.pushes.push(href) },
+    },
     fetch: async (path: string, init?: RequestInit) => {
       state.calls.push({ path, init })
       const method = init?.method ?? "GET"
@@ -154,8 +158,8 @@ function fixture(t: TestContext, setup: (state: ChannelFixture) => void = () => 
       assert.ok(input, label)
       await act(async () => input.click())
     },
-    async typeName(value: string) {
-      const input = container.querySelector("input:not([type])") as HTMLInputElement
+    async typeName(value: string, selector = "input:not([type])") {
+      const input = container.querySelector(selector) as HTMLInputElement
       await act(() => {
         Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "value")!.set!.call(input, value)
         input.dispatchEvent(new win.Event("input", { bubbles: true }))
@@ -182,7 +186,7 @@ type ChannelFixture = {
   channel: typeof owned
   members: { id: number; role: string; user: typeof owner }[]
   joinStatus: number
-  router: { push: (href: string) => void }
+  router: { push: (href: string) => void; replace: (href: string) => void }
   fetch: (path: string, init?: RequestInit) => Promise<unknown>
 }
 
@@ -267,6 +271,41 @@ test("members can leave and owners cannot", async (t) => {
   assert.equal(ownerView.container.querySelector("button") && [...ownerView.container.querySelectorAll("button")].some((button) => button.textContent.trim() === "退出する"), false)
 })
 
+test("member search shows selectable candidates just below the field without browser history", async (t) => {
+  const ui = fixture(t, state => {
+    const fallback = state.fetch
+    state.fetch = async (path, init) => {
+      if (path === "/api/v1/people/search?q=pe") return { results: [owner, member] }
+      if (path.endsWith("/members") && init?.method === "POST") {
+        assert.deepEqual(JSON.parse(String(init.body)), { username: member.username })
+        return { data: { id: 2, role: "member", user: member } }
+      }
+      return fallback(path, init)
+    }
+  })
+  await ui.render(ChannelDetailClient)
+  const input = ui.container.querySelector<HTMLInputElement>("#channel-member-search")
+  assert.ok(input)
+  assert.equal(input.type, "search")
+  assert.equal(input.autocomplete, "off")
+  const field = input.closest("label")
+  assert.ok(field)
+  input.focus()
+  await ui.typeName("pe", "#channel-member-search")
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)) })
+  const results = field.nextElementSibling
+  assert.equal(results?.getAttribute("aria-label"), "メンバー候補")
+  assert.equal(results?.querySelectorAll("button").length, 1)
+  const candidate = results?.querySelector("button")
+  assert.ok(candidate)
+  assert.match(candidate.textContent ?? "", /仲間@peer/)
+  assert.equal(document.activeElement, input)
+  await act(async () => candidate.click())
+  assert.equal(input.value, "")
+  assert.equal(field.nextElementSibling, null)
+  assert.match(ui.text(), /仲間@peer/)
+})
+
 test("open invite copy no longer says discovery is closed", async (t) => {
   const ui = fixture(t)
   await ui.render(ChannelInviteShareRow, { slug: "morning", visibility: "open" })
@@ -329,11 +368,87 @@ test("a full timer waits for confirmation before a break and sends the optional 
   await ui.render(ChannelFocusClient)
   assert.match(ui.text(), /今日の宣言復習/)
   assert.match(ui.text(), /延長中執筆/)
+  assert.equal(hasPopStateGuard(), true)
   await ui.click("休憩を始める")
+  assert.equal(hasPopStateGuard(), true)
   assert.match(ui.text(), /完了メモ/)
   assert.ok(!ui.state.calls.some(call => call.path.endsWith("/complete")))
   await ui.typeName("完了")
   await ui.submit()
   const finish = ui.state.calls.find(call => call.path.endsWith("/2/complete"))
   assert.deepEqual(JSON.parse(String(finish?.init?.body)), { completion_note: "完了" })
+  assert.equal(hasPopStateGuard(), false)
+})
+
+test("no match never turns a typed name or stale response into a member option", async t => {
+  let release!: (value: unknown) => void
+  const delayed = new Promise(resolve => { release = resolve })
+  const ui = fixture(t, state => {
+    const fallback = state.fetch
+    state.fetch = async (path, init) => {
+      if (path.endsWith("?q=pe")) return delayed
+      if (path.endsWith("?q=missing")) return { results: [] }
+      return fallback(path, init)
+    }
+  })
+  await ui.render(ChannelDetailClient)
+  for (const query of ["pe", "missing"]) {
+    await ui.typeName(query, "#channel-member-search")
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)) })
+  }
+  await act(async () => release({ results: [member] }))
+  assert.match(ui.text(), /追加できるユーザーが見つかりません/)
+  assert.equal(ui.container.querySelector('[aria-label="メンバー候補"]'), null)
+  assert.equal(ui.state.calls.some(call => call.init?.method === "POST"), false)
+})
+
+test("the daily goal follows the timer without changing this session's duration", async t => {
+  const ui = fixture(t, state => {
+    const fallback = state.fetch
+    let active = false
+    const session = { id: "19", channel: owned, elapsed_seconds: 120, planned_seconds: 900, status: "running" }
+    state.fetch = async (path, init) => {
+      if (path === "/api/v1/focus_sessions" && init?.method === "POST") {
+        assert.equal(JSON.parse(String(init.body)).planned_seconds, 900)
+        active = true
+        return { data: session }
+      }
+      if (path.startsWith("/api/v1/focus_sessions?")) return { active_session: active ? session : null, active_members: [] }
+      if (path.endsWith("/pause")) return { data: { ...session, status: "paused" } }
+      if (path.endsWith("/resume")) return { data: session }
+      if (path.endsWith("/complete")) { active = false; return { data: session } }
+      return fallback(path, init)
+    }
+  })
+  const changeGoal = async (minutes: string) => {
+    const select = ui.container.querySelector<HTMLSelectElement>('select[aria-label="今日の集中目標"]')
+    assert.ok(select)
+    await act(async () => {
+      select.value = minutes
+      select.dispatchEvent(new win.Event("change", { bubbles: true }))
+    })
+  }
+  await ui.render(ChannelDetailClient)
+  await ui.click("15分")
+  await changeGoal("60")
+  await ui.click("宣言して始める")
+  await ui.render(ChannelFocusClient)
+  assert.equal(hasPopStateGuard(), true)
+  assert.equal(ui.container.querySelector("a, [aria-label='集中のオプション']"), null)
+  assert.match(ui.text(), /あと58分/)
+  await changeGoal("90")
+  await ui.click("集中を増やす")
+  assert.match(ui.text(), /今回の集中 15分/)
+  assert.match(ui.text(), /あと88分/)
+  assert.equal(ui.container.querySelectorAll('[aria-label="集中の操作"]').length, 1)
+  await ui.click("一時停止")
+  assert.equal(hasPopStateGuard(), true)
+  await ui.click("再開")
+  ui.state.confirmResult = false
+  await ui.click("集中を終える")
+  assert.equal(hasPopStateGuard(), true)
+  ui.state.confirmResult = true
+  await ui.click("集中を終える")
+  assert.equal(hasPopStateGuard(), false)
+  assert.equal(ui.state.pushes.at(-1), "/channels/morning")
 })

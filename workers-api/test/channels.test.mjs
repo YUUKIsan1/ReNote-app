@@ -106,3 +106,12 @@ test("channel member removal rejects the owner and scopes missing users to the c
   await removeChannelMember(client, "7", "focus", "8");
   assert.deepEqual(client.calls[2].values, [5]);
 });
+
+test("a missing username or public id cannot create a channel membership", async () => {
+  for (const input of [{ username: "missing" }, { publicId: "rn_missing000" }]) {
+    const client = clientWith([[{ id: 2 }], []]);
+    await assert.rejects(addChannelMember(client, "7", "focus", input), ChannelMemberNotFoundError);
+    assert.equal(client.calls.length, 2);
+    assert.match(client.calls[1].text, /SELECT id FROM users WHERE/);
+  }
+});

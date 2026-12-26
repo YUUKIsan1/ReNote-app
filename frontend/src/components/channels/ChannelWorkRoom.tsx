@@ -4,6 +4,7 @@ import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { useEffect, useState } from "react"
 import { Timer } from "lucide-react"
+import { DailyFocusGoal } from "./DailyFocusGoal"
 import { ActionLabel } from "@/components/common/ActionFeedback"
 import { FocusLine } from "@/components/focus/FocusLines"
 import { startFocusSession } from "@/lib/api/focus"
@@ -56,15 +57,22 @@ export function FocusMembers({ members }: { members: FocusSession[] }) {
 
 export function ChannelWorkRoom({ channel, state }: { channel: Channel; state: FocusState | null }) {
   const router = useRouter()
-  const [setup] = useState(() => readFocusSetup(channel.slug))
-  const [minutes, setMinutes] = useState(setup.focusMinutes)
+  const [setup, setSetup] = useState(() => readFocusSetup(channel.slug))
+  const minutes = setup.focusMinutes
+  const [initialMinutes] = useState(minutes)
   const [intention, setIntention] = useState("")
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState("")
   const session = state?.active_session
   const active = session?.channel?.slug === channel.slug ? session : null
   const href = `/channels/${channel.slug}/focus`
-  const choices = Array.from(new Set([15, 25, 50, setup.focusMinutes])).sort((a, b) => a - b)
+  const choices = Array.from(new Set([15, 25, 50, initialMinutes])).sort((a, b) => a - b)
+
+  function updateSetup(focusMinutes: number, dailyGoalMinutes: number) {
+    const next = { ...setup, focusMinutes, dailyGoalMinutes }
+    setSetup(next)
+    saveFocusSetup(channel.slug, next)
+  }
 
   async function start() {
     if (starting) return
@@ -72,7 +80,6 @@ export function ChannelWorkRoom({ channel, state }: { channel: Channel; state: F
     setError("")
     try {
       await startFocusSession({ channel_id: channel.id, planned_seconds: plannedSeconds(minutes), intention: intention.trim() })
-      saveFocusSetup(channel.slug, { ...setup, focusMinutes: minutes })
       router.push(href)
     } catch {
       setStarting(false)
@@ -82,7 +89,7 @@ export function ChannelWorkRoom({ channel, state }: { channel: Channel; state: F
 
   return (
     <section className="rounded-xl border border-border-default bg-card p-4 sm:p-5">
-      <div className="mb-3 flex min-h-11 items-center justify-between gap-2">
+      <div className="mb-3 flex min-h-11 flex-wrap items-center justify-between gap-x-2">
         <h2 className="flex items-center gap-2 text-base font-semibold text-text-primary">
           <Timer aria-hidden className="size-5 shrink-0 text-brand" />もくもく作業部屋
         </h2>
@@ -96,13 +103,20 @@ export function ChannelWorkRoom({ channel, state }: { channel: Channel; state: F
       ) : (
         <>
           <FocusLine value={intention} onChange={setIntention} />
-          <div className="my-3 flex gap-2" role="group" aria-label="集中時間">
+          <p className="mt-4 text-sm font-semibold text-text-primary">今回の集中時間</p>
+          <div className="mb-3 mt-2 flex gap-2" role="group" aria-label="集中時間">
             {choices.map(value => (
               <button key={value} type="button" aria-pressed={minutes === value}
                 className="min-h-11 flex-1 rounded-lg border border-border-default text-sm font-medium text-text-secondary hover:bg-hover aria-pressed:border-brand aria-pressed:bg-brand/10 aria-pressed:text-brand"
-                onClick={() => setMinutes(value)}>{value}分</button>
+                onClick={() => updateSetup(value, setup.dailyGoalMinutes)}>{value}分</button>
             ))}
           </div>
+          {!session && (
+            <div className="mb-4 border-t border-border-default pt-3">
+              <DailyFocusGoal minutes={setup.dailyGoalMinutes} onChange={goal => updateSetup(minutes, goal)} />
+              <p className="mt-1 text-xs text-text-muted">今日の合計時間です。休憩は含みません。</p>
+            </div>
+          )}
           {session ? (
             <Link className="action-secondary min-h-11 w-full" href={session.channel ? `/channels/${session.channel.slug}/focus` : "/dashboard"}>
               進行中の集中に戻る

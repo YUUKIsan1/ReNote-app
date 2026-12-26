@@ -17,6 +17,7 @@ import { GuestGateProvider } from "@/lib/auth/guest-gate"
 import { TaskCreateDock } from "@/components/tasks/TaskCreateDock"
 import { isPublicReaderPath } from "@/lib/auth/redirects"
 import { createSupabaseBrowserClient } from "@/lib/supabase/client"
+import { FocusNavigationContext } from "@/lib/channels/focus-navigation"
 import { useIsDesktop } from "@/lib/use-is-desktop"
 import { useMobileKeyboardOpen } from "@/lib/navigation/mobile-keyboard"
 import { JournalReminderProvider } from "@/components/journal/JournalReminderProvider"
@@ -42,9 +43,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [accountRevision, setAccountRevision] = useState(0)
   const isShelllessPage = isShelllessPath(pathname)
   const isReaderPage = isPublicReaderPath(pathname)
+  const [focusActive, setFocusActive] = useState(false)
+  const isFocusPage = /^\/channels\/[^/]+\/focus\/?$/.test(pathname)
+  const hideNavigation = isFocusPage && focusActive
   const showCreateFab =
     !QUICK_MEMO_HIDDEN_PATHS.some((path) => pathname === path || pathname.startsWith(`${path}/`)) &&
-    !/^\/channels\/[^/]+\/focus\/?$/.test(pathname)
+    !isFocusPage
 
   useEffect(() => {
     if (isShelllessPage) return
@@ -103,12 +107,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <BotRequestDockProvider owner={isGuest ? null : sessionUserId}>
               <TaskPopupProvider>
               <div data-keyboard-open={keyboardOpen || undefined} className="app-japanese-copy flex h-dvh max-h-dvh min-h-0 w-screen max-w-screen flex-col overflow-hidden bg-primary text-text-primary">
-              <TopBar />
-              {!isDesktop && <MobileHeader key={sessionUserId} />}
+              {!hideNavigation && <TopBar />}
+              {!hideNavigation && !isDesktop && <MobileHeader key={sessionUserId} />}
               {/* ヘッダーの下に流し込む（ヘッダーや safe-area を隠さない）。 */}
-              <OutboxStatusBar placement="inline" />
+              {!hideNavigation && <OutboxStatusBar placement="inline" />}
               <div className="flex min-h-0 flex-1 overflow-hidden">
-                {!isGuest ? (
+                {!isGuest && !hideNavigation ? (
                   <div
                     className={`relative hidden h-full min-h-0 shrink-0 md:block ${
                       isDesktop ? "" : "w-[252px]"
@@ -126,17 +130,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 <main
                   data-app-scroll
                   className={`app-canvas-grid relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain bg-primary md:pb-0 ${
-                    isGuest ? "pb-0" : "pb-[calc(4.5rem+env(safe-area-inset-bottom))]"
+                    isGuest || hideNavigation ? "pb-0" : "pb-[calc(4.5rem+env(safe-area-inset-bottom))]"
                   }`}
                 >
                   <div
                     aria-hidden
                     className="pointer-events-none fixed inset-x-0 top-14 h-64 bg-[radial-gradient(circle_at_70%_0%,rgba(130,213,170,0.07),transparent_48%)] md:top-[3.75rem]"
                   />
-                  {content}
+                  <FocusNavigationContext.Provider value={setFocusActive}>{content}</FocusNavigationContext.Provider>
                 </main>
               </div>
-              {!isGuest ? (
+              {!isGuest && !hideNavigation ? (
                 <>
                   <Suspense fallback={null}>
                     <MobileNavigation />
