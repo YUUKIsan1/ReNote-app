@@ -66,6 +66,7 @@ const ROUTE_TEMPLATES: Array<{ pattern: RegExp; template: string }> = [
   { pattern: /^\/api\/v1\/calendar\/events$/, template: "/api/v1/calendar/events" },
   { pattern: /^\/api\/v1\/calendar$/, template: "/api/v1/calendar" },
   { pattern: /^\/api\/v1\/journal_entries\/[^/]+$/, template: "/api/v1/journal_entries/[id]" },
+  { pattern: /^\/api\/v1\/search$/, template: "/api/v1/search" },
   { pattern: /^\/api\/v1\/journal_review$/, template: "/api/v1/journal_review" },
   { pattern: /^\/api\/v1\/journal_entries$/, template: "/api/v1/journal_entries" },
   { pattern: /^\/api\/v1\/push_subscriptions\/test$/, template: "/api/v1/push_subscriptions/test" },

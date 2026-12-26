@@ -9,6 +9,7 @@ import { createSupabaseBrowserClient } from "@/lib/supabase/client"
 import { clearDeletedProjects } from "@/lib/projects/deleted-projects"
 import { clearCreatedProjects } from "@/lib/projects/created-projects"
 import { clearAllDocumentDrafts } from "@/lib/documents/unsaved-draft"
+import { clearSearchHistory } from "@/lib/home/search-history"
 
 type SignOutOptions = {
   redirectOnFailure?: boolean
@@ -26,6 +27,7 @@ async function clearBrowserSession() {
 // a signed-out device should not keep any app cache regardless.
 async function clearPwaRuntimeCaches(userId: string | null) {
   clearDeletedProjects()
+  clearSearchHistory(userId)
   clearCreatedProjects()
   for (const name of ["localStorage", "sessionStorage"] as const) {
     try { clearAllDocumentDrafts(window[name]) } catch { /* Storage may be disabled. */ }

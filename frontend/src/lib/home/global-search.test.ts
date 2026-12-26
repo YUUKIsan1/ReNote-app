@@ -18,10 +18,10 @@ Object.defineProperty(globalThis, "window", { value: win, configurable: true })
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 const mocks = {
   "next/link": `import React from 'react'; export default function Link({prefetch,...props}){return React.createElement("a",props)}`,
-  "@/lib/api/projects": "export const fetchProjects=({q})=>globalThis.searchProjects(q)",
-  "@/lib/api/tasks": "export const fetchTasks=async({q})=>[{id:4,title:q+'のタスク'}]",
-  "@/lib/api/memos": "export const fetchMemos=async()=>[]",
-  "@/lib/api/documents": "export const fetchDocuments=async()=>{throw Error('unavailable')}",
+  "@/lib/api/client": `
+    export const readFreshBrowserSessionUserId = async () => globalThis.searchOwner
+    export const apiFetchForOwner = (path, owner, options) => globalThis.fetchSearch(new URL(path, "https://app.example").searchParams, owner, options)
+  `,
 }
 await build({
   absWorkingDir: frontend, outfile: join(dir, "search.cjs"), platform: "node", format: "cjs", bundle: true,
@@ -47,7 +47,16 @@ async function mountSearch(t) {
   const root = createRoot(host)
   t.after(async () => { await act(() => root.unmount()); host.remove() })
   const calls = []
-  globalThis.searchProjects = async q => { calls.push(q); return [{ id: 7, name: q + "の計画" }] }
+  win.localStorage.clear()
+  globalThis.searchOwner = "sample"
+  globalThis.fetchSearch = async params => {
+    const q = params.get("q")
+    calls.push(q)
+    return { results: [
+      { type: "project", id: "7", title: q + "の計画" },
+      { type: "task", id: "4", title: q + "のタスク" },
+    ], failed_types: ["document"] }
+  }
   await act(async () => root.render(createElement(GlobalSearch)))
   const trigger = host.querySelector('button[aria-label="全体検索を開く"]')
   assert.ok(trigger)
@@ -177,6 +186,12 @@ test("投稿ページ候補はフラグで切り替え、ほかの検索候補�
   })
   delete process.env.NEXT_PUBLIC_POSTS_ENABLED
   const { dialog, type, wait } = await openSearch(t)
+  const fetch = globalThis.fetchSearch
+  const kinds = []
+  globalThis.fetchSearch = async params => {
+    kinds.push(params.get("document_kind"))
+    return fetch(params)
+  }
   await type("投稿")
   await wait()
   assert.equal(dialog.querySelector('a[href="/posts"]'), null)
@@ -187,4 +202,86 @@ test("投稿ページ候補はフラグで切り替え、ほかの検索候補�
   await type("投稿")
   await wait()
   assert.ok(dialog.querySelector('a[href="/posts"]'))
+  assert.deepEqual(kinds, ["knowledge", "knowledge", null])
+})
+
+test("古い通信を中止し、日付リンクと一致箇所を安全に表示する", async t => {
+  const { dialog, type, wait } = await openSearch(t)
+  const requests = []
+  let resolveOld
+  globalThis.fetchSearch = async (params, owner, { signal }) => {
+    requests.push({ params, owner, signal })
+    if (requests.length === 1) return new Promise(resolve => { resolveOld = resolve })
+    return { results: [
+      { type: "event", id: "2", date: "2026-05-04", title: "A+B", snippet: "<img> a+b!" },
+      { type: "journal", id: "3", date: "2026-05-03", title: "日記", snippet: "a+B" },
+      { type: "memo", id: "5", title: "a+b", snippet: "非表示", protected: true },
+    ], failed_types: [] }
+  }
+  await type("old")
+  await wait()
+  await type("a+b")
+  await wait()
+  assert.equal(requests.length, 2)
+  assert.equal(requests[0].signal.aborted, true)
+  assert.equal(requests[1].owner, "sample")
+  assert.equal(requests[1].params.get("q"), "a+b")
+  await act(async () => resolveOld({ results: [], failed_types: [] }))
+  const event = dialog.querySelector('a[href="/calendar?date=2026-05-04"]')
+  assert.deepEqual(Array.from(event.querySelectorAll("mark"), el => el.textContent), ["A+B", "a+b"])
+  assert.equal(event.querySelector("img"), null)
+  assert.ok(dialog.querySelector('a[href="/journal?date=2026-05-03"] mark'))
+  assert.doesNotMatch(dialog.textContent, /非表示/)
+  const filters = Array.from(dialog.querySelectorAll('[role="group"] button'))
+  assert.equal(filters.length, 8)
+  await act(async () => filters.find(el => el.textContent === "ドキュメント").click())
+  assert.match(dialog.textContent, /一致する結果はありません/)
+  assert.equal(requests.length, 2)
+})
+
+test("履歴には開いた語だけを保存し、アカウントを分けて再検索・削除できる", async t => {
+  const { dialog, input, type, trigger, wait } = await openSearch(t)
+  dialog.addEventListener("click", event => { if (event.target.closest("a")) event.preventDefault() })
+  const reopen = () => act(async () => trigger.click())
+  const close = () => act(async () => dialog.close())
+  for (const term of ["朝", "夜"]) {
+    await type(term)
+    await wait()
+    await pressKey(input, "Enter")
+    await reopen()
+  }
+  // Simulate a delayed close event from the previous dialog session.
+  await act(async () => dialog.dispatchEvent(new win.Event("close")))
+  assert.match(dialog.textContent, /最近の検索/)
+  assert.doesNotMatch(dialog.textContent, /の計画/)
+  await close()
+  globalThis.searchOwner = "other"
+  await reopen()
+  assert.doesNotMatch(dialog.textContent, /最近の検索/)
+  await close()
+  globalThis.searchOwner = "sample"
+  await reopen()
+  const button = text => Array.from(dialog.querySelectorAll("button")).find(el => el.textContent === text)
+  await act(async () => button("朝").click())
+  assert.equal(input.value, "朝")
+  await act(async () => dialog.querySelector('[aria-label="検索語を消去"]').click())
+  await act(async () => dialog.querySelector('[aria-label="朝を履歴から削除"]').click())
+  assert.ok(button("夜"))
+  assert.ok(!button("朝"))
+  await act(async () => button("すべて削除").click())
+  assert.doesNotMatch(dialog.textContent, /最近の検索/)
+})
+
+test("検索語はアカウントごとに最新8件を保持し、ログアウト時に削除できる", async () => {
+  const { readSearchHistory, updateSearchHistory, clearSearchHistory } = await import("./search-history.ts")
+  win.localStorage.clear()
+  for (let i = 0; i < 10; i++) updateSearchHistory("a", String(i))
+  updateSearchHistory("a", " 4 ")
+  updateSearchHistory("b", "beta")
+  assert.deepEqual(readSearchHistory("a"), ["4","9","8","7","6","5","3","2"])
+  clearSearchHistory("a")
+  assert.deepEqual(readSearchHistory("a"), [])
+  assert.deepEqual(readSearchHistory("b"), ["beta"])
+  clearSearchHistory(null)
+  assert.deepEqual(readSearchHistory("b"), [])
 })

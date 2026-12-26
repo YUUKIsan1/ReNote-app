@@ -83,14 +83,16 @@ export function memoReadableSql(memoAlias: string, userParam: string): string {
         ))))))`;
 }
 
+export const memoListReadableSql = `(m.user_id = $1::bigint OR EXISTS (
+      SELECT 1 FROM memo_shares ms WHERE ms.memo_id = m.id AND ms.user_id = $1::bigint
+        AND NOT m.protection_enabled AND ${nonCalendarMemoSql("m")}
+    ))`;
+
 export async function queryMemos(client: PoolClient, userId: string, options: { q?: string; limit?: number }) {
   const q = options.q?.trim().replace(/[\\%_]/g, "\\$&") || null;
   const result = await client.query(`${BASE_SELECT} TRUE AS personally_visible, ${CHANNELS_SQL}
     FROM memos m JOIN users u ON u.id = m.user_id LEFT JOIN projects p ON p.id = m.project_id
-    WHERE (m.user_id = $1::bigint OR EXISTS (
-      SELECT 1 FROM memo_shares ms WHERE ms.memo_id = m.id AND ms.user_id = $1::bigint
-        AND NOT m.protection_enabled AND ${nonCalendarMemoSql("m")}
-    )) AND ($2::text IS NULL OR (CASE WHEN m.protection_enabled THEN m.protection_label ELSE m.memo_text END) ILIKE '%' || $2 || '%' ESCAPE '\\'
+    WHERE ${memoListReadableSql} AND ($2::text IS NULL OR (CASE WHEN m.protection_enabled THEN m.protection_label ELSE m.memo_text END) ILIKE '%' || $2 || '%' ESCAPE '\\'
       OR NOT m.protection_enabled AND p.name ILIKE '%' || $2 || '%' ESCAPE '\\')
     ORDER BY m.created_at DESC
     LIMIT COALESCE($3::integer, 2147483647)`, [userId, q, options.limit ?? null]);

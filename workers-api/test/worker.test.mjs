@@ -2217,3 +2217,19 @@ test("journal review requires authentication and validates the period before rea
   const response = await worker.fetch(new Request(url + "?period=month&anchor=2024-02-12", { headers }), env);
   assert.deepEqual(await response.json(), { journal_review: { period: "month", from: "2024-02-01", to: "2024-02-29" } });
 });
+
+test("global search authenticates before validation and uses the read quota", async () => {
+  const worker = createWorker(() => ({ async search(params) { return params; } }));
+  const url = "https://worker.example/api/v1/search";
+  const headers = { authorization: `Bearer ${await token()}` };
+  assert.equal((await worker.fetch(new Request(url), env)).status, 401);
+  for (const query of ["", "q=%20", "q=" + "語".repeat(101), "q=x&types=other", "q=x&types=", "q=x&limit=0", "q=x&limit=21"]) {
+    assert.equal((await worker.fetch(new Request(url + "?" + query, { headers }), env)).status, 400);
+  }
+  const request = new Request(url + "?q=%20note%20&types=event,journal&limit=20&document_kind=knowledge", { headers });
+  const response = await worker.fetch(request, env);
+  assert.equal(response.headers.get("cache-control"), "private, no-store");
+  assert.deepEqual(await response.json(), { q: "note", types: ["event","journal"], limit: 20, knowledgeOnly: true });
+  const limited = await worker.fetch(request, { ...env, RATE_LIMIT_API: { limit: async () => ({ success: false }) } });
+  assert.equal(limited.status, 429);
+});
