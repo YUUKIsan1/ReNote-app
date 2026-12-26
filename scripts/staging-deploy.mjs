@@ -1,0 +1,118 @@
+import { readFileSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
+
+class StagingError extends Error {}
+const worker = "renote-api-staging";
+
+function checkedOrigin(origin) {
+  if (typeof origin !== "string" || !/^https:\/\/renote-api-staging\.[a-z0-9-]+\.workers\.dev$/.test(origin)) {
+    throw new StagingError("Invalid staging origin");
+  }
+  return origin;
+}
+
+async function readMetadata({ accountId, token }, path, request) {
+  if (!/^[a-f0-9]{32}$/i.test(accountId) || !token) throw new StagingError("Missing staging credentials");
+  try {
+    const response = await request(`https://api.cloudflare.com/client/v4/accounts/${accountId}/workers/${path}`, {
+      headers: { authorization: `Bearer ${token}` }, redirect: "error", signal: AbortSignal.timeout(10000),
+    });
+    if (response.ok) {
+      const data = await response.json();
+      if (data.success === true && data.result) return data.result;
+    }
+  } catch {
+    // Provider errors can contain account identifiers and request URLs.
+  }
+  throw new StagingError("Staging metadata check failed");
+}
+
+function checkBindings(config, bindings) {
+  const live = new Map(bindings.map(b => [b.name, b]));
+  for (const key of ["MCP_PUBLIC_ORIGIN", "BOT_OAUTH_ISSUER", "SUPABASE_URL", "FRONTEND_URLS", "BOT_CONSENT_FRONTEND_ORIGIN"]) {
+    if (config.vars[key] !== live.get(key)?.text) throw new StagingError("Staging endpoints differ");
+  }
+  for (const binding of bindings) {
+    if (binding.type === "secret_text" && Object.hasOwn(config.vars, binding.name)) {
+      throw new StagingError("Staging secret cannot be replaced with a plain variable");
+    }
+  }
+  // A code release must never change the operational mode, including by omission.
+  for (const key of new Set([...live.keys(), ...Object.keys(config.vars)])) {
+    if (!/^(MCP_|BOT_)/.test(key) || !(key.endsWith("_ENABLED") || key === "MCP_AUDIT_POLICY_APPROVED")) continue;
+    const before = live.get(key);
+    const after = config.vars[key];
+    if ((before && (before.type !== "plain_text" || !["true", "false"].includes(before.text)))
+      || (after !== undefined && !["true", "false"].includes(after))
+      || (before?.text === "true") !== (after === "true")) throw new StagingError("Staging feature flags differ");
+  }
+  for (const [items, type, idKey, required] of [
+    [config.hyperdrive, "hyperdrive", "id", ["HYPERDRIVE", "HYPERDRIVE_WRITER"]],
+    [config.kv_namespaces, "kv_namespace", "namespace_id", ["OAUTH_KV"]],
+  ]) {
+    if (!Array.isArray(items) || !required.every(name => items.some(item => item.binding === name))
+      || items.some(({ binding, id }) => !id || live.get(binding)?.type !== type || live.get(binding)[idKey] !== id)) {
+      throw new StagingError("Staging resource bindings differ");
+    }
+  }
+}
+
+export async function preflight(raw, credentials, request = fetch) {
+  let cfg;
+  try {
+    cfg = JSON.parse(raw);
+  } catch {
+    throw new StagingError("Invalid staging configuration");
+  }
+  if (cfg?.name !== worker || (cfg.account_id && cfg.account_id !== credentials.accountId)
+    || !cfg.main || typeof cfg.main !== "string" || cfg.env || cfg.route || cfg.routes?.length
+    || cfg.workers_dev === false || cfg.build?.command) throw new StagingError("Expected an isolated staging Worker");
+  cfg.main = resolve(process.cwd(), "workers-api", cfg.main);
+  if (cfg.main !== resolve("workers-api/src/entrypoint.ts")) throw new StagingError("Invalid staging entry point");
+  const origin = checkedOrigin(cfg.vars?.MCP_PUBLIC_ORIGIN);
+  const { subdomain } = await readMetadata(credentials, "subdomain", request);
+  if (origin !== `https://${worker}.${subdomain}.workers.dev` || cfg.vars.BOT_OAUTH_ISSUER !== origin) {
+    throw new StagingError("Staging account or issuer mismatch");
+  }
+  const { bindings } = await readMetadata(credentials, `scripts/${worker}/settings`, request);
+  if (!Array.isArray(bindings)) throw new StagingError("Missing staging bindings");
+  checkBindings(cfg, bindings);
+  return cfg;
+}
+
+export async function checkHealth(value, request = fetch, sleep = wait) {
+  const origin = checkedOrigin(value);
+  for (let attempt = 0; attempt < 4; attempt++) {
+    if (attempt) await sleep(3000);
+    try {
+      const response = await request(origin + "/up", { redirect: "error", signal: AbortSignal.timeout(5000), cache: "no-store" });
+      if (response.status === 200 && (await response.json()).status === "ok") return;
+    } catch {
+      // Never expose the response body or endpoint.
+    }
+  }
+  throw new StagingError("Staging health check failed");
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const env = process.env;
+  try {
+    if (process.argv[2] === "preflight") {
+      const paused = env.STAGING_DEPLOY_PAUSED && env.STAGING_DEPLOY_PAUSED !== "false";
+      if (env.GITHUB_REF !== "refs/heads/integration/prod-phase2" || paused) {
+        throw new StagingError("Staging deployment is paused or the branch is not allowed");
+      }
+      const cfg = await preflight(env.STAGING_WRANGLER_CONFIG, {
+        accountId: env.CLOUDFLARE_ACCOUNT_ID, token: env.CLOUDFLARE_API_TOKEN,
+      });
+      writeFileSync(env.STAGING_CONFIG_PATH, JSON.stringify(cfg), { mode: 0o600, flag: "wx" });
+    } else if (process.argv[2] === "health") {
+      await checkHealth(JSON.parse(readFileSync(env.STAGING_CONFIG_PATH, "utf8")).vars.MCP_PUBLIC_ORIGIN);
+    } else throw new StagingError("Invalid staging step");
+  } catch (error) {
+    console.error(error instanceof StagingError ? error.message : "Staging validation failed");
+    process.exitCode = 1;
+  }
+}

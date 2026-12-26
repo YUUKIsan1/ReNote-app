@@ -1,47 +1,138 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { mkdtempSync, rmSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 import { JSON_SCHEMA, load } from "js-yaml";
+import { checkHealth, preflight } from "../staging-deploy.mjs";
 
-const root = fileURLToPath(new URL("../../", import.meta.url));
-const workflow = load(readFileSync(join(root, ".github/workflows/deploy-workers-staging.yml"), "utf8"), { schema: JSON_SCHEMA });
+const workflow = load(readFileSync(".github/workflows/deploy-workers-staging.yml", "utf8"), { schema: JSON_SCHEMA });
 const { deploy } = workflow.jobs;
-const prepare = deploy.steps.find(step => step.env?.STAGING_WRANGLER_CONFIG);
+const origin = "https://" + "renote-api-staging.fixture.workers.dev";
+const creds = { accountId: "a".repeat(32), token: "fixture" };
+function candidate() {
+  return {
+    name: "renote-api-staging", main: "src/entrypoint.ts", keep_vars: false,
+    vars: { MCP_PUBLIC_ORIGIN: origin, BOT_OAUTH_ISSUER: origin, MCP_ENABLED: "false",
+      MCP_WRITE_ENABLED: "false", BOT_REQUESTS_UI_ENABLED: "false", SUPABASE_URL: "https://db.example.invalid" },
+    kv_namespaces: [{ binding: "OAUTH_KV", id: "fixture-kv" }],
+    hyperdrive: [{ binding: "HYPERDRIVE", id: "reader" }, { binding: "HYPERDRIVE_WRITER", id: "writer" }],
+  };
+}
 
-test("STG checks must pass on the integration branch before reading the deploy config", () => {
+function metadata(extra = []) {
+  const { vars } = candidate();
+  return async (url, options) => {
+    assert.equal(new URL(url).hostname, "api.cloudflare.com");
+    assert.equal(options.redirect, "error");
+    assert.equal(options.headers.authorization, "Bearer fixture");
+    const result = url.endsWith("/workers/subdomain") ? { subdomain: "fixture" } : {
+      bindings: [
+        ...Object.entries(vars).map(([name, text]) => ({ type: "plain_text", name, text })),
+        { type: "kv_namespace", name: "OAUTH_KV", namespace_id: "fixture-kv" },
+        { type: "hyperdrive", name: "HYPERDRIVE", id: "reader" },
+        { type: "hyperdrive", name: "HYPERDRIVE_WRITER", id: "writer" },
+        ...extra,
+      ],
+    };
+    return Response.json({ success: true, result });
+  };
+}
+
+test("only integration deploys to staging, after both checks and preflight, followed by a health summary", () => {
   assert.deepEqual(workflow.on.push.branches, ["integration/prod-phase2"]);
+  assert.ok(workflow.on.push.paths.includes("scripts/staging-deploy.mjs"));
   assert.equal(deploy.if, "github.ref == 'refs/heads/integration/prod-phase2'");
   assert.equal(deploy.environment, "staging");
-  const prepareIndex = deploy.steps.indexOf(prepare);
-  assert.ok(prepareIndex < deploy.steps.findIndex(step => step.uses?.startsWith("cloudflare/wrangler-action@")));
+  const prepare = deploy.steps.findIndex(step => step.env?.STAGING_WRANGLER_CONFIG);
+  const publish = deploy.steps.findIndex(step => step.run?.includes("wrangler deploy"));
+  const verify = deploy.steps.findIndex(step => step.run?.includes("staging-deploy.mjs health"));
+  assert.ok(prepare >= 0 && prepare < publish && publish < verify);
+  assert.match(deploy.steps[prepare].run, /staging-deploy.mjs preflight/);
+  assert.match(deploy.steps[verify].run, /GITHUB_STEP_SUMMARY/);
+  assert.match(deploy.steps[verify].run, /GITHUB_SHA/);
+  assert.ok(!deploy.steps[verify].env?.CLOUDFLARE_API_TOKEN);
   for (const command of ["bin/check", "bin/check-workers"]) {
     const index = deploy.steps.findIndex(step => step.run === command);
-    assert.ok(index >= 0 && index < prepareIndex, command);
-    assert.ok(!deploy.steps[index]["continue-on-error"] && !deploy.steps[index].if);
+    assert.ok(index >= 0 && index < prepare, command);
+    assert.ok(!deploy.steps[index].if);
+  }
+  assert.ok(deploy.steps.every(step => !step["continue-on-error"]));
+});
+
+test("preflight resolves the entry point and preserves keep_vars", async () => {
+  const entry = resolve("workers-api/src/entrypoint.ts");
+  for (const [main, options] of [["src/entrypoint.ts", { keep_vars: false }], [entry, { keep_vars: true }], ["./src/entrypoint.ts", {}]]) {
+    const cfg = candidate();
+    delete cfg.keep_vars;
+    Object.assign(cfg, { main }, options);
+    assert.deepEqual(await preflight(JSON.stringify(cfg), creds, metadata()), { ...cfg, main: entry });
   }
 });
 
-test("the temporary Wrangler config resolves main from workers-api and preserves keep_vars", t => {
-  const dir = mkdtempSync(join(tmpdir(), "staging-config-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const output = join(dir, "wrangler-staging.json");
-  const entry = join(root, "workers-api", "src", "entrypoint.ts");
-  const run = raw => spawnSync("bash", ["-e", "-c", prepare.run], {
-    cwd: root, encoding: "utf8",
-    env: { PATH: process.env.PATH, STAGING_WRANGLER_CONFIG: raw, STAGING_CONFIG_PATH: output },
-  });
-  for (const [main, options] of [["src/entrypoint.ts", { keep_vars: false }], [entry, { keep_vars: true }], ["./src/entrypoint.ts", {}]]) {
-    const config = { name: "renote-api-staging", main, ...options };
-    const result = run(JSON.stringify(config));
-    assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(JSON.parse(readFileSync(output, "utf8")), { ...config, main: entry });
+test("preflight refuses changes to staging resources, origins and paused features", async () => {
+  for (const change of [
+    c => c.name = "other", c => c.account_id = "b".repeat(32), c => c.main = "../other.ts", c => c.routes = ["other"],
+    c => c.vars.MCP_PUBLIC_ORIGIN += "/other", c => c.vars.BOT_OAUTH_ISSUER = "https://other.example.invalid",
+    c => c.vars.SUPABASE_URL += "/other", c => c.hyperdrive[1].id = "other",
+    c => c.kv_namespaces[0].id = "other", c => c.vars.MCP_ENABLED = "true",
+    c => c.vars.BOT_REQUESTS_UI_ENABLED = "true", c => c.vars.BOT_REQUEST_MUSE_ENABLED = "true",
+  ]) {
+    const config = candidate();
+    change(config);
+    await assert.rejects(preflight(JSON.stringify(config), creds, metadata()));
   }
-  assert.notEqual(run(JSON.stringify({ name: "other", main: entry })).status, 0);
-  const invalid = run("invalid-config-fixture");
-  assert.notEqual(invalid.status, 0);
-  assert.doesNotMatch(invalid.stderr + invalid.stdout, /invalid-config-fixture/);
+  const conflict = metadata([{ name: "TEST_VAR", type: "secret_text" }]);
+  const plain = candidate();
+  plain.vars.TEST_VAR = "test";
+  await assert.rejects(preflight(JSON.stringify(plain), creds, conflict), /plain variable/);
+  const active = metadata([{ name: "MCP_READ_ENABLED", type: "plain_text", text: "true" }]);
+  await assert.rejects(preflight(JSON.stringify(candidate()), creds, active));
+  for (const raw of ["invalid-config-fixture", JSON.stringify(candidate())]) {
+    await assert.rejects(preflight(raw, creds, () => { throw Error("fixture"); }), error => !error.message.includes("fixture"));
+  }
+});
+
+test("health checks retry briefly without credentials, redirects or response details", async () => {
+  let calls = 0;
+  await checkHealth(origin, async (url, options) => {
+    assert.equal(url, origin + "/up");
+    assert.equal(options.redirect, "error");
+    assert.equal(options.headers, undefined);
+    if (++calls === 1) return new Response(null, { status: 503 });
+    return Response.json({ status: "ok" });
+  }, async () => {});
+  assert.equal(calls, 2);
+  await assert.rejects(checkHealth(origin, async () => Response.json({ status: "invalid-fixture" }), async () => {}), /health check failed$/);
+  await assert.rejects(checkHealth("https://other.example.invalid", () => assert.fail("unexpected request")), /origin/);
+});
+
+test("maintenance and unexpected refs stop before accessing staging metadata", () => {
+  const prepare = deploy.steps.find(step => step.env?.STAGING_WRANGLER_CONFIG);
+  assert.equal(prepare.env.STAGING_DEPLOY_PAUSED, "${{ vars.STAGING_DEPLOY_PAUSED }}");
+  for (const [ref, paused] of [["integration/prod-phase2", "true"], ["main", ""]]) {
+    const result = spawnSync("bash", ["-e", "-c", prepare.run], {
+      encoding: "utf8", env: { PATH: process.env.PATH, GITHUB_REF: "refs/heads/" + ref, STAGING_DEPLOY_PAUSED: paused },
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /paused or the branch is not allowed/);
+  }
+});
+
+test("the workflow records the deployed SHA even if health fails and propagates failure", t => {
+  const dir = mkdtempSync(resolve(tmpdir(), "staging-summary-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const sha = "b".repeat(40);
+  const verify = deploy.steps.find(step => step.run?.includes("staging-deploy.mjs health"));
+  for (const code of [0, 1]) {
+    const summary = resolve(dir, "result-" + code);
+    const result = spawnSync("bash", ["-e", "-c", `node() { return ${code}; }\n${verify.run}`], {
+      encoding: "utf8", env: { GITHUB_STEP_SUMMARY: summary, GITHUB_SHA: sha },
+    });
+    assert.equal(result.status, code);
+    const text = readFileSync(summary, "utf8");
+    assert.ok(text.includes(sha));
+    assert.ok(text.includes(code ? "Health failed" : "Health OK"));
+  }
 });
