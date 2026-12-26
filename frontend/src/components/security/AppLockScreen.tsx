@@ -1,6 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import { useLayoutEffect, useRef, useState } from "react"
 import { Delete, Fingerprint, LockKeyhole } from "lucide-react"
 import { signOutAndRedirect } from "@/lib/auth/sign-out-client"
+import { handleLockKey } from "@/lib/auth/app-lock/keyboard"
 import { verifyDevice } from "@/lib/auth/app-lock/biometric"
 import type { LockView } from "@/lib/auth/app-lock/session"
 import { checkPin, currentLock } from "@/lib/auth/app-lock/store"
@@ -64,17 +65,9 @@ export function AppLockScreen({ view }: { view: LockView }) {
     if (next.length === lock.digits) void verify(next)
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     function keydown(event: KeyboardEvent) {
-      if (event.key === "Escape" || ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k")) {
-        event.preventDefault()
-        event.stopImmediatePropagation()
-        if (event.key === "Escape" && !busy) setForgot(false)
-      } else if (/^[0-9]$/.test(event.key) || event.key === "Backspace") {
-        event.preventDefault()
-        event.stopImmediatePropagation()
-        if (!event.repeat) enter(event.key)
-      }
+      handleLockKey(event, enter, () => { if (!busy) setForgot(false) })
     }
     window.addEventListener("keydown", keydown, true)
     return () => window.removeEventListener("keydown", keydown, true)

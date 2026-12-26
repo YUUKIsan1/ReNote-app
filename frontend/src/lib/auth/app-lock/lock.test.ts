@@ -5,6 +5,7 @@ import { createPin, matchesPin, validPin } from "./pin.ts"
 import { failedAttempt, lockablePath, minutes, needsLock } from "./policy.ts"
 import { checkPin, clearAppLock, disableLock, enableLock, lockKey, readLock, updateLock } from "./store.ts"
 import { verifiedDevice } from "./biometric.ts"
+import { handleLockKey } from "./keyboard.ts"
 import { observeLock, pinConfigured, type LockView } from "./session.ts"
 
 const win = new Window()
@@ -161,7 +162,9 @@ test("storage fallback handles other tabs for this owner only and does not resto
   assert.equal(view!.locked, true)
   pulse("renote:app-lock-signal:fallback:unlock")
   assert.equal(view!.locked, false)
+  const prior = view!
   pulse("renote:app-lock-signal:fallback:lock")
+  prior.unlock()
   assert.equal(view!.locked, true)
   view!.unlock()
   assert.equal(storage.getItem("renote:app-lock-signal:fallback:unlock"), null)
@@ -182,4 +185,56 @@ test("a damaged record stays covered and stale PIN checks cannot replace new set
   await assert.rejects(checkPin(owner, old, value))
   assert.throws(() => disableLock(owner, old))
   assert.ok(readLock(owner))
+})
+
+test("returning to a locked tab revokes unfinished authentication", async t => {
+  const owner = "desktop"
+  await enableLock(owner, value)
+  let view: LockView
+  t.after(observeLock(owner, v => { view = v }))
+  const pending = view!
+  win.dispatchEvent(new win.Event("pagehide"))
+  win.dispatchEvent(new win.Event("pageshow"))
+  assert.notEqual(view!.attempt, pending.attempt)
+  pending.unlock()
+  assert.equal(view!.locked, true)
+  const current = view!
+  assert.ok(await checkPin(owner, current.lock!.salt, value))
+  current.unlock()
+  assert.equal(view!.locked, false)
+})
+
+test("desktop shortcuts cannot type PIN digits or reach background window handlers", t => {
+  const input: string[] = []
+  let canceled = false
+  let reachedShell = false
+  const background = () => { reachedShell = true }
+  const intercept = (e: KeyboardEvent) => handleLockKey(e, key => input.push(key), () => { canceled = true })
+  win.addEventListener("keydown", background)
+  win.addEventListener("keydown", intercept, true)
+  t.after(() => {
+    win.removeEventListener("keydown", background)
+    win.removeEventListener("keydown", intercept, true)
+  })
+  const press = (key: string, options: KeyboardEventInit = {}) => {
+    const event = new win.KeyboardEvent("keydown", { key, ...options, bubbles: true, cancelable: true })
+    win.document.body.dispatchEvent(event)
+    return event.defaultPrevented
+  }
+  for (const modifier of ["metaKey", "ctrlKey", "altKey", "shiftKey", "isComposing"]) {
+    assert.equal(press("3", { [modifier]: true }), false)
+    assert.equal(press("Backspace", { [modifier]: true }), false)
+  }
+  assert.equal(press("Tab"), false)
+  assert.equal(press("Enter"), false)
+  press("m", { ctrlKey: true, shiftKey: true })
+  assert.equal(press("k", { ctrlKey: true }), true)
+  assert.equal(press("K", { metaKey: true }), true)
+  assert.equal(press("Escape"), true)
+  assert.ok(canceled)
+  assert.equal(press("7", { code: "Numpad7" }), true)
+  press("7", { repeat: true })
+  press("Backspace")
+  assert.deepEqual(input, ["7", "Backspace"])
+  assert.equal(reachedShell, false)
 })

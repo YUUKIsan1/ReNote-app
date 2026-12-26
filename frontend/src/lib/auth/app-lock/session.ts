@@ -5,6 +5,7 @@ export type LockView = {
   owner: string
   lock: LockSettings | null
   locked: boolean
+  attempt: number
   unlock: () => void
 }
 
@@ -19,6 +20,7 @@ export function pinConfigured(owner: string) {
 export function observeLock(owner: string, render: (view: LockView) => void) {
   let active = true
   let locked = true
+  let attempt = 0
   let salt: string | undefined
   let hiddenAt: number | null = document.hidden ? Date.now() : null
   const name = signal + owner
@@ -53,8 +55,9 @@ export function observeLock(owner: string, render: (view: LockView) => void) {
       locked = true
     }
     const version = salt
-    render({ owner, lock, locked, unlock: () => {
-      if (!active || !version || version !== salt || !locked || document.hidden) return
+    const started = attempt
+    render({ owner, lock, locked, attempt, unlock: () => {
+      if (!active || !version || version !== salt || started !== attempt || !locked || document.hidden) return
       currentLock(owner, version)
       transition(false, true)
     } })
@@ -63,6 +66,7 @@ export function observeLock(owner: string, render: (view: LockView) => void) {
 
   function transition(next: boolean, send: boolean) {
     if (!active || !salt) return
+    if (next) attempt++
     locked = next
     if (!locked && document.hidden) hiddenAt = Date.now()
     refresh()
@@ -86,6 +90,9 @@ export function observeLock(owner: string, render: (view: LockView) => void) {
   }
 
   function hide() {
+    // Revoke in-flight checks immediately. A normal settings refresh (including
+    // the write from checkPin) must not invalidate the current attempt.
+    if (hiddenAt === null && locked) attempt++
     hiddenAt ??= Date.now()
     if (salt) document.documentElement.dataset.lockAway = ""
   }

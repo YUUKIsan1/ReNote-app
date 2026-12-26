@@ -60,6 +60,6 @@ export function AppLockBoundary({ children }: { children: ReactNode }) {
       inert={covered} aria-hidden={covered || undefined}>
       {children}
     </div>
-    {covered && view && <AppLockScreen key={view.owner} view={view} />}
+    {covered && view && <AppLockScreen key={view.owner + ":" + view.attempt} view={view} />}
   </>
 }
