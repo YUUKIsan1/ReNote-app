@@ -59,7 +59,35 @@ function checkBindings(config, bindings) {
   }
 }
 
-export async function preflight(raw, credentials, request = fetch) {
+// Only these operational switches may come from the running staging Worker.
+// New switches stay subject to the strict comparison until reviewed.
+const releaseFlags = new Set([
+  "MCP_ENABLED", "MCP_READ_ENABLED", "MCP_WRITE_ENABLED", "MCP_AUDIT_POLICY_APPROVED",
+  "MCP_DOCUMENT_READ_ENABLED", "MCP_DOCUMENT_APPEND_ENABLED", "MCP_STYLE_NOTE_ENABLED",
+  "MCP_BOT_REQUESTS_ENABLED", "MCP_BOT_REQUEST_CREATE_ENABLED", "MCP_DIAGNOSTICS_ENABLED",
+  "BOT_OAUTH_ENABLED", "BOT_REFRESH_REUSE_REVOKE_ENABLED", "BOT_PASSKEY_PASSWORD_REAUTH_ENABLED",
+  "BOT_REQUESTS_UI_ENABLED", "BOT_REQUESTS_WEBHOOK_ENABLED", "BOT_REQUEST_CONVERSATIONS_ENABLED",
+  "BOT_REQUEST_OVERNIGHT_ENABLED", "BOT_INBOX_ENABLED", "BOT_REQUEST_ASSIGNEES_ENABLED", "BOT_REQUEST_MUSE_ENABLED",
+]);
+
+function retainStagingFlags(vars, bindings) {
+  const flags = new Map();
+  for (const binding of bindings) {
+    if (!releaseFlags.has(binding.name)) continue;
+    if (flags.has(binding.name) || binding.type !== "plain_text" || !["true", "false"].includes(binding.text)) {
+      throw new StagingError("Invalid or duplicate staging feature flag");
+    }
+    flags.set(binding.name, binding.text);
+  }
+  if (!flags.size) throw new StagingError("Missing staging feature flags");
+  for (const key of releaseFlags) {
+    // Preserve absence too: a template-only opt-in must never activate on release.
+    if (flags.has(key)) vars[key] = flags.get(key);
+    else delete vars[key];
+  }
+}
+
+export async function preflight(raw, credentials, request = fetch, { preserveLiveFlags = false } = {}) {
   let cfg;
   try {
     cfg = JSON.parse(raw);
@@ -78,6 +106,7 @@ export async function preflight(raw, credentials, request = fetch) {
   }
   const { bindings } = await readMetadata(credentials, `scripts/${worker}/settings`, request);
   if (!Array.isArray(bindings)) throw new StagingError("Missing staging bindings");
+  if (preserveLiveFlags) retainStagingFlags(cfg.vars, bindings);
   checkBindings(cfg, bindings);
   return cfg;
 }
@@ -106,7 +135,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       }
       const cfg = await preflight(env.STAGING_WRANGLER_CONFIG, {
         accountId: env.CLOUDFLARE_ACCOUNT_ID, token: env.CLOUDFLARE_API_TOKEN,
-      });
+      }, fetch, { preserveLiveFlags: process.argv[3] === "--preserve-live-flags" });
       writeFileSync(env.STAGING_CONFIG_PATH, JSON.stringify(cfg), { mode: 0o600, flag: "wx" });
     } else if (process.argv[2] === "health") {
       await checkHealth(JSON.parse(readFileSync(env.STAGING_CONFIG_PATH, "utf8")).vars.MCP_PUBLIC_ORIGIN);

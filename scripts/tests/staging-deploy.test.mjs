@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { mkdtempSync, rmSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
 import { JSON_SCHEMA, load } from "js-yaml";
@@ -49,7 +49,7 @@ test("only integration deploys to staging, after both checks and preflight, foll
   const publish = deploy.steps.findIndex(step => step.run?.includes("wrangler deploy"));
   const verify = deploy.steps.findIndex(step => step.run?.includes("staging-deploy.mjs health"));
   assert.ok(prepare >= 0 && prepare < publish && publish < verify);
-  assert.match(deploy.steps[prepare].run, /staging-deploy.mjs preflight/);
+  assert.match(deploy.steps[prepare].run, /staging-deploy.mjs preflight --preserve-live-flags$/);
   assert.match(deploy.steps[verify].run, /GITHUB_STEP_SUMMARY/);
   assert.match(deploy.steps[verify].run, /GITHUB_SHA/);
   assert.ok(!deploy.steps[verify].env?.CLOUDFLARE_API_TOKEN);
@@ -134,5 +134,111 @@ test("the workflow records the deployed SHA even if health fails and propagates 
     const text = readFileSync(summary, "utf8");
     assert.ok(text.includes(sha));
     assert.ok(text.includes(code ? "Health failed" : "Health OK"));
+  }
+});
+
+const release = (config, request) => preflight(JSON.stringify(config), creds, request, { preserveLiveFlags: true });
+
+test("a release preserves paused switches and does not enable template-only features", async () => {
+  const cfg = candidate();
+  cfg.vars.MCP_ENABLED = "true";
+  cfg.vars.MCP_WRITE_ENABLED = "true";
+  cfg.vars.BOT_REQUESTS_UI_ENABLED = "true";
+  cfg.vars.MCP_AUDIT_POLICY_APPROVED = "true";
+  cfg.vars.BOT_INBOX_ENABLED = "true";
+  const result = await release(cfg, metadata([
+    { name: "MCP_DIAGNOSTICS_ENABLED", type: "plain_text", text: "true" },
+    { name: "UNRELATED", type: "plain_text", text: "fixture-private" },
+    { name: "SENSITIVE", type: "secret_text" },
+  ]));
+  assert.deepEqual(result.vars, { ...candidate().vars, MCP_DIAGNOSTICS_ENABLED: "true" });
+  assert.equal(result.keep_vars, false);
+  assert.doesNotMatch(JSON.stringify(result), /fixture-private|SENSITIVE/);
+});
+
+test("a release keeps live opt-ins even when the template disables or omits them", async () => {
+  const cfg = candidate();
+  cfg.vars.BOT_REQUEST_CONVERSATIONS_ENABLED = "false";
+  cfg.vars.DOCUMENT_SHEETS_ENABLED = "false";
+  const live = [
+    { name: "BOT_REQUEST_CONVERSATIONS_ENABLED", type: "plain_text", text: "true" },
+    { name: "MCP_AUDIT_POLICY_APPROVED", type: "plain_text", text: "true" },
+    { name: "BOT_INBOX_ENABLED", type: "plain_text", text: "false" },
+    { name: "BOT_REQUEST_OVERNIGHT_ENABLED", type: "plain_text", text: "true" },
+  ];
+  const result = await release(cfg, metadata(live));
+  assert.deepEqual(result.vars, { ...cfg.vars, ...Object.fromEntries(live.map(b => [b.name, b.text])) });
+  assert.deepEqual(result.hyperdrive, cfg.hyperdrive);
+  assert.deepEqual(result.kv_namespaces, cfg.kv_namespaces);
+});
+
+test("preservation rejects ambiguous, malformed, secret and unreviewed live switches without printing values", async () => {
+  for (const binding of [
+    { name: "MCP_ENABLED", type: "plain_text", text: "false" },
+    { name: "BOT_INBOX_ENABLED", type: "plain_text", text: "fixture-private" },
+    { name: "MCP_READ_ENABLED", type: "json", json: true },
+    { name: "MCP_READ_ENABLED", type: "secret_text" },
+    { name: "MCP_UNKNOWN_ENABLED", type: "plain_text", text: "true" },
+  ]) {
+    await assert.rejects(release(candidate(), metadata([binding])), error =>
+      /feature flag/.test(error.message) && !/fixture-private|MCP_|BOT_/.test(error.message));
+  }
+  const cfg = candidate();
+  cfg.vars.BOT_UNKNOWN_ENABLED = "true";
+  await assert.rejects(release(cfg, metadata()), /feature flags differ/);
+});
+
+test("preserving flags cannot bypass staging endpoint, resource, or secret checks", async () => {
+  for (const change of [
+    cfg => cfg.vars.SUPABASE_URL += "/other",
+    cfg => cfg.vars.MCP_PUBLIC_ORIGIN += "/other",
+    cfg => cfg.vars.BOT_OAUTH_ISSUER += "/other",
+    cfg => cfg.kv_namespaces[0].id = "other",
+    cfg => cfg.hyperdrive[0].id = "other",
+    cfg => cfg.vars.SENSITIVE = "plain",
+  ]) {
+    const cfg = candidate();
+    cfg.vars.MCP_ENABLED = "true";
+    change(cfg);
+    await assert.rejects(release(cfg, metadata([{ name: "SENSITIVE", type: "secret_text" }])));
+  }
+});
+
+test("the staging workflow writes the reconciled file privately and fails closed without live flags", async t => {
+  const dir = mkdtempSync(resolve(tmpdir(), "staging-preflight-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const prepare = deploy.steps.find(step => step.env?.STAGING_WRANGLER_CONFIG);
+  const settings = await (await metadata([{ name: "MCP_READ_ENABLED", type: "plain_text", text: "true" }])(
+    "https://api.cloudflare.com/settings", { redirect: "error", headers: { authorization: "Bearer fixture" } },
+  )).json();
+  const mock = resolve(dir, "metadata.mjs");
+  writeFileSync(mock, `
+    globalThis.fetch = async url => Response.json(url.endsWith("/subdomain")
+      ? { success: true, result: { subdomain: "fixture" } }
+      : JSON.parse(process.env.TEST_SETTINGS));
+  `);
+  const cfg = candidate();
+  cfg.vars.MCP_WRITE_ENABLED = "true";
+  for (const missing of [false, true]) {
+    const path = resolve(dir, missing ? "missing.json" : "release.json");
+    if (missing) settings.result.bindings = settings.result.bindings.filter(b => !b.name.endsWith("_ENABLED"));
+    const result = spawnSync("bash", ["-e", "-c", prepare.run], {
+      encoding: "utf8", env: {
+        PATH: process.env.PATH, GITHUB_REF: "refs/heads/integration/prod-phase2",
+        NODE_OPTIONS: `--import="${mock}"`, TEST_SETTINGS: JSON.stringify(settings),
+        STAGING_WRANGLER_CONFIG: JSON.stringify(cfg), STAGING_CONFIG_PATH: path,
+        CLOUDFLARE_ACCOUNT_ID: creds.accountId, CLOUDFLARE_API_TOKEN: creds.token,
+      },
+    });
+    assert.doesNotMatch(result.stdout + result.stderr, /fixture|MCP_WRITE_ENABLED|MCP_READ_ENABLED/);
+    if (missing) {
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /Missing staging feature flags/);
+      assert.throws(() => statSync(path), { code: "ENOENT" });
+    } else {
+      assert.equal(result.status, 0);
+      assert.equal(statSync(path).mode & 0o777, 0o600);
+      assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).vars, { ...candidate().vars, MCP_READ_ENABLED: "true" });
+    }
   }
 });
