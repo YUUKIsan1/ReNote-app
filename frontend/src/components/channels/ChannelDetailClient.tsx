@@ -317,7 +317,9 @@ function ChannelMembersPanel({
   onMembersChange: (members: ChannelMembership[]) => void
 }) {
   const [query, setQuery] = useState("")
-  const [results, setResults] = useState<Person[]>([])
+  const [results, setResults] = useState<Person[] | null>(null)
+  const [searchFailed, setSearchFailed] = useState(false)
+  const memberSearch = useRef<HTMLDivElement>(null)
   const router = useRouter()
   const confirmLeave = useConfirmDialog()
   const [savingId, setSavingId] = useState<string | null>(null)
@@ -326,14 +328,29 @@ function ChannelMembersPanel({
 
   useEffect(() => {
     const normalized = query.trim()
-    if (normalized.length < 2) return
+    if ([...normalized.replace(/^@/, "").trim()].length < 2) return
+    let active = true
     const timer = window.setTimeout(() => {
       searchPeople(normalized)
-        .then((people) => setResults(people.filter((person) => !members.some((member) => member.user.id === person.id))))
-        .catch((searchError: unknown) => console.warn("[channels] failed to search members", searchError))
+        .then((people) => {
+          if (!active) return
+          setSearchFailed(false)
+          setResults(people.filter(person => person.id !== channel.owner.id && !members.some(member => member.user.id === person.id)))
+        })
+        .catch(() => { if (active) setSearchFailed(true) })
     }, 250)
-    return () => window.clearTimeout(timer)
-  }, [members, query])
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+    }
+  }, [channel.owner.id, members, query])
+
+  useEffect(() => {
+    const panel = memberSearch.current
+    if ((results || searchFailed) && panel?.contains(document.activeElement)) {
+      panel.scrollIntoView({ block: "nearest" })
+    }
+  }, [results, searchFailed])
 
   async function addMember(person: Person) {
     setSavingId(person.id)
@@ -347,8 +364,12 @@ function ChannelMembersPanel({
       onMembersChange(next)
       onChannelChange({ ...channel, member_count: next.length })
       setQuery("")
-      setResults([])
+      setResults(null)
     } catch (addError) {
+      if (addError instanceof ApiException && addError.status === 404) {
+        setResults(current => current?.filter(item => item.id !== person.id) ?? null)
+        return
+      }
       console.error("[channels] failed to add member", addError)
       setError("メンバーを追加できませんでした")
     } finally {
@@ -458,7 +479,10 @@ function ChannelMembersPanel({
       )}
 
       {channel.current_user_role === "owner" && (
-        <div className="mt-4 border-t border-border-default pt-4">
+        <div
+          ref={memberSearch}
+          className="mt-4 scroll-mb-[calc(9.5rem+env(safe-area-inset-bottom))] border-t border-border-default pt-4 md:scroll-mb-24 [[data-keyboard-open]_&]:scroll-mb-2"
+        >
           <label className="text-xs font-semibold text-text-secondary" htmlFor="channel-member-search">
             メンバーを追加
           </label>
@@ -468,22 +492,34 @@ function ChannelMembersPanel({
           >
             <Search aria-hidden className="h-3.5 w-3.5 shrink-0 self-center text-text-muted" />
             <input
+              type="search"
+              autoComplete="off"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
               className="h-full min-w-0 flex-1 bg-transparent text-xs text-text-primary outline-none placeholder:text-text-muted"
               id="channel-member-search"
               onChange={(event) => {
+                setSearchFailed(false)
                 setQuery(event.target.value)
-                if (event.target.value.trim().length < 2) setResults([])
+                setResults(null)
               }}
-              placeholder="@username"
+              placeholder="ユーザー名を2文字以上入力"
               value={query}
             />
           </label>
-          {results.length > 0 && (
-            <div className="mt-2 rounded-md border border-border-default bg-primary p-1">
+          {searchFailed && <p role="alert" className="mt-2 text-xs text-status-failed">ユーザーを検索できませんでした。</p>}
+          {results?.length === 0 && <p role="status" className="mt-2 text-xs text-text-secondary">追加できるユーザーが見つかりません。</p>}
+          {results && results.length > 0 && (
+            <div
+              role="group"
+              aria-label="メンバー候補"
+              className="mt-1 max-h-[min(10rem,35dvh)] overflow-y-auto rounded-md border border-border-default bg-primary p-1"
+            >
               {results.slice(0, 5).map((person) => (
                 <button
-                  className="flex w-full items-center gap-2 rounded px-2 py-2 text-left transition-colors hover:bg-hover disabled:opacity-40"
-                  disabled={savingId === person.id}
+                  className="flex min-h-11 w-full items-center gap-2 rounded px-2 py-2 text-left transition-colors hover:bg-hover disabled:opacity-40"
+                  disabled={savingId !== null}
                   key={person.id}
                   onClick={() => void addMember(person)}
                   type="button"
@@ -492,7 +528,8 @@ function ChannelMembersPanel({
                     {person.initials}
                   </span>
                   <span className="min-w-0 flex-1 truncate text-xs text-text-primary">
-                    {person.display_name ?? `@${person.username}`}
+                    {person.display_name && <span className="block truncate font-semibold">{person.display_name}</span>}
+                    <span className="block truncate text-text-secondary">{person.username ? `@${person.username}` : person.public_id}</span>
                   </span>
                   <UserPlus aria-hidden className="h-3.5 w-3.5 text-text-muted" />
                 </button>

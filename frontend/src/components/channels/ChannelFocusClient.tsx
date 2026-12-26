@@ -7,15 +7,14 @@ import {
   ChevronLeft,
   Clock3,
   Minus,
-  MoreHorizontal,
   Pause,
   Play,
-  Settings2,
   Square,
   Timer,
-  Users,
-  X,
 } from "lucide-react"
+import { useConfirmDialog } from "@/components/common/ConfirmDialogProvider"
+import { useFocusNavigation } from "@/lib/channels/focus-navigation"
+import { DailyFocusGoal } from "./DailyFocusGoal"
 import { FocusCompletion, FocusLine } from "@/components/focus/FocusLines"
 import { FocusMembers, useRoomRefresh } from "./ChannelWorkRoom"
 import { ApiException } from "@/lib/api/client"
@@ -31,8 +30,6 @@ import {
 import {
   BREAK_MINUTE_RANGE,
   BREAK_MINUTE_STEP,
-  DAILY_GOAL_MINUTE_RANGE,
-  DAILY_GOAL_MINUTE_STEP,
   FOCUS_MINUTE_RANGE,
   FOCUS_MINUTE_STEP,
   dailyFocusProgress,
@@ -62,17 +59,20 @@ function RoomTimer({ slug }: { slug: string }) {
   const [focusState, setFocusState] = useState<FocusState | null>(null)
   const [setup, setSetup] = useState<ChannelFocusSetup>(() => normalizeFocusSetup())
   const [breakUntil, setBreakUntil] = useState<number | null>(null)
-  const [editingSetup, setEditingSetup] = useState(false)
-  const [menuOpen, setMenuOpen] = useState(false)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const activeSession = focusState?.active_session ?? null
   const session = activeSession?.channel?.slug === slug ? activeSession : null
+  useFocusNavigation(Boolean(session && channel && !breakUntil))
   const refreshMembers = useCallback(() => {
     void fetchFocusState(slug, { includeSummary: false }).then(next => {
       // Keep the local clock and any unsent completion note mounted during polling.
-      setFocusState(current => current && { ...current, active_members: next.active_members })
+      setFocusState(current => {
+        if (!current || current.active_session?.id !== session?.id) return current
+        if (session?.id && !next.active_session) return { ...current, active_session: null, active_members: next.active_members }
+        return { ...current, active_members: next.active_members }
+      })
     }).catch((reason: unknown) => {
       if (reason instanceof ApiException && [401, 403, 404].includes(reason.status)) {
         setFocusState(null)
@@ -80,7 +80,7 @@ function RoomTimer({ slug }: { slug: string }) {
         setError("チャンネルを表示できません")
       }
     })
-  }, [slug])
+  }, [slug, session?.id])
   useRoomRefresh(refreshMembers, false)
 
   const reload = useCallback(async () => {
@@ -136,10 +136,8 @@ function RoomTimer({ slug }: { slug: string }) {
         channel_id: channel.id,
         intention,
       })
-      const next = await reload()
-      setFocusState({ ...next, active_session: started })
+      setFocusState(current => ({ ...current, active_members: current?.active_members ?? [], active_session: started }))
       setBreakUntil(null)
-      setEditingSetup(false)
     } catch (startError: unknown) {
       console.error("[channels] failed to start focus", startError)
       setError("集中を開始できませんでした。進行中のセッションがないか確認してください。")
@@ -173,16 +171,20 @@ function RoomTimer({ slug }: { slug: string }) {
     setError(null)
     try {
       await completeFocusSession(session.id, note)
-      setMenuOpen(false)
+      setFocusState(current => current && { ...current, active_session: null })
       if (startBreak) {
         setBreakUntil(Date.now() + setup.breakMinutes * 60 * 1000)
-        setFocusState(current => current && { ...current, active_session: null })
         void reload().catch(() => setError("今日の集中時間を更新できませんでした"))
       } else {
-        router.push(`/channels/${slug}`)
+        router.replace(`/channels/${slug}`)
       }
-    } catch {
-      setError("集中時間を保存できませんでした")
+    } catch (finishError) {
+      if (finishError instanceof ApiException && [401, 403, 404].includes(finishError.status)) {
+        setChannel(null)
+        setError("集中状態を確認できません。チャンネルを開き直してください。")
+        return
+      }
+      setError("集中時間を保存できませんでした。接続を確認して再度お試しください。")
     } finally {
       setSaving(false)
     }
@@ -216,22 +218,15 @@ function RoomTimer({ slug }: { slug: string }) {
     )
   }
 
-  if (session && !editingSetup) {
+  if (session) {
     return (
       <FocusSessionScreen
         key={`${session.id}:${session.status}:${session.elapsed_seconds}`}
         channel={channel}
         error={error}
         focusState={focusState}
-        menuOpen={menuOpen}
-        onCloseMenu={() => setMenuOpen(false)}
         onFinish={handleFinish}
-        onEditSetup={() => {
-          setMenuOpen(false)
-          setEditingSetup(true)
-        }}
-        onOpenChannel={() => router.push(`/channels/${slug}`)}
-        onOpenMenu={() => setMenuOpen(true)}
+        onChange={persistSetup}
         onPauseToggle={() => void handlePauseToggle()}
         saving={saving}
         session={session}
@@ -244,183 +239,100 @@ function RoomTimer({ slug }: { slug: string }) {
     <FocusSetupScreen
       channel={channel}
       error={error}
-      onBack={session ? () => setEditingSetup(false) : undefined}
       onChange={persistSetup}
-      onStart={intention => {
-        if (session) {
-          persistSetup(setup)
-          setEditingSetup(false)
-          return
-        }
-        void handleStart(intention)
-      }}
+      onStart={intention => void handleStart(intention)}
       saving={saving}
       setup={setup}
-      submitLabel={session ? "次回の集中に使う" : "この設定で集中を始める"}
     />
   )
 }
 
+type SetupControls = {
+  setup: ChannelFocusSetup
+  onChange: (setup: ChannelFocusSetup) => void
+}
+
+function RhythmControls({ setup, onChange }: SetupControls) {
+  return (
+    <div className="mt-3 grid grid-cols-2 gap-2">
+      <StepCard
+        label="集中"
+        onMinus={() =>
+          onChange({ ...setup, focusMinutes: stepMinutes(setup.focusMinutes, -FOCUS_MINUTE_STEP, FOCUS_MINUTE_RANGE) })
+        }
+        onPlus={() =>
+          onChange({ ...setup, focusMinutes: stepMinutes(setup.focusMinutes, FOCUS_MINUTE_STEP, FOCUS_MINUTE_RANGE) })
+        }
+        value={`${setup.focusMinutes}分`}
+      />
+      <StepCard
+        label="休憩"
+        onMinus={() =>
+          onChange({ ...setup, breakMinutes: stepMinutes(setup.breakMinutes, -BREAK_MINUTE_STEP, BREAK_MINUTE_RANGE) })
+        }
+        onPlus={() =>
+          onChange({ ...setup, breakMinutes: stepMinutes(setup.breakMinutes, BREAK_MINUTE_STEP, BREAK_MINUTE_RANGE) })
+        }
+        value={`${setup.breakMinutes}分`}
+      />
+    </div>
+  )
+}
+
 function FocusSetupScreen({
-  channel,
-  error,
-  onBack,
-  onChange,
-  onStart,
-  saving,
-  setup,
-  submitLabel,
-}: {
+  channel, error, onChange, onStart, saving, setup,
+}: SetupControls & {
   channel: Channel
   error: string | null
-  onBack?: () => void
-  onChange: (setup: ChannelFocusSetup) => void
   onStart: (intention: string) => void
   saving: boolean
-  setup: ChannelFocusSetup
-  submitLabel: string
 }) {
   const [intention, setIntention] = useState("")
   const sets = setCount(setup.dailyGoalMinutes, setup.focusMinutes)
-  const backClassName =
-    "inline-flex min-h-11 items-center gap-1 text-sm text-text-secondary transition-colors hover:text-text-primary"
-
   return (
-    <main className="mx-auto flex min-h-[calc(100dvh-8rem)] w-full max-w-[720px] flex-col px-5 py-6 md:px-8">
-      {onBack ? (
-        <button className={backClassName} onClick={onBack} type="button">
-          <ChevronLeft aria-hidden className="h-4 w-4" />
-          集中を整える
-        </button>
-      ) : (
-        <Link className={backClassName} href={`/channels/${channel.slug}`}>
-          <ChevronLeft aria-hidden className="h-4 w-4" />
-          集中を整える
-        </Link>
-      )}
-      <p className="mt-5 text-sm text-text-muted">{channel.name}</p>
-      <h1 className="mt-2 text-xl font-semibold text-text-primary">
-        {onBack ? "次回の集中を決める" : "今回の集中を決める"}
-      </h1>
-      {!onBack && <div className="mt-4"><FocusLine value={intention} onChange={setIntention} /></div>}
-
-      <h2 className="mt-8 text-sm font-semibold text-text-primary">1セットのリズム</h2>
-      <div className="mt-3 grid grid-cols-2 gap-3">
-        <StepCard
-          label="集中"
-          onMinus={() =>
-            onChange({ ...setup, focusMinutes: stepMinutes(setup.focusMinutes, -FOCUS_MINUTE_STEP, FOCUS_MINUTE_RANGE) })
-          }
-          onPlus={() =>
-            onChange({ ...setup, focusMinutes: stepMinutes(setup.focusMinutes, FOCUS_MINUTE_STEP, FOCUS_MINUTE_RANGE) })
-          }
-          value={`${setup.focusMinutes}分`}
-        />
-        <StepCard
-          label="休憩"
-          onMinus={() =>
-            onChange({ ...setup, breakMinutes: stepMinutes(setup.breakMinutes, -BREAK_MINUTE_STEP, BREAK_MINUTE_RANGE) })
-          }
-          onPlus={() =>
-            onChange({ ...setup, breakMinutes: stepMinutes(setup.breakMinutes, BREAK_MINUTE_STEP, BREAK_MINUTE_RANGE) })
-          }
-          value={`${setup.breakMinutes}分`}
-        />
-      </div>
-
-      <h2 className="mt-8 text-sm font-semibold text-text-primary">今日の集中目標</h2>
-      <div className="mt-3 rounded-2xl bg-card px-4 py-4">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <p className="text-sm text-text-muted">合計集中時間</p>
-            <p className="mt-2 text-3xl font-semibold tabular-nums text-text-primary">{setup.dailyGoalMinutes}分</p>
-            <p className="mt-2 text-xs leading-5 text-text-muted">
-              {setup.focusMinutes}分の集中を{sets}回、休憩は{setup.breakMinutes}分ずつ。
-            </p>
-          </div>
-          <div className="flex shrink-0 gap-2">
-            <StepButton
-              label="目標を減らす"
-              onClick={() =>
-                onChange({
-                  ...setup,
-                  dailyGoalMinutes: stepMinutes(
-                    setup.dailyGoalMinutes,
-                    -DAILY_GOAL_MINUTE_STEP,
-                    DAILY_GOAL_MINUTE_RANGE,
-                  ),
-                })
-              }
-            >
-              <Minus className="h-4 w-4" />
-            </StepButton>
-            <StepButton
-              label="目標を増やす"
-              onClick={() =>
-                onChange({
-                  ...setup,
-                  dailyGoalMinutes: stepMinutes(
-                    setup.dailyGoalMinutes,
-                    DAILY_GOAL_MINUTE_STEP,
-                    DAILY_GOAL_MINUTE_RANGE,
-                  ),
-                })
-              }
-            >
-              +
-            </StepButton>
-          </div>
-        </div>
-      </div>
-
-      <p className="mt-4 text-xs leading-5 text-text-muted">
-        このChannelの仲間は、同じ設定で協力に取り組めます。
-      </p>
-
-      {error ? <p className="mt-4 text-sm text-status-failed">{error}</p> : null}
-
+    <main className="mx-auto w-full max-w-[720px] space-y-5 px-5 py-6 md:px-8">
+      <Link className="inline-flex min-h-11 items-center gap-1 text-sm text-text-secondary" href={`/channels/${channel.slug}`}>
+        <ChevronLeft aria-hidden className="h-4 w-4" />
+        {channel.name}に戻る
+      </Link>
+      <h1 className="text-xl font-semibold text-text-primary">今回の集中を決める</h1>
+      <FocusLine value={intention} onChange={setIntention} />
+      <section>
+        <h2 className="text-sm font-semibold text-text-primary">1セットの時間</h2>
+        <RhythmControls setup={setup} onChange={onChange} />
+      </section>
+      <section className="rounded-xl bg-card p-4">
+        <DailyFocusGoal minutes={setup.dailyGoalMinutes} onChange={dailyGoalMinutes => onChange({ ...setup, dailyGoalMinutes })} />
+        <p className="mt-2 text-xs leading-5 text-text-secondary">
+          休憩を除く合計です。1回{setup.focusMinutes}分なら、{sets}回で目標に届きます。
+        </p>
+      </section>
+      {error && <p role="alert" className="text-sm text-status-failed">{error}</p>}
       <button
-        className="action-primary mt-auto w-full"
+        className="action-primary w-full"
         disabled={saving || [...intention.trim()].length > 60}
         onClick={() => onStart(intention.trim())}
         type="button"
       >
         <Timer aria-hidden className="h-4 w-4" />
-        {submitLabel}
+        この設定で集中を始める
       </button>
     </main>
   )
 }
 
 function FocusSessionScreen({
-  channel,
-  error,
-  focusState,
-  menuOpen,
-  onCloseMenu,
-  onFinish,
-  onEditSetup,
-  onOpenChannel,
-  onOpenMenu,
-  onPauseToggle,
-  saving,
-  session,
-  setup,
-}: {
+  channel, error, focusState, onChange, onFinish, onPauseToggle, saving, session, setup,
+}: SetupControls & {
   channel: Channel
   error: string | null
   focusState: FocusState | null
-  menuOpen: boolean
-  onCloseMenu: () => void
   onFinish: (startBreak: boolean, note?: string) => void
-  onEditSetup: () => void
-  onOpenChannel: () => void
-  onOpenMenu: () => void
   onPauseToggle: () => void
   saving: boolean
   session: FocusSession
-  setup: ChannelFocusSetup
 }) {
+  const confirm = useConfirmDialog()
   const [now, setNow] = useState(() => Date.now())
   const [finishMode, setFinishMode] = useState<"break" | "end" | null>(null)
   const [syncTime] = useState(() => Date.now())
@@ -436,10 +348,19 @@ function FocusSessionScreen({
   const overtimeSeconds = Math.max(0, elapsedSeconds - session.planned_seconds)
   const remainingSeconds = Math.max(0, session.planned_seconds - elapsedSeconds)
   const isOvertime = elapsedSeconds >= session.planned_seconds
-  function finish(mode: "break" | "end") {
-    onCloseMenu()
-    if (isOvertime) setFinishMode(mode)
-    else onFinish(mode === "break")
+  const plannedMinutes = Math.round(session.planned_seconds / 60)
+  const paused = session.status === "paused"
+  async function finish(mode: "break" | "end") {
+    if (isOvertime) {
+      setFinishMode(mode)
+    } else if (await confirm({
+      title: "途中で集中を終えますか？",
+      description: "ここまでの集中時間は記録されます。チャンネルに完了ログは残りません。",
+      confirmLabel: "集中を終える",
+      tone: "default",
+    })) {
+      onFinish(false)
+    }
   }
 
   if (finishMode) {
@@ -461,41 +382,14 @@ function FocusSessionScreen({
     todaySeconds,
     sessionElapsedSeconds: Math.min(elapsedSeconds, session.planned_seconds),
     dailyGoalMinutes: setup.dailyGoalMinutes,
-    focusMinutes: setup.focusMinutes,
+    focusMinutes: plannedMinutes,
   })
 
   return (
     <main
-      className="relative mx-auto flex min-h-[calc(100dvh-8rem)] w-full max-w-[720px] flex-col px-5 py-6 md:px-8"
-      style={
-        isOvertime
-          ? {
-              backgroundImage:
-                "linear-gradient(to right, color-mix(in srgb, var(--color-border-default) 55%, transparent) 1px, transparent 1px), linear-gradient(to bottom, color-mix(in srgb, var(--color-border-default) 55%, transparent) 1px, transparent 1px)",
-              backgroundSize: "24px 24px",
-            }
-          : undefined
-      }
+      className="mx-auto w-full max-w-lg px-5 pb-[calc(1.5rem+env(safe-area-inset-bottom))] pt-[calc(1.5rem+env(safe-area-inset-top))]"
     >
-      <div className="flex items-center justify-between gap-3">
-        <Link
-          className="inline-flex min-h-11 items-center gap-1 text-sm text-text-secondary transition-colors hover:text-text-primary"
-          href={`/channels/${channel.slug}`}
-        >
-          <ChevronLeft aria-hidden className="h-4 w-4" />
-          集中する
-        </Link>
-        <button
-          aria-label="集中のオプション"
-          className="action-icon"
-          onClick={onOpenMenu}
-          type="button"
-        >
-          <MoreHorizontal className="h-5 w-5" />
-        </button>
-      </div>
-
-      <p className="mt-6 text-[10px] font-semibold uppercase tracking-[0.16em] text-text-muted">Channel</p>
+      <p className="text-xs font-semibold text-brand">もくもく作業部屋</p>
       <h1 className="mt-1 text-lg font-semibold text-text-primary">{channel.name}</h1>
       <section className="mt-4 rounded-2xl bg-card px-4 py-4">
         <p className="text-xs font-semibold text-text-muted">今日の宣言</p>
@@ -504,8 +398,8 @@ function FocusSessionScreen({
         </p>
       </section>
 
-      <div className="mt-8 flex flex-1 flex-col items-center">
-        <div className="relative grid h-64 w-64 place-items-center">
+      <div className="mt-4 flex flex-col items-center">
+        <div className="relative grid aspect-square w-full max-w-[clamp(13rem,33dvh,17rem)] place-items-center">
           <svg aria-hidden className="absolute inset-0 h-full w-full -rotate-90" viewBox="0 0 120 120">
             <circle className="text-border-default" cx="60" cy="60" fill="none" r="54" stroke="currentColor" strokeWidth="3" />
             <circle
@@ -524,117 +418,73 @@ function FocusSessionScreen({
           </svg>
           <div className="text-center">
             <p className={`text-xs font-semibold ${isOvertime ? "text-status-pending" : "text-text-muted"}`}>
-              {isOvertime ? "目標を超えて集中中" : session.status === "paused" ? "一時停止中" : "FOCUS"}
+              {paused ? "一時停止中" : isOvertime ? "延長中" : "集中中"}
             </p>
             <p className="mt-2 font-mono text-5xl font-semibold tabular-nums text-text-primary">
               {isOvertime ? formatSignedTimer(overtimeSeconds) : formatCountdown(remainingSeconds)}
             </p>
             <p className="mt-2 text-xs text-text-muted">
-              {isOvertime ? "休憩は好きなタイミングで" : `${setup.focusMinutes}分の集中を続けています`}
+              {isOvertime ? "予定時間を達成しました" : `今回の集中 ${plannedMinutes}分`}
             </p>
           </div>
         </div>
 
-        {!isOvertime ? (
+        {!isOvertime && !paused ? (
           <p className="mt-4 inline-flex items-center gap-1.5 text-xs text-text-muted">
             <Clock3 aria-hidden className="h-3.5 w-3.5" />
             現在 {formatClock(clockNow)}・{formatClock(endAt)}まで
           </p>
         ) : null}
-
-        <button
-          aria-label={session.status === "paused" ? "再開" : "一時停止"}
-          className="mt-6 grid h-16 w-16 place-items-center rounded-full bg-brand text-brand-foreground transition-colors hover:bg-brand-hover disabled:opacity-40"
-          disabled={saving}
-          onClick={onPauseToggle}
-          type="button"
-        >
-          {session.status === "paused" ? <Play className="h-6 w-6" /> : <Pause className="h-6 w-6" />}
-        </button>
-        <p className="mt-2 text-sm text-text-secondary">{session.status === "paused" ? "再開" : "一時停止"}</p>
-        {isOvertime ? (
-          <button
-            className="action-secondary mt-3"
-            disabled={saving}
-            onClick={() => finish("break")}
-            type="button"
-          >
-            休憩を始める
-          </button>
-        ) : null}
       </div>
 
-      <section className="mt-8">
-        <p className="text-sm font-semibold text-text-primary">
-          今日の集中 {daily.todayMinutes} / {daily.goalMinutes}分
-        </p>
-        <p className="mt-1 text-xs text-text-muted">
-          目標まであと{daily.remainingMinutes}分・{daily.totalSets}回中 {daily.currentSet}回目
-        </p>
-        <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-hover">
-          <div
-            className="h-full rounded-full bg-brand"
-            style={{ width: `${Math.min(100, (daily.todayMinutes / Math.max(1, daily.goalMinutes)) * 100)}%` }}
-          />
+      <section aria-label="集中の操作" className="mt-5 space-y-4 rounded-2xl border border-border-default bg-card p-4">
+        <div className="flex flex-wrap gap-2">
+          <button
+            className="action-primary min-h-11 flex-1 whitespace-nowrap"
+            disabled={saving}
+            onClick={onPauseToggle}
+            type="button"
+          >
+            {paused ? <Play aria-hidden className="size-4" /> : <Pause aria-hidden className="size-4" />}
+            {paused ? "再開" : "一時停止"}
+          </button>
+          <button
+            className="action-secondary min-h-11 flex-1 whitespace-nowrap"
+            disabled={saving}
+            onClick={() => void finish("end")}
+            type="button"
+          >
+            <Square aria-hidden className="size-4" />
+            集中を終える
+          </button>
+          {isOvertime && (
+            <button className="action-secondary min-h-11 w-full" disabled={saving} onClick={() => void finish("break")} type="button">
+              休憩を始める
+            </button>
+          )}
         </div>
+        {error && <p role="alert" className="text-sm text-status-failed">{error}</p>}
+        <div className="border-t border-border-default pt-3">
+          <DailyFocusGoal minutes={setup.dailyGoalMinutes} onChange={dailyGoalMinutes => onChange({ ...setup, dailyGoalMinutes })} />
+          <p className="mt-1 text-xs text-text-secondary">
+            今日の集中 {daily.todayMinutes}分 ・ {daily.remainingMinutes ? `あと${daily.remainingMinutes}分` : "目標達成"}
+          </p>
+          <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-hover">
+            <div className="h-full rounded-full bg-brand" style={{ width: `${Math.min(100, daily.todayMinutes / daily.goalMinutes * 100)}%` }} />
+          </div>
+        </div>
+        <details className="border-t border-border-default">
+          <summary className="min-h-11 cursor-pointer pt-3 text-sm text-text-secondary">
+            次の集中 {setup.focusMinutes}分・休憩 {setup.breakMinutes}分を変更
+          </summary>
+          <RhythmControls setup={setup} onChange={onChange} />
+        </details>
       </section>
-
-      {error ? <p className="mt-4 text-sm text-status-failed">{error}</p> : null}
-
-      <button
-        className="action-secondary mt-6"
-        disabled={saving}
-        onClick={() => finish("end")}
-        type="button"
-      >
-        集中を終える
-      </button>
-
+      <p className="mt-3 text-center text-xs leading-5 text-text-muted">
+        {isOvertime ? "休憩か終了でほかの画面に移れます。" : "ほかの画面に移るには集中を終えてください。"}
+      </p>
       <FocusMembers members={focusState?.active_members ?? []} />
 
-      {menuOpen ? (
-        <div className="absolute inset-0 z-10 flex justify-end bg-overlay p-4">
-          <section className="h-fit w-full max-w-xs rounded-2xl bg-card p-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-text-primary">集中のオプション</h2>
-              <button aria-label="閉じる" className="action-icon" onClick={onCloseMenu} type="button">
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <button
-              className="mt-4 flex w-full items-start gap-3 rounded-xl px-2 py-3 text-left hover:bg-hover"
-              type="button"
-              onClick={onEditSetup}
-            >
-              <Settings2 className="mt-0.5 h-4 w-4 text-text-muted" />
-              <span>
-                <span className="block text-sm font-semibold text-text-primary">集中設定</span>
-                <span className="mt-1 block text-xs text-text-muted">次回の集中から反映</span>
-              </span>
-            </button>
-            <button
-              className="flex w-full items-start gap-3 rounded-xl px-2 py-3 text-left hover:bg-hover"
-              type="button"
-              onClick={onOpenChannel}
-            >
-              <Users className="mt-0.5 h-4 w-4 text-text-muted" />
-              <span>
-                <span className="block text-sm font-semibold text-text-primary">チャンネルを確認</span>
-                <span className="mt-1 block text-xs text-text-muted">みんなの宣言を見にいく</span>
-              </span>
-            </button>
-            <button
-              className="flex w-full items-start gap-3 rounded-xl px-2 py-3 text-left text-status-failed hover:bg-status-failed/10"
-              disabled={saving}
-              type="button"
-              onClick={() => finish("end")}
-            >
-              <Square className="mt-0.5 h-4 w-4" />
-              <span className="text-sm font-semibold">今回の集中を終える</span>
-            </button>
-          </section>
-        </div>
-      ) : null}
     </main>
   )
 }
@@ -693,10 +543,10 @@ function StepCard({
   value: string
 }) {
   return (
-    <div className="rounded-2xl bg-card px-4 py-4">
+    <div className="min-w-0 rounded-2xl bg-hover p-2 sm:p-4">
       <p className="text-sm text-text-muted">{label}</p>
       <p className="mt-2 text-3xl font-semibold tabular-nums text-text-primary">{value}</p>
-      <div className="mt-3 flex gap-2">
+      <div className="mt-3 flex flex-wrap gap-1">
         <StepButton label={`${label}を減らす`} onClick={onMinus}>
           <Minus className="h-4 w-4" />
         </StepButton>
@@ -720,7 +570,7 @@ function StepButton({
   return (
     <button
       aria-label={label}
-      className="grid size-11 shrink-0 place-items-center rounded-full bg-hover text-sm font-semibold text-text-primary"
+      className="grid size-11 shrink-0 place-items-center rounded-full bg-card text-sm font-semibold text-text-primary"
       onClick={onClick}
       type="button"
     >

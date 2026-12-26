@@ -4,7 +4,7 @@ export const DEFAULT_DAILY_GOAL_MINUTES = 75
 
 export const FOCUS_MINUTE_STEP = 5
 export const BREAK_MINUTE_STEP = 1
-export const DAILY_GOAL_MINUTE_STEP = 25
+export const DAILY_GOAL_MINUTE_STEP = 5
 
 export const FOCUS_MINUTE_RANGE = { min: 5, max: 120 }
 export const BREAK_MINUTE_RANGE = { min: 1, max: 30 }
@@ -46,7 +46,7 @@ export function plannedSeconds(focusMinutes: number): number {
 
 export function setCount(dailyGoalMinutes: number, focusMinutes: number): number {
   const focus = Math.max(1, focusMinutes)
-  return Math.max(1, Math.round(dailyGoalMinutes / focus))
+  return Math.max(1, Math.ceil(dailyGoalMinutes / focus))
 }
 
 export function dailyFocusProgress(input: {
