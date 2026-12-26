@@ -50,13 +50,11 @@ export async function fetchMemosForOwner(
   return data.memos
 }
 
-async function memoRequest<T>(id: string, owner: string | undefined, init: RequestInit) {
-  const path = `/api/v1/memos/${id}`
-  return owner === undefined ? apiFetch<T>(path, init) : apiFetchForOwner<T>(path, owner, init)
-}
-
 export async function fetchMemo(id: string, owner?: string): Promise<MemoRecord> {
-  const data = await memoRequest<{ memo: MemoRecord }>(id, owner, { cache: "no-store" })
+  const path = `/api/v1/memos/${id}`
+  const data = owner === undefined
+    ? await apiFetch<{ memo: MemoRecord }>(path, { cache: "no-store" })
+    : await apiFetchForOwner<{ memo: MemoRecord }>(path, owner, { cache: "no-store" })
   return data.memo
 }
 
@@ -103,18 +101,18 @@ export async function updateMemo(
   },
   owner?: string,
 ): Promise<MemoRecord> {
-  const data = await memoRequest<{ memo: MemoRecord }>(id, owner, {
-    method: "PATCH",
-    body: JSON.stringify({ memo: input }),
-  })
-
+  const path = `/api/v1/memos/${id}`
+  const body = JSON.stringify({ memo: input })
+  const data = owner === undefined
+    ? await apiFetch<{ memo: MemoRecord }>(path, { method: "PATCH", body })
+    : await apiFetchForOwner<{ memo: MemoRecord }>(path, owner, { method: "PATCH", body })
   return data.memo
 }
 
 export async function deleteMemo(id: string, owner?: string): Promise<void> {
-  await memoRequest<void>(id, owner, {
-    method: "DELETE",
-  })
+  const path = `/api/v1/memos/${id}`
+  if (owner === undefined) await apiFetch<void>(path, { method: "DELETE" })
+  else await apiFetchForOwner<void>(path, owner, { method: "DELETE" })
 }
 
 export async function delegateMemo(id: string): Promise<{

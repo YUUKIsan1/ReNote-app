@@ -88,7 +88,8 @@ export function ContentProtection({ kind, id, owner, enabled, lockedTitle, refre
       invalidateBrowserSessionCache()
       signal.throwIfAborted()
       if (!locked) {
-        await apiFetchForOwner(`/api/v1/${kind}s/${id}/protection`, setup.user, {
+        const path = kind === "document" ? `/api/v1/documents/${id}/protection` : `/api/v1/memos/${id}/protection`
+        await apiFetchForOwner(path, setup.user, {
           method: "POST", signal,
           body: JSON.stringify({ enabled: !enabled, protection_label: needsLabel ? label.trim() : undefined }),
         })
