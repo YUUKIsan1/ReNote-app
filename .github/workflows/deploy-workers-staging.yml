@@ -1,0 +1,73 @@
+name: Workers STG Deploy
+
+on:
+  push:
+    branches:
+      - integration/prod-phase2
+    paths:
+      - 'workers-api/**'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - '.github/workflows/deploy-workers-staging.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: workers-staging-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/integration/prod-phase2'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: staging
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86
+        with:
+          version: '10.28.1'
+          run_install: false
+
+      - run: pnpm install --filter renote-app --filter @renote/workers-api --frozen-lockfile --ignore-scripts
+
+      - name: Prepare isolated staging wrangler config
+        env:
+          STAGING_WRANGLER_CONFIG: ${{ secrets.STAGING_WRANGLER_CONFIG }}
+          STAGING_CONFIG_PATH: ${{ runner.temp }}/wrangler-staging.json
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const raw = process.env.STAGING_WRANGLER_CONFIG;
+            if (!raw) throw new Error("STAGING_WRANGLER_CONFIG secret is missing");
+            const cfg = JSON.parse(raw);
+            if (cfg.name !== "renote-api-staging") {
+              throw new Error("Refusing to deploy: config name must be renote-api-staging");
+            }
+            fs.writeFileSync(process.env.STAGING_CONFIG_PATH, JSON.stringify(cfg, null, 2));
+          '
+
+      - name: Resolve pinned Wrangler version
+        id: version
+        run: echo "wrangler=$(node -p "require('./workers-api/package.json').devDependencies.wrangler")" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy staging Worker
+        uses: cloudflare/wrangler-action@9acf94ace14e7dc412b076f2c5c20b8ce93c79cd
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: workers-api
+          packageManager: pnpm
+          wranglerVersion: ${{ steps.version.outputs.wrangler }}
+          command: deploy --config "${{ runner.temp }}/wrangler-staging.json"
