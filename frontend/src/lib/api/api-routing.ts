@@ -71,6 +71,9 @@ export const WORKERS_READ_ROUTES: readonly WorkersRoute[] = [
   { method: "GET", path: /^\/api\/v1\/tasks\/\d+$/, samplePath: "/api/v1/tasks/10" },
   { method: "GET", path: /^\/api\/v1\/documents$/, samplePath: "/api/v1/documents" },
   { method: "GET", path: /^\/api\/v1\/documents\/\d+$/, samplePath: "/api/v1/documents/9" },
+  { method: "GET", path: /^\/api\/v1\/documents\/\d+\/revisions$/, samplePath: "/api/v1/documents/9/revisions" },
+  { method: "GET", path: /^\/api\/v1\/documents\/\d+\/revisions\/\d+$/, samplePath: "/api/v1/documents/9/revisions/9" },
+  { method: "POST", path: /^\/api\/v1\/documents\/\d+\/revisions\/\d+\/restore$/, samplePath: "/api/v1/documents/9/revisions/9/restore" },
   { method: "GET", path: /^\/api\/v1\/documents\/\d+\/markdown$/, samplePath: "/api/v1/documents/9/markdown" },
   // wiki リンク解決用の本人 Document の索引（Workers のみ。Rails にはない）。
   { method: "GET", path: /^\/api\/v1\/documents\/link_index$/, samplePath: "/api/v1/documents/link_index" },

@@ -5,11 +5,13 @@ import {makeAuthzDb,authzDbUrl,authzInitOnce,seedUser,seedProject} from './helpe
 import {parseSheetData as parseSheetDataForTest,createSheetTemplate} from '../../shared/document-sheet.ts';
 import {createDocumentSheet,readDocumentSheet,updateDocumentSheet,SheetConflictError} from '../src/document-sheets.ts';
 import {DocumentNotFoundError,DocumentConflictError,DocumentValidationError,createDocument,queryDocumentShow,queryDocumentMarkdown,updateDocument,publishDocument} from '../src/documents.ts';
+import {readDocumentRevisions} from '../src/document-revisions.ts';
 import {SignJWT} from 'jose';
 import {createWorker} from '../src/index.ts';
 import {PostgresProjectReader} from '../src/projects.ts';
 import {sheetCsv} from '../../shared/document-sheet.ts';
-const sql=readFileSync(new URL('../sql/create-document-sheets-production.sql',import.meta.url),'utf8');
+const sql = ['create-document-sheets-production.sql', 'add-content-protection-production.sql', 'create-document-revisions-production.sql']
+  .map(name => readFileSync(new URL('../sql/' + name, import.meta.url), 'utf8')).join('\n');
 let pool;after(async()=>{await pool?.end()});
 async function fixture(t) {
  const f=await makeAuthzDb();pool=f.pool;const c=f.client;
@@ -146,6 +148,8 @@ test('page version CAS is atomic at microsecond precision and rejects foreign ow
  assert.equal(results.filter(r=>r.status==='rejected'&&r.reason instanceof DocumentConflictError).length,1);
  const latest=await queryDocumentShow(f.c,f.owner,doc);assert.notEqual(latest.document.updated_at,version);
  assert.ok(['A','B'].includes(latest.document.body));
+ const history = await readDocumentRevisions(f.c, f.owner, doc);
+ assert.deepEqual(history.revisions.map(r => [r.source, r.excerpt_preview]), [['manual', 'original']]);
 });
 
 test('operational templates persist with empty rows and remain private',{skip:!authzDbUrl()},async t=>{

@@ -30,3 +30,4 @@ add-calendar-memos-production.sql
 add-calendar-event-registrations-production.sql
 add-channel-visibility-production.sql
 add-content-protection-production.sql
+create-document-revisions-production.sql

@@ -1,3 +1,4 @@
+import { recordDocumentRevision } from "./document-revisions.ts";
 import type { PoolClient } from "pg";
 import type { Env } from "./types.ts";
 import { decryptIntegrationToken } from "./integration-token-codec.ts";
@@ -25,19 +26,32 @@ function editedAt(value: unknown, now: Date): Date {
   return Number.isNaN(parsed.getTime()) ? now : parsed;
 }
 
-async function upsertDocument(client: Client, userId: string, page: Record<string, unknown>, databaseId: string, markdown: string, now: Date) {
+async function upsertDocument(client: Client, userId: string, page: Record<string, unknown>, markdown: string, now: Date) {
   const pageId = String(page.id ?? "");
   const generatedAt = editedAt(page.last_edited_time, now);
-  const existing = await client.query(`SELECT id::text, updated_at, protection_enabled FROM documents
-    WHERE user_id = $1::bigint AND external_source = 'notion' AND external_id = $2 LIMIT 1`, [userId, pageId]);
+  await client.query("BEGIN");
+  try {
+    const outcome = await savePage(client, userId, pageId, notionPageTitle(page), excerpt(markdown), generatedAt, now);
+    await client.query("COMMIT");
+    return outcome;
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  }
+}
+
+async function savePage(client: Client, userId: string, pageId: string, title: string, body: string, generatedAt: Date, now: Date) {
+  const existing = await client.query(`SELECT id::text, updated_at, protection_enabled, content_format, title, excerpt FROM documents
+    WHERE user_id = $1::bigint AND external_source = 'notion' AND external_id = $2 LIMIT 1 FOR UPDATE`, [userId, pageId]);
   const row = existing.rows[0];
-  if (row && (row.protection_enabled || generatedAt <= new Date(row.updated_at))) return "skipped" as const;
-  const values = [notionPageTitle(page), excerpt(markdown), generatedAt];
+  if (row && (row.protection_enabled || row.content_format === "sheet" || generatedAt <= new Date(row.updated_at))) return "skipped" as const;
+  const values = [title, body, generatedAt];
   if (row) {
+    if (title !== row.title || body !== row.excerpt) await recordDocumentRevision(client, userId, row.id, "sync");
     const updated = await client.query(`UPDATE documents SET title = $1, excerpt = $2, generated_at = $3, updated_at = $4
       WHERE id = $5::bigint AND user_id = $6::bigint AND NOT protection_enabled`,
     [...values, now, row.id, userId]);
-    if (updated.rowCount === 0) return "skipped" as const;
+    if (updated.rowCount === 0) throw new Error("Document unavailable during sync");
     return "updated" as const;
   }
   await client.query(`INSERT INTO documents (
@@ -87,7 +101,7 @@ export async function syncNotion(client: Client, userId: string, env: Env, optio
         if (walked.truncated) counts.truncated_count += 1;
         const markdown = renderNotionBlocks(walked.entries);
         if (!markdown) { counts.skipped_count += 1; continue; }
-        const outcome = await upsertDocument(client, userId, page, databaseId, markdown, now);
+        const outcome = await upsertDocument(client, userId, page, markdown, now);
         if (outcome === "created") { counts.created_count += 1; counts.synced_count += 1; }
         else if (outcome === "updated") { counts.updated_count += 1; counts.synced_count += 1; }
         else counts.skipped_count += 1;

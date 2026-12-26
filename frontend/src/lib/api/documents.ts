@@ -129,3 +129,36 @@ export async function fetchImportQuota(expectedUserId: string): Promise<{
 }> {
   return apiFetchForOwner(`/api/v1/documents/import/quota`, expectedUserId, { cache: "no-store" })
 }
+
+export type RevisionSummary = {
+  id: string
+  source: "manual" | "bot" | "sync" | "restore"
+  created_at: string
+  title: string
+  excerpt_preview: string
+}
+
+export type RevisionComparison = {
+  revision: Omit<RevisionSummary, "excerpt_preview"> & { excerpt: string }
+  current: { title: string; excerpt: string; updated_at: string }
+}
+
+export function fetchDocumentRevisions(id: string, owner: string, signal: AbortSignal) {
+  return apiFetchForOwner<{ revisions: RevisionSummary[] }>(
+    `/api/v1/documents/${id}/revisions`, owner, { cache: "no-store", signal },
+  )
+}
+
+export function fetchDocumentRevision(id: string, revisionId: string, owner: string, signal: AbortSignal) {
+  return apiFetchForOwner<RevisionComparison>(
+    `/api/v1/documents/${id}/revisions/${revisionId}`, owner, { cache: "no-store", signal },
+  )
+}
+
+export async function restoreDocumentRevision(id: string, revisionId: string, owner: string, updatedAt: string) {
+  await apiFetchForOwner<{ document: DocumentDetail }>(
+    `/api/v1/documents/${id}/revisions/${revisionId}/restore`, owner,
+    { method: "POST", cache: "no-store", body: JSON.stringify({ expected_updated_at: updatedAt }) },
+  )
+  notifyDocumentsChanged()
+}

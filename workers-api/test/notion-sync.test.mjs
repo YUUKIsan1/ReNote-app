@@ -11,7 +11,7 @@ test("sync follows every database cursor and creates non-empty Pages", async () 
   const client = { async query(text, values) {
     queries.push({ text, values });
     if (text.startsWith("SELECT access_token_ciphertext")) return { rows: [{ access_token_ciphertext: ciphertext, database_id: "db", sync_enabled: true }] };
-    if (text.startsWith("SELECT id::text")) return { rows: [] };
+    if (["BEGIN","COMMIT","ROLLBACK"].includes(text) || text.startsWith("SELECT id::text")) return { rows: [] };
     if (text.startsWith("INSERT INTO documents")) return { rows: [{ id: "9" }] };
     if (text.startsWith("UPDATE notion_connections")) return { rows: [] };
     throw new Error(`unexpected SQL: ${text}`);
@@ -69,7 +69,7 @@ test("sync stops fetching pages after the 50-page cap", async () => {
   const ciphertext = await encryptIntegrationToken("token", secret);
   const client = { async query(text) {
     if (text.startsWith("SELECT access_token_ciphertext")) return { rows: [{ access_token_ciphertext: ciphertext, database_id: "db", sync_enabled: true }] };
-    if (text.startsWith("SELECT id::text")) return { rows: [] };
+    if (["BEGIN","COMMIT","ROLLBACK"].includes(text) || text.startsWith("SELECT id::text")) return { rows: [] };
     if (text.startsWith("INSERT INTO documents")) return { rows: [{ id: "9" }] };
     return { rows: [] };
   } };

@@ -1,3 +1,4 @@
+import { recordDocumentRevision } from "./document-revisions.ts";
 import { z } from "zod";
 import type { PoolClient } from "pg";
 export { botWritesEnabled } from "./bot-controls.ts";
@@ -522,6 +523,7 @@ export async function runBotAppend(
       if (locked.rows[0].version !== input.expected_version) throw new BotWriteError("version_conflict");
       const appendedBytes = bytes(section);
       if (Number(locked.rows[0].body_bytes) + appendedBytes > DOCUMENT_BODY_BYTES) throw new BotWriteError("document_too_large");
+      await recordDocumentRevision(client, session.userId, input.document_id, "bot");
       // Append only: the stored prefix is concatenated server-side, never re-sent or rewritten.
       const updated = await client.query(
         `UPDATE documents d SET excerpt=coalesce(d.excerpt,'') || $3, updated_at=NOW()

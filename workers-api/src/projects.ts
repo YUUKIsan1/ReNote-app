@@ -1,3 +1,4 @@
+import { readDocumentRevisions, restoreDocumentRevision } from "./document-revisions.ts";
 import { changeProtection, listProtected, ProtectionError, type ProtectionAccess } from "./content-protection.ts";
 import { ContentKeyError, type ContentKind } from "./content-protection-codec.ts";
 import { eventRegistration, RegistrationError, type RegistrationAction } from "./calendar-registrations.ts";
@@ -252,6 +253,8 @@ export interface ProjectReader {
   inbox(id: string): Promise<unknown>;
   globalInbox(): Promise<unknown>;
   listDocuments(params: DocumentListParams): Promise<unknown>;
+  getDocumentRevisions(id: string, revisionId?: string): Promise<unknown>;
+  restoreDocumentRevision(id: string, revisionId: string, expected: unknown): Promise<unknown>;
   getDocument(id: string): Promise<unknown>;
   getDocumentSheetCapabilities(): Promise<unknown>;
   getDocumentSheet(id: string): Promise<unknown>;
@@ -768,6 +771,14 @@ export class PostgresProjectReader implements ProjectReader {
   async getDocumentSheet(id: string) { return readDocumentSheet(this.client,this.userId,id); }
   async createDocumentSheet(input: unknown,key: string) { return createDocumentSheet(this.client,this.userId,input,key,this.frontendOrigins); }
   async updateDocumentSheet(id: string,input: unknown) { return updateDocumentSheet(this.client,this.userId,id,input,this.frontendOrigins); }
+
+  async getDocumentRevisions(id: string, revisionId?: string) {
+    return readDocumentRevisions(this.client, this.userId, id, revisionId);
+  }
+
+  async restoreDocumentRevision(id: string, revisionId: string, expected: unknown) {
+    return restoreDocumentRevision(this.client, this.userId, id, revisionId, expected);
+  }
 
   async getDocument(id: string) {
     return queryDocumentShow(this.client, this.userId, id, this.protection);

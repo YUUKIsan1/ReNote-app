@@ -32,6 +32,7 @@ import {
   FilePenLine,
   FileText,
   Globe2,
+  History,
   Loader2,
   Pencil,
   ShieldCheck,
@@ -51,6 +52,7 @@ import { dropVisitedEntity, recordEntityVisit } from "@/lib/last-visited"
 import { trackProjectRevisited } from "@/lib/product-events"
 import { DocumentRemainingTasksPanel } from "@/components/documents/DocumentRemainingTasksPanel"
 import { SetStyleNoteAction } from "@/components/bot/BotStyleSettings"
+import { DocumentRevisions } from "@/components/documents/DocumentRevisions"
 import { DocumentActionsMenu } from "@/components/documents/DocumentActionsMenu"
 import { ApiException, readFreshBrowserSessionUserId } from "@/lib/api/client"
 import {
@@ -95,6 +97,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup, refresh }: D
   const confirmDelete = useConfirmDialog()
   const [document, setDocument] = useState<DocumentDetail | null>(null)
   useProtectionExpiry(document?.unlocked_until, refresh)
+  const [showRevisions, setShowRevisions] = useState(false)
   const [botSection, setBotSection] = useState<"request" | "history">("request")
   const [markdownExport, setMarkdownExport] = useState<DocumentMarkdownExport | null>(null)
   const [loading, setLoading] = useState(true)
@@ -240,6 +243,10 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup, refresh }: D
   if (document.content_format === "sheet") return <DocumentSheetClient documentId={documentId} projectId={projectId} owner={owner} embedded={Boolean(popup)} onClose={popup?.onClose} />
 
   if (popup?.editing) return popup.renderEditor(owner, setDocument)
+
+  if (showRevisions && !document.protection_enabled) return (
+    <DocumentRevisions id={document.id} owner={owner} onBack={() => setShowRevisions(false)} refresh={refresh} />
+  )
 
   const meta = DOCUMENT_TYPE_META[document.document_type]
   const Icon = meta.icon
@@ -478,6 +485,11 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup, refresh }: D
               </button>
             )}
             <DocumentActionsMenu>
+              {!document.protection_enabled && (
+                <button type="button" className={menuActionClassName} onClick={() => setShowRevisions(true)}>
+                  <History aria-hidden className="size-4 shrink-0" />変更履歴
+                </button>
+              )}
               {document.publication_status === "published"
                 ? <p className="px-3 py-2 text-xs text-text-muted">公開中のドキュメントは保護できません。</p>
                 : <button type="button" className={menuActionClassName}
