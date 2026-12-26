@@ -31,7 +31,7 @@ const MOCKS = {
     export function createSupabaseBrowserClient() {
       return {
         auth: {
-          getSession: async () => ({ data: { session: { access_token: "test" } } }),
+          getSession: async () => ({ data: { session: { access_token: "test", user: { id: "journal-reader" } } } }),
         },
       }
     }

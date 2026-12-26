@@ -81,12 +81,15 @@ describe("offline UI wiring", () => {
     assert.match(bar, /pt-\[env\(safe-area-inset-top\)\]/)
   })
 
-  it("disables document writes while offline and keeps edit conflict protection", async () => {
+  it("blocks unsupported document writes while offline and keeps edit conflict protection", async () => {
+    const editor = await read("components/documents/EditDocumentClient.tsx")
+    assert.match(editor, /canQueue = !!baseUpdatedAt && !protection\?\.protection_enabled && !isSheet/)
+    assert.match(editor, /offlineBlocked = isOffline && !canQueue/)
     const guards = [
       {
         path: "components/documents/EditDocumentClient.tsx",
-        disabled: /disabled=\{submitting \|\| isOffline \|\| conflict\}/,
-        saveDisabled: /saveDisabled=\{isOffline \|\| conflict\}/,
+        disabled: /disabled=\{submitting \|\| offlineBlocked \|\| conflict\}/,
+        saveDisabled: /saveDisabled=\{offlineBlocked \|\| conflict\}/,
       },
       {
         path: "components/documents/NewDocumentClient.tsx",

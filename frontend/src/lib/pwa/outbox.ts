@@ -8,6 +8,9 @@ export type OutboxItem = {
   createdAt: number
   failedAt?: number
   lastError?: string
+  previousStatus?: string
+  previousOption?: string | null
+  conflict?: boolean
 }
 
 export class QueuedOfflineError extends Error {
@@ -43,7 +46,7 @@ const STORE = "outbox"
 const SNAPSHOT_STORE = "snapshots"
 const VERSION = 2
 
-function openDb(): Promise<IDBDatabase> {
+export function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, VERSION)
     request.onupgradeneeded = () => {
@@ -136,14 +139,14 @@ export async function listFailedOutbox(userId: string): Promise<OutboxItem[]> {
 
 // A definitive send failure (4xx) keeps the item so the user can copy and
 // re-enter the content; it is skipped by later flushes until cleared.
-export async function markOutboxFailed(id: number, error: string): Promise<void> {
+export async function markOutboxFailed(id: number, error: string, key?: string): Promise<void> {
   const db = await openDb()
   try {
     await txMutate(db, (store) => {
       const get = store.get(id)
       get.onsuccess = () => {
-        if (get.result) {
-          store.put({ ...get.result, failedAt: Date.now(), lastError: error })
+        if (get.result && (!key || get.result.idempotencyKey === key)) {
+          store.put({ ...get.result, failedAt: Date.now(), lastError: error, conflict: error === "conflict" })
         }
       }
     })
@@ -159,7 +162,7 @@ export async function clearOutboxFailed(id: number): Promise<void> {
     await txMutate(db, (store) => {
       const get = store.get(id)
       get.onsuccess = () => {
-        if (get.result) {
+        if (get.result && !get.result.conflict) {
           const next = { ...(get.result as OutboxItem) }
           delete next.failedAt
           delete next.lastError
@@ -223,30 +226,31 @@ export async function sendOrQueue<T>(
   }
 }
 
-export async function removeOutbox(id: number): Promise<void> {
+export async function removeOutbox(id: number, key?: string): Promise<void> {
   const db = await openDb()
   try {
-    await tx(db, "readwrite", (store) => store.delete(id))
+    await txMutate(db, store => {
+      const get = store.get(id)
+      get.onsuccess = () => {
+        if (get.result && (!key || get.result.idempotencyKey === key)) store.delete(id)
+      }
+    })
   } finally {
     db.close()
   }
 }
 
 export async function clearOutboxForUser(userId: string): Promise<void> {
-  const items = await listOutbox(userId)
-  await Promise.all(items.map((item) => removeOutbox(item.id)))
-
   const db = await openDb()
   try {
-    const keys = await txStore<IDBValidKey[]>(db, SNAPSHOT_STORE, "readonly", (store) =>
-      store.index("by_user").getAllKeys(userId),
-    )
     await new Promise<void>((resolve, reject) => {
-      const transaction = db.transaction(SNAPSHOT_STORE, "readwrite")
-      const store = transaction.objectStore(SNAPSHOT_STORE)
-      for (const key of keys) store.delete(key)
+      const transaction = db.transaction([STORE, SNAPSHOT_STORE], "readwrite")
+      for (const name of [STORE, SNAPSHOT_STORE]) {
+        const store = transaction.objectStore(name)
+        const keys = store.index("by_user").getAllKeys(userId)
+        keys.onsuccess = () => { for (const key of keys.result) store.delete(key) }
+      }
       transaction.oncomplete = () => resolve()
-      transaction.onerror = () => reject(transaction.error)
       transaction.onabort = () => reject(transaction.error)
     })
   } finally {
@@ -254,7 +258,7 @@ export async function clearOutboxForUser(userId: string): Promise<void> {
   }
 }
 
-// Deletes every offline view snapshot across users (). The unsent
+// Deletes every offline view snapshot across users. The unsent
 // outbox lives in a different store and is intentionally untouched.
 export async function clearListSnapshots(): Promise<void> {
   const db = await openDb()

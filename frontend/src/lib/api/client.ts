@@ -1,3 +1,5 @@
+import { CACHE_NOTICE, matchView, readCachedResponse, remember } from "@/lib/pwa/offline-views"
+import { isQueueableSendFailure } from "@/lib/pwa/outbox"
 import { createSupabaseBrowserClient } from "@/lib/supabase/client"
 import {
   readPersistedSessionUserId,
@@ -250,6 +252,10 @@ async function readJsonBody<T>(response: Response): Promise<T> {
  * current location preserved as next.
  */
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  if (typeof indexedDB !== "undefined" && matchView(path)) {
+    const owner = await readFreshBrowserSessionUserId()
+    if (owner) return apiFetchForOwner(path, owner, init)
+  }
   let session: BrowserSession = null
   try {
     session = await readBrowserSession()
@@ -277,7 +283,36 @@ export function isSessionMismatchError(error: unknown): boolean {
 // and used as the bearer in one step, so owner check and token selection can
 // never diverge across a cache-expiry or account-switch boundary. A mismatch
 // throws session_mismatch before any fetch: callers must keep their data.
-export async function apiFetchForOwner<T>(
+export async function apiFetchForOwner<T>(path: string, owner: string, init?: RequestInit, networkOnly = false): Promise<T> {
+  if (typeof indexedDB === "undefined" || !matchView(path)) return apiFetchLiveForOwner(path, owner, init)
+  const method = init?.method ?? "GET"
+  const started = Date.now()
+  const assertOwner = async () => {
+    if (await readFreshBrowserSessionUserId() !== owner)
+      throw new ApiException(0, { code: SESSION_MISMATCH_CODE, message: "アカウントが変わりました" })
+  }
+  try {
+    if (navigator.onLine === false) throw networkApiException()
+    const data = await apiFetchLiveForOwner<T>(path, owner, init)
+    await assertOwner()
+    await remember(owner, path, data, method, started).catch(() => {})
+    await assertOwner()
+    return data
+  } catch (error) {
+    if (method === "GET" && error instanceof ApiException && [403, 404].includes(error.status)) {
+      await remember(owner, path, undefined, "DELETE").catch(() => {})
+    }
+    if (networkOnly || method !== "GET" || !isQueueableSendFailure(error)) throw error
+    const cached = await readCachedResponse(owner, path).catch(() => null)
+    if (!cached) throw error
+    await assertOwner()
+    window.dispatchEvent(new CustomEvent(CACHE_NOTICE, { detail: cached.savedAt }))
+    return cached.data as T
+  }
+}
+
+// Conflict checks must reach the server even if a local copy is available.
+async function apiFetchLiveForOwner<T>(
   path: string,
   expectedUserId: string,
   init?: RequestInit,

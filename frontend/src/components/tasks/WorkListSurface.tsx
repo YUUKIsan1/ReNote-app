@@ -316,7 +316,7 @@ export function WorkListSurface({ projectId, metadataLoading = false }: { projec
     setActionError(null)
 
     try {
-      const updated = await transitionTask(taskId, status)
+      const updated = await transitionTask(taskId, status, undefined, undefined, previous)
       setTasks((current) => current.map((task) => (task.id === taskId ? updated : task)))
     } catch (transitionError) {
       setTasks((current) => current.map((task) => (task.id === taskId ? previous : task)))
@@ -334,7 +334,7 @@ export function WorkListSurface({ projectId, metadataLoading = false }: { projec
       : task))
     setActionError(null)
     try {
-      const updated = await transitionTask(taskId, option.canonical_status, option.id)
+      const updated = await transitionTask(taskId, option.canonical_status, option.id, undefined, previous, option)
       setTasks((current) => current.map((task) => (task.id === taskId ? updated : task)))
     } catch (transitionError) {
       setTasks((current) => current.map((task) => (task.id === taskId ? previous : task)))

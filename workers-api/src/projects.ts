@@ -184,6 +184,7 @@ export interface ProjectReader {
   sendTestPushNotifications(env: Env): Promise<unknown>;
   listJournalEntries(input: { date?: string; from?: string; to?: string; mode?: string; summary?: string }): Promise<unknown>;
   getJournalEntry(id: string): Promise<unknown>;
+  createJournalEntryIdempotent(key: string, request: IdempotentRequest, input: Record<string, unknown>): Promise<Response>;
   createJournalEntry(input: Record<string, unknown>): Promise<unknown>;
   updateJournalEntry(id: string, input: Record<string, unknown>): Promise<unknown>;
   deleteJournalEntry(id: string): Promise<void>;
@@ -488,6 +489,11 @@ export class PostgresProjectReader implements ProjectReader {
     return queryJournalEntries(this.client, this.userId, input);
   }
   async getJournalEntry(id: string) { return queryJournalEntry(this.client, this.userId, id); }
+  async createJournalEntryIdempotent(key: string, request: IdempotentRequest, input: Record<string, unknown>) {
+    return runIdempotentCreate(this.client, this.userId, { key, ...request }, async () => ({
+      status: 201, body: JSON.stringify(await this.createJournalEntry(input)),
+    }));
+  }
   async createJournalEntry(input: Record<string, unknown>) { return createJournalEntry(this.client, this.userId, input); }
   async updateJournalEntry(id: string, input: Record<string, unknown>) { return updateJournalEntry(this.client, this.userId, id, input); }
   async deleteJournalEntry(id: string) { await deleteJournalEntry(this.client, this.userId, id); }

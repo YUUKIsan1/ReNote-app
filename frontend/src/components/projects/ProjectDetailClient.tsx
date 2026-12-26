@@ -119,7 +119,7 @@ export function ProjectDetailClient({ projectId }: { projectId: string }) {
     setError(null)
 
     try {
-      const updated = await transitionTask(taskId, status)
+      const updated = await transitionTask(taskId, status, undefined, undefined, currentTask)
       setTasks((items) => items.map((task) => (task.id === taskId ? updated : task)))
     } catch (transitionError) {
       setTasks((items) => items.map((task) => (task.id === taskId ? currentTask : task)))
@@ -136,7 +136,7 @@ export function ProjectDetailClient({ projectId }: { projectId: string }) {
     if (!currentTask || currentTask.status_option?.id === option.id) return
     setTasks((items) => items.map((task) => task.id === taskId ? { ...task, status: option.canonical_status, status_option: option } : task))
     try {
-      const updated = await transitionTask(taskId, option.canonical_status, option.id)
+      const updated = await transitionTask(taskId, option.canonical_status, option.id, undefined, currentTask, option)
       setTasks((items) => items.map((task) => (task.id === taskId ? updated : task)))
     } catch (transitionError) {
       setTasks((items) => items.map((task) => (task.id === taskId ? currentTask : task)))

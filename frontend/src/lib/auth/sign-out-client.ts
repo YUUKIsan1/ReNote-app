@@ -2,7 +2,8 @@
 
 import { SIGN_OUT_REDIRECT_PATH } from "@/lib/auth/sign-out"
 import { readFreshBrowserSessionUserId } from "@/lib/api/client"
-import { clearOutboxForUser } from "@/lib/pwa/outbox"
+import { stopOfflineWrites } from "@/lib/pwa/offline-views"
+import { clearListSnapshots, clearOutboxForUser } from "@/lib/pwa/outbox"
 import { abortOutboxFlush } from "@/lib/pwa/outbox-sync"
 import { createSupabaseBrowserClient } from "@/lib/supabase/client"
 import { clearDeletedProjects } from "@/lib/projects/deleted-projects"
@@ -31,7 +32,9 @@ async function clearPwaRuntimeCaches(userId: string | null) {
   }
   try {
     abortOutboxFlush()
+    stopOfflineWrites()
     if (userId) await clearOutboxForUser(userId)
+    else await clearListSnapshots()
     navigator.serviceWorker?.controller?.postMessage({
       type: "RENOTE_CLEAR_RUNTIME_CACHES",
     })

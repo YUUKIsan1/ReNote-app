@@ -1,0 +1,161 @@
+import "fake-indexeddb/auto"
+import assert from "node:assert/strict"
+import { beforeEach, test } from "node:test"
+import { readFile } from "node:fs/promises"
+import {
+  clearListSnapshots, clearOutboxFailed, clearOutboxForUser, enqueueOutbox, listOutbox, markOutboxFailed,
+  openDb, QueuedOfflineError, removeOutbox, sendOrQueue,
+} from "./outbox.ts"
+import { flushOutbox } from "./outbox-flush.ts"
+import { MAX_BYTES, MAX_VIEWS, queuePatch, readCachedResponse, readViews, rebaseConflict, remember } from "./offline-views.ts"
+import { latestVersion, replay } from "./replay.ts"
+import { outboxCountLabel, summarizeOutbox } from "./outbox-status.ts"
+
+const owner = "fixture-a"
+const other = "fixture-b"
+const docPath = "/api/v1/documents/7"
+const taskPath = "/api/v1/tasks/4"
+const journalPath = "/api/v1/journal_entries"
+const document = { id: "7", title: "Title", body: "Body", updated_at: "v1", content_format: "page" }
+const task = { id: "4", title: "Task", status: "pending" }
+const patch = (path: string, data: unknown) => ({ path, method: "PATCH", body: JSON.stringify(data), idempotencyKey: crypto.randomUUID() })
+const edit = (excerpt: string, version = "v1") => patch(docPath, { document: { excerpt, expected_updated_at: version } })
+const transition = (status: string) => patch(taskPath + "/transition", { status })
+const store = { list: () => listOutbox(owner), markFailed: markOutboxFailed, remove: removeOutbox }
+
+beforeEach(async () => {
+  await clearOutboxForUser(owner)
+  await clearOutboxForUser(other)
+})
+
+async function rawCache() {
+  const db = await openDb()
+  try {
+    const request = db.transaction("snapshots").objectStore("snapshots").getAll()
+    return await new Promise<string>((resolve, reject) => {
+      request.onsuccess = () => resolve(JSON.stringify(request.result))
+      request.onerror = () => reject(request.error)
+    })
+  } finally { db.close() }
+}
+
+test("lists and opened details are owner scoped, searches and credentials are not persisted", async () => {
+  await remember(owner, docPath, { document: { ...document, access_token: "credential" } })
+  await remember(owner, "/api/v1/documents", { documents: [{ id: "7", title: "New", excerpt: "short" }] })
+  await remember(owner, "/api/v1/memos?q=needle", { memos: [{ id: "1", memo_text: "Memo" }] })
+  await remember(owner, taskPath, { task: { ...task, source_memo: { memo_text: "secret" } } })
+  assert.equal((await readViews(owner, "documents", docPath)).results[0].body, "Body")
+  assert.equal((await readViews(owner, "documents", "/api/v1/documents")).results[0].title, "New")
+  assert.equal((await readViews(owner, "memos")).results[0].memo_text, "Memo")
+  assert.equal(await readCachedResponse(other, docPath), undefined)
+  assert.equal(await readCachedResponse(other, "/api/v1/memos"), undefined)
+  assert.doesNotMatch(await rawCache(), /secret|credential|needle/)
+})
+
+test("eviction removes oldest reads, bounds large bodies and leaves other accounts alone", async () => {
+  await remember(other, docPath, { document })
+  await remember(owner, taskPath, { task })
+  await new Promise(resolve => setTimeout(resolve, 5))
+  await remember(owner, "/api/v1/memos", { memos: Array.from({ length: MAX_VIEWS + 1 }, (_, id) => ({ id, memo_text: "Text" })) })
+  assert.equal((await readViews(owner, "tasks")).results.length, 0)
+  assert.ok((await readViews(owner, "memos")).results.length <= MAX_VIEWS)
+  await remember(owner, docPath, { document: { ...document, body: "あ".repeat(MAX_BYTES / 2) } })
+  assert.equal(await readCachedResponse(owner, docPath), undefined)
+  assert.ok(await readCachedResponse(other, docPath))
+})
+
+test("protected, unlocked and sheet bodies never enter storage, even after a queued edit or late GET", async () => {
+  await remember(owner, docPath, { document })
+  await queuePatch(owner, edit("draft-secret"))
+  await remember(owner, docPath, { document: { ...document, protection_enabled: true, locked: false, body: "unlocked-secret" } })
+  await remember(owner, "/api/v1/memos/3", { memo: { id: "3", protection_enabled: true, protection_label: "Label", memo_text: "memo-secret" } })
+  await remember(owner, "/api/v1/documents/9", { document: { id: "9", content_format: "sheet", body: "sheet-secret" } })
+  await assert.rejects(queuePatch(owner, edit("draft-secret")))
+  await assert.rejects(queuePatch(owner, patch("/api/v1/memos/3", { memo: { memo_text: "memo-secret" } })))
+  assert.deepEqual(await listOutbox(owner), [])
+  assert.equal((await readViews(owner, "documents")).results[0].title, "Title")
+  assert.equal((await readViews(owner, "memos")).results[0].protection_label, "Label")
+  await remember(owner, docPath + "/protection", {}, "POST")
+  await remember(owner, docPath, { document }, "GET", 1)
+  assert.doesNotMatch(await rawCache(), /secret|Body/)
+})
+
+test("journal POST and task/document PATCH overlay cached rows and replay in insertion order", async () => {
+  await remember(owner, docPath, { document })
+  await remember(owner, taskPath, { task })
+  const input = { entry_date: "2026-01-02", mode: "inner", body: "Journal" }
+  await assert.rejects(sendOrQueue({ method: "POST", path: journalPath, body: JSON.stringify({ journal_entry: input }) },
+    async () => assert.fail("offline"), { isOffline: () => true, readUserId: async () => owner, enqueue: enqueueOutbox }), QueuedOfflineError)
+  await queuePatch(owner, transition("in_progress"), task)
+  await queuePatch(owner, edit("first"))
+  await queuePatch(owner, transition("approved"), { status: "in_progress" })
+  await queuePatch(owner, edit("last", "v2"))
+  const items = await store.list()
+  assert.equal(items.length, 3)
+  assert.equal(items[1].previousStatus, "pending")
+  assert.equal(JSON.parse(items[2].body).document.expected_updated_at, "v1")
+  assert.equal((await readViews(owner, "documents")).results[0].body, "last")
+  assert.equal((await readViews(owner, "tasks")).results[0].status, "approved")
+  assert.equal((await readViews(owner, "journal_entries", journalPath + "?date=2026-01-02")).results[0].offline_pending, true)
+  const sent: string[] = []
+  const result = await flushOutbox(store, item => replay(item, async path => path === docPath ? { document } : { task },
+    async () => sent.push(item.idempotencyKey)))
+  assert.deepEqual(sent, items.map(i => i.idempotencyKey))
+  assert.equal(result.sent, 3)
+  assert.deepEqual(await store.list(), [])
+})
+
+test("409 and changed task are held until explicit rebase, and the next change is checked again", async () => {
+  await remember(owner, docPath, { document })
+  await queuePatch(owner, edit("local"))
+  await queuePatch(owner, transition("approved"), task)
+  const remote = { task: { ...task, status: "in_progress" } }
+  let writes = 0
+  await flushOutbox(store, item => replay(item, async path => path === docPath ? { document } : remote, async () => {
+    writes++
+    throw { status: 409, error: { code: "document_conflict" } }
+  }))
+  assert.equal(writes, 1)
+  const conflicts = await store.list()
+  assert.equal(outboxCountLabel(summarizeOutbox(conflicts, null)), "競合 2件")
+  await clearOutboxFailed(conflicts[0].id)
+  await flushOutbox(store, async () => { writes++; return { ok: true } })
+  assert.equal(writes, 1)
+  const latest = await latestVersion(conflicts[0], async () => ({ document: { ...document, updated_at: "v2" } }))
+  assert.match(latest.text, /Body/)
+  assert.match(conflicts[0].body, /local/)
+  await rebaseConflict(conflicts[0], latest)
+  await rebaseConflict(conflicts[1], await latestVersion(conflicts[1], async () => remote))
+  assert.equal(JSON.parse((await store.list())[0].body).document.expected_updated_at, "v2")
+  const final = await flushOutbox(store, item => replay(item, async path => path === docPath ? { document: { ...document, updated_at: "v3" } } : remote,
+    async () => writes++))
+  assert.equal(final.sent, 1)
+  assert.equal((await store.list())[0].conflict, true)
+})
+
+test("sign-out deletes the owner's snapshots and conflicts, unknown owner clears only views", async () => {
+  for (const user of [owner, other]) {
+    await remember(user, docPath, { document })
+    await queuePatch(user, edit("draft"))
+    await markOutboxFailed((await listOutbox(user))[0].id, "conflict")
+  }
+  await clearOutboxForUser(owner)
+  assert.deepEqual(await store.list(), [])
+  assert.equal(await readCachedResponse(owner, docPath), undefined)
+  assert.ok(await readCachedResponse(other, docPath))
+  await clearListSnapshots()
+  assert.equal(await readCachedResponse(other, docPath), undefined)
+  assert.equal((await listOutbox(other)).length, 1)
+})
+
+test("online, foreground, service worker and manual sync use the same drain", async () => {
+  const source = (name: string) => readFile(new URL("../../components/common/" + name + ".tsx", import.meta.url), "utf8")
+  const screen = await source("OfflineScreen")
+  assert.match(screen, /online.*flush/)
+  assert.match(screen, /visibilitychange.*flush/)
+  assert.match(screen, /RENOTE_OUTBOX_FLUSH.*flushUserOutbox/)
+  const bar = await source("OutboxStatusBar")
+  assert.match(bar, /flushUserOutbox\(\)[\s\S]*今すぐ同期/)
+  assert.match(bar, /loadConflict\(item\)/)
+  assert.match(bar, /window.confirm[\s\S]*rebaseConflict\(item, latest\)/)
+})

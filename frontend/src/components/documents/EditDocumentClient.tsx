@@ -16,6 +16,7 @@ import { DocumentOwner } from "./DocumentOwner"
 import type { OwnedDraft } from "@/lib/documents/unsaved-draft"
 import { fetchProjects } from "@/lib/api/projects"
 import { DOCUMENT_TYPE_OPTIONS } from "@/components/documents/documentMeta"
+import { QueuedOfflineError } from "@/lib/pwa/outbox"
 import { useIsOffline } from "@/lib/pwa/online-status"
 import { OFFLINE_ACTION_REASON } from "@/lib/pwa/outbox-status"
 import { DocumentBodyEditor, type DocumentBodyMode } from "@/components/documents/DocumentBodyEditor"
@@ -69,6 +70,7 @@ function EditDocumentForm({ documentId, projectContextId, owner, popup, refresh 
   const saveInFlight = useRef(false)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const isOffline = useIsOffline()
+  const [queued, setQueued] = useState(false)
   const [bodyMode, setBodyMode] = useState<DocumentBodyMode>("write")
 
   const draftKey = `renote:doc-draft:${documentId}`
@@ -113,6 +115,7 @@ function EditDocumentForm({ documentId, projectContextId, owner, popup, refresh 
         if (!active) return
         setIsSheet(document.content_format === "sheet")
         if (document.content_format === "sheet") { setError(null); return }
+        setQueued(Boolean(document.offline_pending))
         setTitle(document.title)
         setDocumentType(document.document_type)
         setProjectId(document.project?.id ?? "")
@@ -204,9 +207,12 @@ function EditDocumentForm({ documentId, projectContextId, owner, popup, refresh 
     setDirty(true)
   }
 
+  const canQueue = !!baseUpdatedAt && !protection?.protection_enabled && !isSheet
+  const offlineBlocked = isOffline && !canQueue
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (saveInFlight.current || conflict) return
+    if (saveInFlight.current || conflict || offlineBlocked) return
     const trimmedTitle = title.trim()
 
     if (!trimmedTitle) {
@@ -227,7 +233,7 @@ function EditDocumentForm({ documentId, projectContextId, owner, popup, refresh 
         project_id: projectId,
         ship_on: shipOn.trim() ? shipOn.trim() : null,
         ...(baseUpdatedAt ? { expected_updated_at: baseUpdatedAt } : {}),
-      }, owner)
+      }, owner, canQueue)
       markSaved()
       clearUnsavedDraft(draftKey)
       if (popup) {
@@ -237,6 +243,12 @@ function EditDocumentForm({ documentId, projectContextId, owner, popup, refresh 
       const contextQuery = projectContextId ? `?project_id=${encodeURIComponent(projectContextId)}` : ""
       router.push(`/documents/${document.id}${contextQuery}`)
     } catch (updateError) {
+      if (updateError instanceof QueuedOfflineError) {
+        markSaved()
+        clearUnsavedDraft(draftKey)
+        setQueued(true)
+        return
+      }
       const stale = updateError instanceof ApiException && updateError.status === 409 && updateError.error?.code === "document_conflict"
       setConflict(stale)
       setLatestForReview(null)
@@ -259,7 +271,8 @@ function EditDocumentForm({ documentId, projectContextId, owner, popup, refresh 
   return (
     <Root className={popup ? undefined : "mx-auto w-full max-w-5xl px-5 py-5 md:px-8"}>
       {popup && <h2 className="sr-only" ref={popupHeading} tabIndex={-1}>ドキュメントを編集</h2>}
-      {protection?.protection_enabled && <p className="my-3 text-sm text-brand">保護中の本文は端末に下書きを残しません。認証期限が切れる前に保存してください。</p>}
+      {protection?.protection_enabled && <p className="my-3 text-sm text-brand">保護中の本文は端末に下書きを残しません。オフラインでは保存できません。認証期限が切れる前に保存してください。</p>}
+      {queued && !dirty && <p role="status" className="my-3 text-sm text-status-pending">この端末に保存しました。送信待ちです。</p>}
       {recoverable && <DocumentDraftRecovery savedAt={recoverable.savedAt} newer={Boolean(serverUpdatedAt && recoverable.value.baseUpdatedAt !== serverUpdatedAt)} onRestore={restoreDraft} onDiscard={() => { clearUnsavedDraft(draftKey); setRecoverable(null) }} />}
       {draftSaveError && <p role="alert" className="my-4 text-sm text-status-failed">端末に書きかけを保存できません。画面を閉じる前に保存してください。</p>}
       {conflict && <p role="alert" className="my-4 rounded-lg border border-status-failed/30 bg-status-failed/10 p-4 text-sm text-status-failed">{error}</p>}
@@ -340,14 +353,14 @@ function EditDocumentForm({ documentId, projectContextId, owner, popup, refresh 
             <button
               aria-busy={submitting}
               className="action-primary"
-              disabled={submitting || isOffline || conflict}
-              title={isOffline ? OFFLINE_ACTION_REASON : undefined}
+              disabled={submitting || offlineBlocked || conflict}
+              title={offlineBlocked ? OFFLINE_ACTION_REASON : undefined}
               type="submit"
             >
               <ActionLabel busy={submitting} pendingText="保存中…" icon={<Check className="h-4 w-4" />}>保存</ActionLabel>
             </button>
-            {isOffline ? (
-              <p className="w-full text-xs text-text-muted md:w-auto" role="status">{OFFLINE_ACTION_REASON}</p>
+            {offlineBlocked ? (
+              <p className="w-full text-xs text-text-muted md:w-auto" role="status">{protection?.protection_enabled ? "保護中のドキュメントはオフラインでは保存できません" : OFFLINE_ACTION_REASON}</p>
             ) : null}
           </div>
         </div>
@@ -398,7 +411,7 @@ function EditDocumentForm({ documentId, projectContextId, owner, popup, refresh 
 
         <DocumentEditToolbar
           inDialog={Boolean(popup)}
-          saveDisabled={isOffline || conflict}
+          saveDisabled={offlineBlocked || conflict}
           formattingDisabled={bodyMode === "preview"}
           onChange={(v) => { setExcerpt(v); setDirty(true) }}
           submitting={submitting}

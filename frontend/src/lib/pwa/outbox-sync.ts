@@ -18,6 +18,17 @@ import {
 } from "./outbox"
 import { flushOutbox, type FlushStore, type FlushSend } from "./outbox-flush"
 
+import { latestVersion, replay, type Latest } from "./replay"
+
+// Bypass snapshots for comparisons, including when the connection drops mid-request.
+function readLatest(path: string, owner: string) {
+  return apiFetchForOwner<Latest>(path, owner, { cache: "no-store" }, true)
+}
+
+export function loadConflict(item: Parameters<typeof latestVersion>[0]) {
+  return latestVersion(item, readLatest)
+}
+
 export const OUTBOX_FLUSHED_EVENT = "renote-outbox-flushed"
 /** 送信待ちの件数や「送信中」が変わったときに出す。detail は持たない（受け手が読み直す）。 */
 export const OUTBOX_CHANGED_EVENT = "renote-outbox-changed"
@@ -114,9 +125,8 @@ export async function flushUserOutbox(deps: FlushUserOutboxDeps = {}): Promise<v
   if (flushing) return
   const readUserId = deps.readUserId ?? readFreshBrowserSessionUserId
   const userId = await readUserId()
-  if (!userId) return
+  if (!userId || flushing || flushAborted) return
   flushing = true
-  flushAborted = false
   try {
     const store: FlushStore = deps.store ?? {
       list: () => listOutbox(userId),
@@ -129,12 +139,15 @@ export async function flushUserOutbox(deps: FlushUserOutboxDeps = {}): Promise<v
         // matches the queue owner and supplies the bearer — a cache-expiry or
         // account-switch boundary can never send A's body as B.
         if (!item.userId) return { ok: false as const, retryable: false, error: "missing_owner" }
-        await apiFetchForOwner(item.path, item.userId, {
-          method: item.method,
-          body: item.body,
-          headers: { "Idempotency-Key": item.idempotencyKey },
+        const owner = item.userId
+        return await replay(item, readLatest, async () => {
+          if (flushAborted) throw new Error("aborted")
+          await apiFetchForOwner(item.path, owner, {
+            method: item.method,
+            body: item.body,
+            headers: { "Idempotency-Key": item.idempotencyKey },
+          })
         })
-        return { ok: true as const }
       } catch (error) {
         if (error instanceof ApiException) {
           // Network loss, expired token, and server-side failures keep the
@@ -145,7 +158,7 @@ export async function flushUserOutbox(deps: FlushUserOutboxDeps = {}): Promise<v
             error.status === 408 ||
             error.status === 429 ||
             error.status >= 500
-          return { ok: false as const, retryable, error: `${error.error.code}: ${error.error.message}` }
+          return { ok: false as const, retryable, error: error.error.code }
         }
         return { ok: false as const, retryable: true }
       }

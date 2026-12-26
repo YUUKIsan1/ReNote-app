@@ -6,6 +6,7 @@ import { Drawer } from "@heroui/react/drawer"
 import { AlertTriangle, ChevronRight, CloudUpload, Copy, RotateCcw, Trash2, WifiOff } from "lucide-react"
 import { clearOutboxFailed, listOutbox, removeOutbox, type OutboxItem } from "@/lib/pwa/outbox"
 import {
+  loadConflict,
   getSendingOutboxId,
   flushUserOutbox,
   notifyOutboxChanged,
@@ -20,6 +21,7 @@ import {
   summarizeOutbox,
 } from "@/lib/pwa/outbox-status"
 import { readFreshBrowserSessionUserId } from "@/lib/api/client"
+import { CACHE_NOTICE, rebaseConflict, type ServerVersion } from "@/lib/pwa/offline-views"
 import { useIsOffline } from "@/lib/pwa/online-status"
 import { isShelllessPath } from "@/lib/app-shell-paths"
 import { createSupabaseBrowserClient } from "@/lib/supabase/client"
@@ -36,11 +38,12 @@ export function OutboxStatusBar({ placement }: { placement: "inline" | "fixed" }
   const pathname = usePathname()
   const shellless = isShelllessPath(pathname ?? "")
   if (placement === "fixed" ? !shellless : shellless) return null
-  return <OutboxStatusBarInner placement={placement} />
+  return <OutboxStatusBarInner key={pathname} placement={placement} />
 }
 
 function OutboxStatusBarInner({ placement }: { placement: "inline" | "fixed" }) {
   const isOffline = useIsOffline()
+  const [cachedAt, setCachedAt] = useState(0)
   const [items, setItems] = useState<OutboxItem[]>([])
   const [sendingId, setSendingId] = useState<number | null>(null)
   const [open, setOpen] = useState(false)
@@ -60,6 +63,7 @@ function OutboxStatusBarInner({ placement }: { placement: "inline" | "fixed" }) 
   const clearView = useCallback(() => {
     readGenRef.current += 1
     ownerRef.current = null
+    setCachedAt(0)
     setItems([])
     setSendingId(null)
     setOpen(false)
@@ -88,6 +92,8 @@ function OutboxStatusBarInner({ placement }: { placement: "inline" | "fixed" }) 
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void reload()
     const onChange = () => void reload()
+    const onCache = (event: Event) => setCachedAt((event as CustomEvent<number>).detail)
+    window.addEventListener(CACHE_NOTICE, onCache)
     window.addEventListener(OUTBOX_FLUSHED_EVENT, onChange)
     window.addEventListener(OUTBOX_CHANGED_EVENT, onChange)
     window.addEventListener("online", onChange)
@@ -97,6 +103,7 @@ function OutboxStatusBarInner({ placement }: { placement: "inline" | "fixed" }) 
       void reload()
     })
     return () => {
+      window.removeEventListener(CACHE_NOTICE, onCache)
       window.removeEventListener(OUTBOX_FLUSHED_EVENT, onChange)
       window.removeEventListener(OUTBOX_CHANGED_EVENT, onChange)
       window.removeEventListener("online", onChange)
@@ -106,7 +113,7 @@ function OutboxStatusBarInner({ placement }: { placement: "inline" | "fixed" }) 
 
   const summary = useMemo(() => summarizeOutbox(items, sendingId), [items, sendingId])
   const countLabel = outboxCountLabel(summary)
-  if (!isOffline && !countLabel) return null
+  if (!isOffline && !countLabel && !cachedAt) return null
 
   const guardOwner = async (item: OutboxItem): Promise<boolean> => {
     if ((await currentUserId()) === item.userId) return true
@@ -136,11 +143,11 @@ function OutboxStatusBarInner({ placement }: { placement: "inline" | "fixed" }) 
   const discardItem = async (id: number) => {
     const item = findItem(id)
     if (!item || !(await guardOwner(item))) return
-    await removeOutbox(id)
+    await removeOutbox(id, item.idempotencyKey)
     notifyOutboxChanged()
   }
 
-  const hasFailed = summary.failed > 0
+  const hasFailed = summary.failed + summary.conflicts > 0
   const tone = hasFailed ? "bg-status-failed/10 text-status-failed" : "bg-surface text-text-secondary"
   const positionClass =
     placement === "fixed"
@@ -153,11 +160,13 @@ function OutboxStatusBarInner({ placement }: { placement: "inline" | "fixed" }) 
       <div className="mx-auto flex min-h-11 max-w-5xl items-center gap-2 px-4 py-1.5 text-xs">
         <Icon aria-hidden className="h-4 w-4 shrink-0" />
         <span className="min-w-0 flex-1 leading-5">
-          {isOffline ? OFFLINE_BANNER_TEXT : hasFailed ? "送信できなかったものがあります。本文は端末に残っています" : "送信待ちのものを送っています"}
+          {cachedAt ? `オフラインのため、最後に読み込んだ内容を表示しています（${new Date(cachedAt).toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" })}時点）`
+            : isOffline ? OFFLINE_BANNER_TEXT : hasFailed ? "未同期の変更を確認してください" : "端末に保存しました"}
+          {summary.sending > 0 && " 同期中…"}
         </span>
         {countLabel ? (
           <Drawer isOpen={open} onOpenChange={setOpen}>
-            <Drawer.Trigger className="inline-flex h-11 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-semibold underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-brand/40">
+            <Drawer.Trigger className="inline-flex min-h-11 max-w-[46%] shrink-0 items-center gap-1 rounded-md px-2 text-xs font-semibold underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-brand/40">
               {countLabel}
               <ChevronRight aria-hidden className="h-4 w-4" />
             </Drawer.Trigger>
@@ -171,11 +180,14 @@ function OutboxStatusBarInner({ placement }: { placement: "inline" | "fixed" }) 
                     <p className="mt-1 text-xs text-text-muted">
                       この端末に保存しています。オンラインに戻ると、上から順に送信します。
                     </p>
+                    <button className="action-secondary mt-2 min-h-11" type="button" disabled={isOffline || sendingId !== null || !summary.waiting} onClick={() => void flushUserOutbox()}>
+                      {sendingId !== null ? "同期中…" : "今すぐ同期"}
+                    </button>
                   </Drawer.Header>
                   <Drawer.Body className="overflow-y-auto px-4 pb-2">
                     <ul className="space-y-2">
-                      {summary.rows.map((row) => (
-                        <li className="rounded-lg border border-border-default bg-card p-3 text-sm" key={row.id}>
+                      {summary.rows.map((row, index) => (
+                        <li className="rounded-lg border border-border-default bg-card p-3 text-sm" key={items[index].idempotencyKey}>
                           <div className="flex items-center gap-2">
                             <span className="font-semibold text-text-primary">{row.label}</span>
                             <span
@@ -191,17 +203,19 @@ function OutboxStatusBarInner({ placement }: { placement: "inline" | "fixed" }) 
                             </span>
                           </div>
                           <p className="mt-1 break-all text-text-secondary">{row.preview || "（本文なし）"}</p>
+                          {row.status === "conflict" && <ConflictReview item={items[index]} guard={guardOwner}
+                            copy={() => copyItem(row.id)} copied={copiedId === row.id} discard={() => discardItem(row.id)} />}
                           {row.status === "failed" ? (
                             <div className="mt-2 flex flex-wrap gap-2">
-                              <button className="action-secondary action-compact" onClick={() => void retryItem(row.id)} type="button">
+                              <button className="action-secondary min-h-11" onClick={() => void retryItem(row.id)} type="button">
                                 <RotateCcw aria-hidden className="h-3.5 w-3.5" />
                                 再送
                               </button>
-                              <button className="action-secondary action-compact" onClick={() => void copyItem(row.id)} type="button">
+                              <button className="action-secondary min-h-11" onClick={() => void copyItem(row.id)} type="button">
                                 <Copy aria-hidden className="h-3.5 w-3.5" />
                                 {copiedId === row.id ? "コピーしました" : "本文をコピー"}
                               </button>
-                              <button className="action-danger action-compact" onClick={() => void discardItem(row.id)} type="button">
+                              <button className="action-danger min-h-11" onClick={() => void discardItem(row.id)} type="button">
                                 <Trash2 aria-hidden className="h-3.5 w-3.5" />
                                 削除
                               </button>
@@ -217,6 +231,58 @@ function OutboxStatusBarInner({ placement }: { placement: "inline" | "fixed" }) 
           </Drawer>
         ) : null}
       </div>
+    </div>
+  )
+}
+
+function ConflictReview({ item, guard, copy, copied, discard }: {
+  item: OutboxItem
+  guard: (item: OutboxItem) => Promise<boolean>
+  copy: () => Promise<void>
+  copied: boolean
+  discard: () => Promise<void>
+}) {
+  const [latest, setLatest] = useState<ServerVersion>()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(false)
+  async function review(overwrite: boolean) {
+    if (busy) return
+    setBusy(true)
+    setError(false)
+    try {
+      if (!await guard(item)) return
+      if (overwrite && latest) {
+        if (!window.confirm("表示した最新版を自分の変更で上書きしますか？")) return
+        await rebaseConflict(item, latest)
+        notifyOutboxChanged()
+        await flushUserOutbox()
+      } else {
+        setLatest(undefined)
+        const version = await loadConflict(item)
+        if (await guard(item)) setLatest(version)
+      }
+    } catch {
+      setError(true)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="mt-2 grid min-w-0 gap-2">
+      <button type="button" className="action-secondary min-h-11" disabled={busy} onClick={() => void review(false)}>最新を読み直す</button>
+      {error && <p role="alert">同期できません。接続と最新の内容を確認してください。</p>}
+      {latest && <>
+        <strong>サーバーの最新</strong>
+        <p className="max-h-44 overflow-auto whitespace-pre-wrap break-all">{latest.text}</p>
+        <strong>自分の変更</strong>
+        <p className="max-h-44 overflow-auto whitespace-pre-wrap break-all">{outboxItemText(item)}</p>
+        <button type="button" className="action-primary min-h-11" disabled={busy} onClick={() => void review(true)}>自分の変更で上書き</button>
+        <button type="button" className="action-secondary min-h-11" onClick={() => setLatest(undefined)}>手元に残す</button>
+        <button type="button" className="action-danger min-h-11" onClick={() => {
+          if (window.confirm("この端末の変更を破棄しますか？")) void discard()
+        }}>自分の変更を破棄</button>
+      </>}
+      <button type="button" className="action-secondary min-h-11" onClick={() => void copy()}>{copied ? "コピーしました" : "自分の変更をコピー"}</button>
     </div>
   )
 }

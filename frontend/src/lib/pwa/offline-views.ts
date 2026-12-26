@@ -1,0 +1,281 @@
+import { openDb, type OutboxItem } from "./outbox.ts"
+
+export const CACHE_NOTICE = "renote-offline-read"
+export const viewKinds = ["memos", "tasks", "journal_entries", "documents"] as const
+export type Kind = typeof viewKinds[number]
+const singular = { memos: "memo", tasks: "task", journal_entries: "journal_entry", documents: "document" }
+export type RecordData = Record<string, unknown> & { id: string }
+type View = {
+  key: string
+  userId: string
+  kind: Kind
+  savedAt: number
+  record?: RecordData
+  ids?: string[]
+  detail?: boolean
+}
+
+export const MAX_VIEWS = 200
+export const MAX_BYTES = 4 * 1024 * 1024
+const fields = {
+  memos: "memo_text status created_at project_id project_name is_shared can_comment channels owner",
+  tasks: "title status status_option delegation_type revision_count board_position time_budget_minutes created_at scheduled_at approved_at project_id project_name labels description objective expected_output checklist sections status_events output_markdown ai_plan",
+  journal_entries: "title body mode entry_date created_at updated_at",
+  documents: "title document_type document_kind post_format content_format excerpt body updated_at generated_at publication_status published_at closed_at ship_on tags project source_task external_source external_id slide_url",
+}
+
+// Nested API objects (e.g. a status option) must not introduce session fields.
+function renderData(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(renderData)
+  if (!value || typeof value !== "object") return value
+  return Object.fromEntries(Object.entries(value)
+    .filter(([name]) => !/token|authorization|cookie|ciphertext|memo_text/i.test(name))
+    .map(([name, field]) => [name, renderData(field)]))
+}
+
+// Pick only renderable fields. In particular, never copy auth, suggestion or source memo payloads.
+export function safeRecord(kind: Kind, input: RecordData): RecordData | null {
+  const id = String(input.id)
+  if (input.content_format === "sheet") return null
+  if (input.protection_enabled || input.locked) {
+    const locked = { id, protection_enabled: true, locked: true }
+    return kind === "documents" ? { ...locked, title: input.title } :
+      { ...locked, protection_label: input.protection_label }
+  }
+  const row: RecordData = { id }
+  for (const field of fields[kind].split(" ")) {
+    if (Object.hasOwn(input, field)) row[field] = renderData(input[field])
+  }
+  return row
+}
+
+export function matchView(path: string) {
+  const match = /^\/api\/v1\/(memos|tasks|journal_entries|documents)(?:\/(\d+)(?:\/(transition|protection))?)?(?:\?.*)?$/.exec(path)
+  if (!match || path.includes("summary=dates")) return null
+  return { kind: match[1] as Kind, id: match[2], action: match[3] }
+}
+
+function rowKey(owner: string, kind: Kind, id: string) {
+  return `${owner}:view:${kind}:${id}`
+}
+
+// Shared read/write transaction: protection invalidation, queue changes and eviction are atomic.
+type Stores = { views: IDBObjectStore; queue: IDBObjectStore; rows: View[]; items: OutboxItem[] }
+async function transaction<T>(owner: string, mode: IDBTransactionMode, run: (stores: Stores) => T): Promise<T> {
+  const db = await openDb()
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      const tx = db.transaction(["snapshots", "outbox"], mode)
+      const views = tx.objectStore("snapshots")
+      const queue = tx.objectStore("outbox")
+      const rows = views.index("by_user").getAll(owner)
+      const items = queue.index("by_user").getAll(owner)
+      let result: T
+      items.onsuccess = () => {
+        try {
+          result = run({ views, queue, rows: rows.result, items: items.result })
+        } catch (error) {
+          tx.abort()
+          reject(error)
+        }
+      }
+      tx.oncomplete = () => resolve(result)
+      tx.onabort = () => reject(tx.error)
+    })
+  } finally {
+    db.close()
+  }
+}
+
+let stopped = false
+export function stopOfflineWrites() { stopped = true }
+
+function queryKey(owner: string, kind: Kind, path: string) {
+  // No free-text searches or cursor tokens in keys.
+  const params = new URLSearchParams(path.split("?")[1])
+  const filters = new URLSearchParams()
+  for (const [key, value] of params) {
+    if (!/^(date|from|to|mode|status|project_id|limit|type|document_kind|closed|ship_on|today|incomplete|preview|preview_period|preview_sources\[\]|selected_task_ids\[\]|delegation_type)$/.test(key)
+        || !/^[a-z0-9_-]{1,32}$/.test(value)) return
+    filters.append(key, value)
+  }
+  filters.sort()
+  return rowKey(owner, kind, "list:" + filters)
+}
+
+export async function remember(owner: string, path: string, data: unknown, method = "GET", started = Date.now()) {
+  const target = matchView(path)
+  if (!target || stopped) return
+  const { kind, id, action } = target
+  const payload = data as Record<string, unknown> | undefined
+  const list = payload?.[kind]
+  const one = payload?.[singular[kind]]
+  const records = (Array.isArray(list) ? list : one ? [one] : []) as RecordData[]
+  const remove = method === "DELETE" || action === "protection"
+  if (!remove && !Array.isArray(list) && !one) return
+  await transaction(owner, "readwrite", ({ views, queue, rows, items }) => {
+    if (stopped) return
+    const now = Date.now()
+    const map = new Map(rows.map(v => [v.key, v]))
+    const save = (view: View) => { map.set(view.key, view); views.put(view) }
+    const forget = (key: string) => { map.delete(key); views.delete(key) }
+    const redact = (targetId: string) => {
+      forget(rowKey(owner, kind, targetId))
+      if (kind === "documents" && (action === "protection" || method === "GET")) {
+        for (const item of items) if (item.path === "/api/v1/documents/" + targetId) queue.delete(item.id)
+        for (const storage of ["localStorage", "sessionStorage"] as const) {
+          try { window[storage].removeItem("renote:doc-draft:" + targetId) } catch { /* Storage unavailable. */ }
+        }
+      }
+    }
+    if (remove && id) {
+      redact(id)
+      // A GET started before protection/deletion must not restore the old plaintext.
+      save({ key: rowKey(owner, kind, id), kind, userId: owner, savedAt: now })
+    }
+    const ids: string[] = []
+    for (const raw of records) {
+      const record = safeRecord(kind, raw)
+      const key = rowKey(owner, kind, String(raw.id))
+      const old = map.get(key)
+      if (old && old.savedAt > started && method === "GET" && record && !record.locked) {
+        if (old.record) ids.push(old.record.id)
+        continue
+      }
+      if (!record || record.locked) redact(String(raw.id))
+      if (!record) {
+        save({ key, kind, userId: owner, savedAt: now })
+        continue
+      }
+      ids.push(record.id)
+      const detail = !Array.isArray(list) || (!!old?.detail && !old.record?.locked)
+      // A listing may have a shortened excerpt but must never replace a full opened body.
+      const value = Array.isArray(list) && old?.detail && !record.locked && !old.record?.locked
+        ? { ...old.record, ...record } : record
+      save({ key, userId: owner, kind, record: value, savedAt: now, detail })
+    }
+    if (Array.isArray(list)) {
+      const key = queryKey(owner, kind, path)
+      if (key && (map.get(key)?.savedAt ?? 0) <= started) save({ key, userId: owner, kind, savedAt: now, ids: ids.slice(0, MAX_VIEWS) })
+    }
+    if (method === "POST" && !id && ids.length) {
+      for (const view of rows) {
+        if (view.kind !== kind || !view.ids) continue
+        const params = new URLSearchParams(view.key.split("list:")[1])
+        if ([...params.keys()].every(k => ["limit", "date", "mode", "from", "to"].includes(k))) {
+          save({ ...view, ids: [...new Set([...ids, ...view.ids])].slice(0, MAX_VIEWS) })
+        }
+      }
+    }
+    let size = 0
+    let count = 0
+    for (const view of [...map.values()].sort((a,b) => b.savedAt - a.savedAt)) {
+      const bytes = new TextEncoder().encode(JSON.stringify(view)).length
+      if (!view.kind || count >= MAX_VIEWS || size + bytes > MAX_BYTES) forget(view.key)
+      else { size += bytes; count++ }
+    }
+  })
+}
+
+function overlay(record: RecordData, kind: Kind, items: OutboxItem[]): RecordData {
+  const path = "/api/v1/" + kind + "/" + record.id + (kind === "tasks" ? "/transition" : "")
+  const pending = items.find(i => i.path === path && i.method === "PATCH")
+  if (!pending || record.locked) return record
+  const body = JSON.parse(pending.body)
+  return kind === "documents"
+    ? { ...record, ...body.document, body: body.document.excerpt, offline_pending: true }
+    : { ...record, ...body, status_option: null, offline_pending: true }
+}
+
+export function queuedCreation(item: Pick<OutboxItem, "idempotencyKey" | "createdAt" | "body">, kind: Kind): RecordData {
+  const input = JSON.parse(item.body)[singular[kind]]
+  const created = new Date(item.createdAt).toISOString()
+  return { labels: [], status: kind === "memos" ? "stored" : "pending", ...input, id: "pending-" + item.idempotencyKey,
+    created_at: created, updated_at: created, offline_pending: true }
+}
+
+export async function readViews(owner: string, kind: Kind, path?: string) {
+  return transaction(owner, "readonly", ({ rows, items }) => {
+    const target = path && matchView(path)
+    const all = rows.filter(r => r.kind === kind && r.record).sort((a,b) => b.savedAt - a.savedAt)
+    const index = path ? rows.find(r => r.key === queryKey(owner, kind, path)) : undefined
+    const id = target && target.id
+    const query = new URLSearchParams(path?.split("?")[1])
+    if (path && !id && !index && [...query.keys()].some(k => !["limit", "date", "mode", "from", "to"].includes(k))) {
+      return { results: [], savedAt: 0 }
+    }
+    const selected = id ? all.filter(r => r.record?.id === id && (r.detail || kind !== "documents"))
+      : index?.ids ? index.ids.flatMap(i => all.filter(r => r.record?.id === i)) : all
+    const visible = selected.map(r => overlay(r.record!, kind, items))
+    const pending = id ? [] : items.filter(i => i.path === "/api/v1/" + kind && i.method === "POST")
+      .map(i => queuedCreation(i, kind)).reverse()
+    const results = [...pending, ...visible].filter(r => {
+      if (kind !== "journal_entries" && !r.offline_pending) return true
+      const date = String(r.entry_date)
+      return (!query.has("date") || date === query.get("date")) && (!query.has("from") || date >= query.get("from")!)
+        && (!query.has("to") || date <= query.get("to")!) && ["mode", "status", "project_id"].every(k => !query.has(k) || String(r[k]) === query.get(k))
+    })
+    return { results, savedAt: index?.savedAt ?? (results.length ? selected[0]?.savedAt : 0) ?? 0 }
+  })
+}
+
+export async function readCachedResponse(owner: string, path: string) {
+  const target = matchView(path)
+  if (!target) return
+  const { kind, id } = target
+  const { results, savedAt } = await readViews(owner, kind, path)
+  if (!results.length && (id || !savedAt)) return
+  const data = results.map(r => {
+    if (r.locked && kind === "memos") return { ...r, status: "stored", memo_text: r.protection_label, ai_suggestion: null }
+    if (r.locked) return { ...r, body: "", excerpt: "" }
+    return r
+  })
+  return { savedAt, data: id ? { [singular[kind]]: data[0] } : { [kind]: data } }
+}
+
+type Patch = Pick<OutboxItem, "path" | "method" | "body" | "idempotencyKey">
+export async function queuePatch(owner: string, item: Patch, before?: { status: string; status_option?: { id: string } | null }) {
+  const target = matchView(item.path)
+  if (!target?.id || item.method !== "PATCH" || item.path.includes("?")) throw new Error("変更を保存できません")
+  const { kind, id } = target
+  const patch = JSON.parse(item.body)
+  await transaction(owner, "readwrite", ({ queue, rows, items }) => {
+    const old = items.find(i => i.path === item.path)
+    const row = rows.find(r => r.key === rowKey(owner, kind, id))?.record
+    if (stopped || old?.failedAt) throw new Error("送信待ちの変更を確認してください")
+    if (kind === "documents" && !target.action) {
+      if (!row || row.locked || row.protection_enabled || row.content_format === "sheet" || !patch.document?.expected_updated_at ||
+          patch.document.protection_enabled || patch.document.content_format === "sheet") {
+        throw new Error("このドキュメントはオフラインで保存できません")
+      }
+      const previous = old && JSON.parse(old.body).document
+      if (previous) patch.document = { ...previous, ...patch.document, expected_updated_at: previous.expected_updated_at }
+    } else if (kind === "tasks" && target.action === "transition") {
+      if (!before?.status || !patch.status) throw new Error("変更前の状態を確認できません")
+      if (old && patch.scheduled_at === undefined) patch.scheduled_at = JSON.parse(old.body).scheduled_at
+    } else throw new Error("この変更はオフラインで保存できません")
+    // Keep insertion order and the original base. A late acknowledgement cannot
+    // remove a replacement with a different key.
+    const next = {
+      userId: owner, method: "PATCH", path: item.path, idempotencyKey: item.idempotencyKey,
+      createdAt: old?.createdAt ?? Date.now(), body: JSON.stringify(patch),
+      previousStatus: old?.previousStatus ?? before?.status,
+      previousOption: old ? old.previousOption : before?.status_option?.id ?? null,
+    }
+    if (old) queue.put({ ...next, id: old.id })
+    else queue.add(next)
+  })
+}
+
+export type ServerVersion = { text: string; updatedAt?: string; status?: string; option?: string | null }
+export async function rebaseConflict(item: OutboxItem, version: ServerVersion) {
+  await transaction(item.userId, "readwrite", ({ items, queue }) => {
+    const current = items.find(i => i.id === item.id)
+    if (stopped || !current?.conflict || current.idempotencyKey !== item.idempotencyKey) throw new Error("変更を読み直してください")
+    const body = JSON.parse(item.body)
+    if (body.document && version.updatedAt) body.document.expected_updated_at = version.updatedAt
+    else if (!body.status || !version.status) throw new Error("最新の状態が必要です")
+    queue.put({ ...current, body: JSON.stringify(body), previousStatus: version.status, previousOption: version.option,
+      idempotencyKey: crypto.randomUUID(), failedAt: undefined, lastError: undefined, conflict: false })
+  })
+}

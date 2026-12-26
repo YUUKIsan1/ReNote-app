@@ -852,7 +852,14 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
       body = await readJsonBody(request, JSON_BODY_MAX_BYTES); if (body instanceof Response) return body;
       const input = body && typeof body === "object" ? (body as { journal_entry?: unknown }).journal_entry : undefined;
       if (!input || typeof input !== "object" || Array.isArray(input)) return errorResponse("bad_request", "param is missing or the value is empty: journal_entry", 400);
-      if (request.method === "POST" && !journalEntry[1]) return json(await run((writer) => writer.createJournalEntry(input as Record<string, unknown>)), 201);
+      if (request.method === "POST" && !journalEntry[1]) {
+        const key = request.headers.get("Idempotency-Key");
+        if (key && key.length > IDEMPOTENCY_KEY_MAX_LENGTH) return errorResponse("bad_request", "Idempotency-Key is too long", 400);
+        if (key) return await run((writer) => writer.createJournalEntryIdempotent(
+          key, { method: "POST", path: pathname, fingerprint: requestFingerprint(input) }, input as Record<string, unknown>,
+        )) as Response;
+        return json(await run((writer) => writer.createJournalEntry(input as Record<string, unknown>)), 201);
+      }
       if (request.method === "PATCH" && journalEntry[1]) return json(await run((writer) => writer.updateJournalEntry(journalEntry[1]!, input as Record<string, unknown>)));
       return errorResponse("not_found", "Not Found", 404);
     } catch (error) { const mapped = migratedReadError(error); if (mapped) return mapped; throw error; }

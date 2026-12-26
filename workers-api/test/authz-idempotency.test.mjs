@@ -205,3 +205,25 @@ test("idempotency_keys: an expired row is overwritten even when the new request 
   await client.query("DELETE FROM memos WHERE user_id = $1::bigint", [owner]);
   await client.query("DELETE FROM idempotency_keys WHERE user_id = $1::bigint", [owner]);
 });
+
+test("journal retry replays the same entry without inserting another row", { skip: !DB_READY }, async t => {
+  const { client } = await makeAuthzDb();
+  t.after(() => client.release());
+  const owner = await seedUser(client, "journal_retry");
+  const writer = new PostgresProjectReader(client, owner);
+  const create = body => {
+    const input = { entry_date: "2026-01-07", mode: "inner", body };
+    return writer.createJournalEntryIdempotent("journal-retry", {
+      method: "POST", path: "/api/v1/journal_entries", fingerprint: requestFingerprint(input),
+    }, input);
+  };
+  const first = await create("test entry");
+  const again = await create("test entry");
+  assert.equal(first.status, 201);
+  assert.equal(again.headers.get("idempotent-replayed"), "true");
+  assert.deepEqual(await first.json(), await again.json());
+  assert.equal((await create("changed")).status, 409);
+  assert.equal(await rowCount(client, "journal_entries", owner), 1);
+  await client.query("DELETE FROM journal_entries WHERE user_id=$1", [owner]);
+  await client.query("DELETE FROM idempotency_keys WHERE user_id=$1", [owner]);
+});

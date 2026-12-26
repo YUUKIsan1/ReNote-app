@@ -38,6 +38,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [hasSession, setHasSession] = useState<boolean | null>(null)
   const [sessionUserId, setSessionUserId] = useState<string | null>(null)
 
+  // Drop private page state on account switches, without remounting on the first session read.
+  const [accountRevision, setAccountRevision] = useState(0)
   const isShelllessPage = isShelllessPath(pathname)
   const isReaderPage = isPublicReaderPath(pathname)
   const showCreateFab =
@@ -50,8 +52,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     let active = true
     const supabase = createSupabaseBrowserClient()
 
+    let displayed: string | null | undefined
     function updateSession(session: Awaited<ReturnType<typeof supabase.auth.getSession>>["data"]["session"]) {
       if (!active) return
+      const next = session?.user.id ?? null
+      if (displayed !== undefined && displayed !== next) setAccountRevision(n => n + 1)
+      displayed = next
       setHasSession(Boolean(session))
       setSessionUserId(session?.user.id ?? null)
     }
@@ -59,10 +65,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     supabase.auth
       .getSession()
       .then(({ data }) => {
-        updateSession(data.session)
+        if (displayed === undefined) updateSession(data.session)
       })
       .catch(() => {
-        updateSession(null)
+        if (displayed === undefined) updateSession(null)
       })
 
     const { data: authListener } = supabase.auth.onAuthStateChange((_event, session) => {
@@ -89,7 +95,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const isGuest = hasSession === false || (isReaderPage && hasSession === null)
 
   return (
-    <GuestGateProvider isGuest={isGuest}>
+    <GuestGateProvider key={accountRevision} isGuest={isGuest}>
       <QuickMemoProvider>
         <OnboardingGate enabled={!isGuest}>
           <NotificationsProvider>
