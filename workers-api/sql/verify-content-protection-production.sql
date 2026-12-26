@@ -1,6 +1,7 @@
 BEGIN READ ONLY;
 WITH expected AS (
   SELECT 'documents' AS rel, unnest(ARRAY['protection_enabled','excerpt_ciphertext','protection_key_version','protected_at']) AS col
+  UNION ALL SELECT 'tasks', 'source_memo_text_redacted'
   UNION ALL SELECT 'memos', unnest(ARRAY['protection_enabled','protection_label','memo_text_ciphertext','protection_key_version','protected_at'])
 )
 SELECT rel, col, c.data_type, c.is_nullable, c.column_default, r.rolname,

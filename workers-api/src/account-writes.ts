@@ -21,7 +21,7 @@ const DEPENDENT_STATEMENTS = [
   "UPDATE focus_sessions SET channel_id = NULL WHERE channel_id IN (SELECT id FROM channels WHERE user_id = $1::bigint)",
   "UPDATE documents SET source_task_id = NULL WHERE source_task_id IN (SELECT id FROM tasks WHERE user_id = $1::bigint)",
   "UPDATE focus_sessions SET task_id = NULL WHERE task_id IN (SELECT id FROM tasks WHERE user_id = $1::bigint)",
-  "UPDATE tasks SET source_memo_id = NULL WHERE source_memo_id IN (SELECT id FROM memos WHERE user_id = $1::bigint)",
+  "UPDATE tasks SET source_memo_id = NULL, source_memo_text_redacted = false WHERE source_memo_id IN (SELECT id FROM memos WHERE user_id = $1::bigint)",
   // SECURITY DEFINER function keeps the writer role append-only on
   // product_events while still letting withdrawal delete the account's rows.
   "SELECT public.delete_product_events_for_user($1::bigint)",

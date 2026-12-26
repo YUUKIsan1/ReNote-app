@@ -1603,6 +1603,9 @@ ALTER TABLE public.memos
   ADD COLUMN protection_key_version smallint,
   ADD COLUMN protected_at timestamptz;
 
+ALTER TABLE public.tasks
+  ADD COLUMN source_memo_text_redacted boolean NOT NULL DEFAULT false;
+
 ALTER TABLE public.documents ADD CONSTRAINT documents_protection_check CHECK (
       (NOT protection_enabled AND excerpt_ciphertext IS NULL AND protection_key_version IS NULL AND protected_at IS NULL)
       OR (protection_enabled AND excerpt='' AND coalesce(excerpt_ciphertext,'')<>'' AND protection_key_version IS NOT NULL

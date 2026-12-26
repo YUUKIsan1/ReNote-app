@@ -195,7 +195,7 @@ export async function deleteMemo(client: PoolClient, userId: string, id: string,
     );
     if (!owned.rows[0]) throw new MemoNotFoundError(id);
     if (owned.rows[0].protection_enabled) requireProtectionAccess(access);
-    await client.query("UPDATE tasks SET source_memo_id = NULL WHERE source_memo_id = $1::bigint", [id]);
+    await client.query("UPDATE tasks SET source_memo_id = NULL, source_memo_text_redacted = false WHERE source_memo_id = $1::bigint", [id]);
     await client.query("DELETE FROM memo_channels WHERE memo_id = $1::bigint", [id]);
     await client.query("DELETE FROM channel_suggestion_rejections WHERE memo_id = $1::bigint", [id]);
     await client.query("DELETE FROM memo_comments WHERE memo_id = $1::bigint", [id]);

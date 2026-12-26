@@ -12,6 +12,10 @@ ALTER TABLE public.memos
   ADD COLUMN IF NOT EXISTS protection_key_version smallint,
   ADD COLUMN IF NOT EXISTS protected_at timestamptz;
 
+-- Record only whether protection removed a nonempty delegation snapshot.
+ALTER TABLE public.tasks
+  ADD COLUMN IF NOT EXISTS source_memo_text_redacted boolean NOT NULL DEFAULT false;
+
 DO $migration$
 DECLARE r text;
 BEGIN
@@ -31,6 +35,7 @@ BEGIN
   END IF;
   FOREACH r IN ARRAY ARRAY['renote_workers_writer','renote_prod_workers_writer'] LOOP
     IF to_regrole(r) IS NOT NULL THEN
+      EXECUTE format('GRANT UPDATE(source_memo_text_redacted) ON public.tasks TO %I',r);
       EXECUTE format('GRANT UPDATE(protection_enabled,excerpt_ciphertext,protection_key_version,protected_at) ON public.documents TO %I',r);
       EXECUTE format('GRANT UPDATE(protection_enabled,protection_label,memo_text_ciphertext,protection_key_version,protected_at) ON public.memos TO %I',r);
     END IF;

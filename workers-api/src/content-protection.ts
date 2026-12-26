@@ -72,12 +72,23 @@ export async function changeProtection(client: PoolClient, userId: string, kind:
         await client.query(`UPDATE documents SET protection_enabled=$3, excerpt_ciphertext=$4, protection_key_version=$5,
           excerpt=$6, protected_at=CASE WHEN $3 THEN now() END, updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2`, params);
       } else {
-        // Delegation also uses the first 36 characters as an automatic task title.
-        if (enabled) await client.query(`UPDATE tasks SET source_memo_text='',
-          title=CASE WHEN title=left($3::text,36) THEN $4 ELSE title END, updated_at=clock_timestamp()
-          WHERE user_id=$1 AND source_memo_id=$2`, [userId, id, row.body, label]);
-        else await client.query(`UPDATE tasks SET source_memo_text=$3, updated_at=clock_timestamp()
-          WHERE user_id=$1 AND source_memo_id=$2 AND source_memo_text=''`, [userId, id, plain]);
+        if (enabled) {
+          // PostgreSQL evaluates SET against the old row. Delegation can use an earlier
+          // suggestion, and the task snapshot and live memo can each have changed since.
+          await client.query(`UPDATE tasks t SET
+            source_memo_text_redacted = t.source_memo_text <> '', source_memo_text = '',
+            title = CASE WHEN t.title IN (
+              left(t.source_memo_text, 36), left(m.memo_text, 36), m.ai_suggestion->>'suggested_title'
+            ) THEN $3 ELSE t.title END,
+            updated_at = clock_timestamp()
+            FROM memos m WHERE m.user_id=$1 AND m.id=$2
+              AND t.user_id=m.user_id AND t.source_memo_id=m.id`, [userId, id, label]);
+        } else {
+          await client.query(`UPDATE tasks SET
+            source_memo_text = CASE WHEN source_memo_text='' THEN $3 ELSE source_memo_text END,
+            source_memo_text_redacted = false, updated_at = clock_timestamp()
+            WHERE user_id=$1 AND source_memo_id=$2 AND source_memo_text_redacted`, [userId, id, plain]);
+        }
         await client.query(`UPDATE memos SET protection_enabled=$3, memo_text_ciphertext=$4, protection_key_version=$5,
           memo_text=$6, protection_label=$7, ai_suggestion='{}'::jsonb, protected_at=CASE WHEN $3 THEN now() END,
           updated_at=clock_timestamp() WHERE user_id=$1 AND id=$2`, [...params, enabled ? label : null]);
