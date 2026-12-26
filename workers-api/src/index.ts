@@ -1,3 +1,4 @@
+import { reviewRange } from "./journal-review.ts";
 import { ProtectionError, requireProtectionAccess } from "./content-protection.ts";
 import { ContentKeyError } from "./content-protection-codec.ts";
 import { RegistrationError, type RegistrationAction } from "./calendar-registrations.ts";
@@ -828,6 +829,16 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
       if (mapped) return mapped;
       throw error;
     }
+  }
+
+  if (pathname === "/api/v1/journal_review" && request.method === "GET") {
+    try {
+      const session = await authenticate(request, env);
+      const range = reviewRange(new URL(request.url).searchParams);
+      const read = (reader: ProjectReader) => reader.journalReview(range);
+      const data = readerFactory ? await read(await readerFactory(env, session)) : await withProjectReader(env, session, read);
+      return json(data, 200, { "cache-control": "private, no-store" });
+    } catch (error) { const mapped = migratedReadError(error); if (mapped) return mapped; throw error; }
   }
 
   const journalEntry = pathname.match(/^\/api\/v1\/journal_entries(?:\/(\d+))?$/);

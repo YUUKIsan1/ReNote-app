@@ -100,3 +100,43 @@ export async function deleteJournalEntry(id: string): Promise<void> {
     method: "DELETE",
   })
 }
+
+export type ReviewPeriod = "week" | "month"
+
+type ProjectCount = { project_id: string | null; project_name: string; completed_count: number }
+type CompletedTask = Omit<ProjectCount, "completed_count"> & { id: string; title: string; completed_on: string }
+
+export type JournalReview = {
+  period: ReviewPeriod
+  from: string
+  to: string
+  time_zone: "Asia/Tokyo"
+  tasks: {
+    completed_count: number
+    truncated: boolean
+    items: CompletedTask[]
+    by_project: ProjectCount[]
+    days: { date: string; completed_count: number }[]
+  }
+  focus: { total_seconds: number; days: { date: string; seconds: number }[] }
+  journal: {
+    entry_count: number
+    recorded_day_count: number
+    days: { date: string; entry_count: number }[]
+    items: (Pick<JournalEntry, "id" | "entry_date" | "mode" | "title"> & { excerpt: string })[]
+    goal_candidates: { date: string; text: string }[]
+  }
+  documents: {
+    created_count: number
+    updated_count: number
+    items: { id: string; title: string; created_in_period: boolean; updated_in_period: boolean; protection_enabled: boolean }[]
+  }
+}
+
+export async function fetchJournalReview(period: ReviewPeriod, anchor: string, owner: string) {
+  const query = new URLSearchParams({ period, anchor })
+  const data = await apiFetchForOwner<{ journal_review: JournalReview }>(
+    `/api/v1/journal_review?${query}`, owner, { cache: "no-store" },
+  )
+  return data.journal_review
+}

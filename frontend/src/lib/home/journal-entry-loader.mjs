@@ -36,7 +36,42 @@ const MOCKS = {
       }
     }
   `,
+  "@/lib/api/documents": `
+    export async function createDocument(input, owner) {
+      const state = globalThis.__journalTest
+      state.documents.push({ input, owner })
+      await state.createGate
+      return { id: "42" }
+    }
+  `,
   "@/lib/api/journal-entries": `
+    export async function fetchJournalReview(period, from) {
+      const state = globalThis.__journalTest
+      state.reviews.push({ period, from })
+      if (state.reviewFailed) throw Error("Unavailable")
+      const day = new Date(from)
+      const count = period === "week" ? 7 : new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth()+1, 0)).getUTCDate()
+      const dates = Array.from({ length: count }, (_, i) => new Date(+day + i*86400000).toISOString().slice(0,10))
+      const example = state.showActivity
+      const project = { project_id: "1", project_name: "Sample" }
+      return {
+        period, from, to: dates.at(-1), time_zone: "Asia/Tokyo",
+        tasks: {
+          completed_count: example ? 1 : 0, truncated: false,
+          items: example ? [{ id: "5", title: "Example task", completed_on: from, ...project }] : [],
+          by_project: example ? [{ ...project, completed_count: 1 }] : [],
+          days: dates.map(date => ({ date, completed_count: Number(example && date === from) })),
+        },
+        focus: { total_seconds: example ? 5400 : 0, days: dates.map(date => ({ date, seconds: example && date === from ? 5400 : 0 })) },
+        journal: {
+          entry_count: example ? 1 : 0, recorded_day_count: example ? 1 : 0,
+          days: dates.map(date => ({ date, entry_count: Number(example && date === from) })),
+          items: example ? [{ id: "1", title: "Heading", entry_date: from, excerpt: "Private journal body" }] : [],
+          goal_candidates: example ? [{ date: from, text: "来週の目標" }] : [],
+        },
+        documents: { created_count: 0, updated_count: 0, items: [] },
+      }
+    }
     export async function fetchJournalEntries() {
       return globalThis.__journalTest.entries.map((entry) => ({ ...entry }))
     }

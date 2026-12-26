@@ -40,6 +40,7 @@ import {
 import { ChannelForbiddenError, ChannelMemberNotFoundError, ChannelNotFoundError, ChannelOrderError, ChannelOwnerRequiredError, ChannelValidationError, addChannelMember, createChannel, deleteChannel, joinOpenChannel, leaveChannel, pinChannel, queryChannel, queryChannelMemos, queryChannelMembers, queryChannels, queryOpenChannels, removeChannelMember, reorderChannels, updateChannel } from "./channels.ts";
 import { ChannelInviteForbiddenError, ChannelInviteNotFoundError, createChannelInvite, deleteChannelInvite, getChannelInvite, getChannelInvitePreview, joinChannelInvite } from "./channel-invites.ts";
 import { JournalReminderPreferenceRequestError, queryJournalReminderPreference, updateJournalReminderPreference } from "./journal-reminder-preferences.ts";
+import { queryJournalReview, type ReviewRange } from "./journal-review.ts";
 import { createJournalEntry, deleteJournalEntry, JournalEntryFilterError, JournalEntryNotFoundError, JournalEntryValidationError, queryJournalEntries, queryJournalEntry, updateJournalEntry } from "./journal-entries.ts";
 import { deletePushSubscription, PushSubscriptionNotFoundError, PushSubscriptionValidationError, queryPushSubscriptions, sendTestPushDeliveries, upsertPushSubscription } from "./push-subscriptions.ts";
 import { createFocusSession, FocusSessionActiveConflictError, FocusSessionInvalidTransitionError, FocusSessionNotFoundError, FocusSessionValidationError, queryFocusSessions, transitionFocusSession } from "./focus-sessions.ts";
@@ -182,6 +183,7 @@ export interface ProjectReader {
   upsertPushSubscription(input: unknown): Promise<unknown>;
   deletePushSubscription(id: string): Promise<void>;
   sendTestPushNotifications(env: Env): Promise<unknown>;
+  journalReview(range: ReviewRange): Promise<unknown>;
   listJournalEntries(input: { date?: string; from?: string; to?: string; mode?: string; summary?: string }): Promise<unknown>;
   getJournalEntry(id: string): Promise<unknown>;
   createJournalEntryIdempotent(key: string, request: IdempotentRequest, input: Record<string, unknown>): Promise<Response>;
@@ -485,6 +487,7 @@ export class PostgresProjectReader implements ProjectReader {
   async updateJournalReminderPreference(input: { enabled?: unknown; time?: unknown }) {
     return updateJournalReminderPreference(this.client, this.userId, input);
   }
+  async journalReview(range: ReviewRange) { return queryJournalReview(this.client, this.userId, range); }
   async listJournalEntries(input: { date?: string; from?: string; to?: string; mode?: string; summary?: string }) {
     return queryJournalEntries(this.client, this.userId, input);
   }

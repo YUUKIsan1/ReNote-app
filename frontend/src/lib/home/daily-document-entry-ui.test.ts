@@ -15,6 +15,10 @@ type Entry = {
 
 type Harness = {
   entries: Entry[]
+  reviews: { period: string; from: string }[]
+  documents: { owner: string; input: { title: string; document_type: string; excerpt: string } }[]
+  showActivity: boolean
+  reviewFailed: boolean
   pushed: string[]
   createGate: Promise<void> | null
   updateGate: Promise<void> | null
@@ -28,7 +32,7 @@ declare global {
 function resetHarness(entries: Entry[] = []) {
   globalThis.__journalTest = {
     entries,
-    pushed: [],
+    pushed: [], reviews: [], documents: [], showActivity: false, reviewFailed: false,
     createGate: null,
     updateGate: null,
     deleteGate: null,
@@ -160,18 +164,18 @@ describe("journal entries and weekly review", () => {
     return button
   }
 
-  it("日付の上の2タブで書きかけの記録を保ったまま週次レビューと往復する", async () => {
+  it("日付の上の2タブで書きかけの記録を保ったままふりかえりと往復する", async () => {
     const unmount = await mount([], "2026-12-15")
     try {
       assert.ok(!document.querySelector('a[href^="/calendar"]'))
       assert.doesNotMatch(document.body.textContent ?? "", /スケジュール/)
       const list = document.querySelector('[role="tablist"][aria-label="ジャーナル表示"]')
       assert.ok(list)
-      assert.deepEqual(Array.from(list.querySelectorAll('[role="tab"]'), el => el.textContent), ["書く", "週次レビュー"])
+      assert.deepEqual(Array.from(list.querySelectorAll('[role="tab"]'), el => el.textContent), ["書く", "ふりかえり"])
       assert.equal(document.querySelectorAll('[aria-label="ジャーナル表示"]').length, 1)
       assert.ok(list.compareDocumentPosition(document.querySelector("h1")!) & Node.DOCUMENT_POSITION_FOLLOWING)
       const write = tab("書く")
-      const review = tab("週次レビュー")
+      const review = tab("ふりかえり")
       assert.equal(write.getAttribute("aria-selected"), "true")
       const heading = document.querySelector("h1")?.textContent
       await act(async () => setNativeValue(field("今日の気づきや考えを、ここに残す"), "下書き"))
@@ -194,7 +198,7 @@ describe("journal entries and weekly review", () => {
     const unmount = await mount()
     try {
       tab("書く").focus()
-      for (const [key, label] of [["ArrowRight", "週次レビュー"], ["ArrowLeft", "書く"], ["End", "週次レビュー"], ["Home", "書く"]]) {
+      for (const [key, label] of [["ArrowRight", "ふりかえり"], ["ArrowLeft", "書く"], ["End", "ふりかえり"], ["Home", "書く"]]) {
         await act(async () => {
           document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }))
         })
@@ -240,7 +244,78 @@ describe("journal entries and weekly review", () => {
     }
   })
 
-  it("週次レビューの記録を開く操作は処理中だけ無効になる", async () => {
+  it("週と月を移動し、表示中の集計から二重タップでも下書きを1件だけ作る", async () => {
+    const unmount = await mount()
+    const state = globalThis.__journalTest
+    state.showActivity = true
+    const click = async (label: string) => {
+      const button = Array.from(document.querySelectorAll("button")).find(el => el.textContent === label || el.getAttribute("aria-label") === label)
+      assert.ok(button, label)
+      await press(button)
+      await settle()
+    }
+    try {
+      await click("ふりかえり")
+      const current = state.reviews.at(-1)!
+      assert.equal(current.period, "week")
+      assert.equal(new Date(current.from).getUTCDay(), 1)
+      await click("前の週")
+      assert.equal(Date.parse(current.from) - Date.parse(state.reviews.at(-1)!.from), 7 * 86400000)
+      await click("今週へ")
+      assert.deepEqual(state.reviews.at(-1), current)
+      await click("月次")
+      const month = state.reviews.at(-1)!
+      assert.equal(month.period, "month")
+      assert.match(month.from, /-01$/)
+      assert.ok(document.querySelectorAll('[aria-label="月の記録状況"] button').length >= 28)
+      await click("前の月")
+      assert.ok(state.reviews.at(-1)!.from < month.from)
+      await click("今月へ")
+      assert.deepEqual(state.reviews.at(-1), month)
+      await click("前の月")
+      const previous = state.reviews.at(-1)!
+      assert.match(document.body.textContent ?? "", /1h 30m/)
+      assert.match(document.body.textContent ?? "", /来週の目標/)
+      const create = Array.from(document.querySelectorAll("button")).find(button => button.textContent?.includes("ふりかえりを Document にする"))
+      assert.ok(create)
+      let finish!: () => void
+      state.createGate = new Promise(resolve => { finish = resolve })
+      await act(async () => { create.click(); create.click() })
+      assert.equal(state.documents.length, 1)
+      assert.equal(create.disabled, true)
+      const { input, owner } = state.documents[0]
+      assert.equal(owner, "journal-reader")
+      assert.equal(input.document_type, "review")
+      assert.ok(input.title.includes(previous.from.slice(0, 7)))
+      assert.match(input.excerpt, /Sample.*Example task.*Heading/s)
+      assert.doesNotMatch(input.excerpt, /Private journal body/)
+      assert.deepEqual(state.pushed, [])
+      await act(async () => finish())
+      assert.deepEqual(state.pushed, ["/documents/42/edit"])
+    } finally {
+      await unmount()
+    }
+  })
+
+  it("ふりかえりの再取得が成功すると空の月・週にも戻れる", async () => {
+    const unmount = await mount()
+    try {
+      globalThis.__journalTest.reviewFailed = true
+      await press(tab("ふりかえり"))
+      await settle()
+      assert.ok(document.querySelector('[role="alert"]'))
+      globalThis.__journalTest.reviewFailed = false
+      const retry = Array.from(document.querySelectorAll("button")).find(button => button.textContent?.includes("もう一度試す"))
+      assert.ok(retry)
+      await press(retry)
+      await settle()
+      assert.match(document.body.textContent ?? "", /今週の記録はまだありません/)
+    } finally {
+      await unmount()
+    }
+  })
+
+  it("ふりかえりの記録を開く操作は処理中だけ無効になる", async () => {
     const { JournalWeeklyReview } = await import("../../components/journal/JournalWeeklyReview.tsx")
     resetHarness()
     const container = document.body.appendChild(document.createElement("div"))
@@ -276,14 +351,14 @@ describe("journal entries and weekly review", () => {
     }
   })
 
-  it("週次レビューから別の日を開くときだけ未保存の編集を確認する", async () => {
+  it("ふりかえりから別の日を開くときだけ未保存の編集を確認する", async () => {
     const unmount = await mount([savedEntry], "2026-10-18")
     try {
       await press(document.querySelector<HTMLButtonElement>('button[aria-label="編集"]')!)
       const editor = document.querySelector("textarea[aria-label='記録の本文']")
       assert.ok(editor instanceof HTMLTextAreaElement)
       await act(async () => setNativeValue(editor, "変更中の記録"))
-      await press(tab("週次レビュー"))
+      await press(tab("ふりかえり"))
       await settle()
       assert.ok(!document.querySelector('[role="alertdialog"]'))
       const day = document.querySelector<HTMLButtonElement>('[aria-label="週の記録状況"] button:nth-child(2)')!
@@ -374,7 +449,7 @@ describe("journal entries and weekly review", () => {
     const save = Array.from(document.querySelectorAll("button")).find((entry) => entry.textContent === "記録する")
     assert.ok(save instanceof HTMLButtonElement)
     await press(save)
-    const review = tab("週次レビュー")
+    const review = tab("ふりかえり")
     await act(async () => review.click())
     assert.equal(review.disabled, true)
     assert.match(document.body.textContent ?? "", /記録を保存しています/)
@@ -431,7 +506,7 @@ describe("journal entries and weekly review", () => {
       assert.ok(confirm)
       await press(confirm)
       await settle()
-      const review = tab("週次レビュー")
+      const review = tab("ふりかえり")
       assert.match(document.body.textContent ?? "", /記録を削除しています/)
       assert.equal(review.disabled, true)
       await act(async () => review.click())

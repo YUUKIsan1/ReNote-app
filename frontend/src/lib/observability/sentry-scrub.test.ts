@@ -42,6 +42,7 @@ describe("sentry scrubber", () => {
   it("drops query strings and hashes and replaces dynamic segments with route names", () => {
     assert.equal(scrubUrl("https://app.example.com/documents/9?token=secret#frag"), "https://app.example.com/documents/[id]")
     assert.equal(scrubUrl("/u/taro@example.com?x=1"), "/u/[username]")
+    assert.equal(scrubUrl("/api/v1/journal_review?period=week&anchor=2024-01-01"), "/api/v1/journal_review")
     assert.equal(scrubUrl("/documents/new"), "/documents/new")
     assert.equal(scrubUrl("/documents/import"), "/documents/import")
     assert.equal(scrubUrl("/not-a-page/private"), "/[unlisted]")

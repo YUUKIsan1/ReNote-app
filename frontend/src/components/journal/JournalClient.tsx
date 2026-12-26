@@ -25,6 +25,7 @@ import {
 import { ApiException, readFreshBrowserSessionUserId, userFacingApiError } from "@/lib/api/client"
 import { useConfirmDialog } from "@/components/common/ConfirmDialogProvider"
 import { GlassHighlight, SelectionLens } from "@/components/glass/Glass"
+import { tokyoDateKey } from "@/lib/me/overview"
 import { JournalWeeklyReview } from "@/components/journal/JournalWeeklyReview"
 import { useJournalReminder } from "@/components/journal/JournalReminderProvider"
 
@@ -80,12 +81,13 @@ function formatElapsedTime(totalSeconds: number) {
 
 const JOURNAL_VIEWS = [
   { id: "write", label: "書く", icon: NotebookPen },
-  { id: "review", label: "週次レビュー", icon: CalendarRange },
+  { id: "review", label: "ふりかえり", icon: CalendarRange },
 ] as const
 
 export function JournalClient({ initialDate }: { initialDate?: string }) {
   const confirm = useConfirmDialog()
   const panelId = useId()
+  const [reviewToday] = useState(() => initialJournalDate(tokyoDateKey(new Date())))
   const [today] = useState(() => startOfDay(new Date()))
   const [view, setView] = useState<"write" | "review">("write")
   const journalReminder = useJournalReminder()
@@ -531,7 +533,15 @@ export function JournalClient({ initialDate }: { initialDate?: string }) {
             onToggleReminder={() => void journalReminder.toggle()}
             reminder={journalReminder.preference}
             reminderMessage={journalReminder.message}
-            today={today}
+            today={reviewToday}
+            confirmLeave={() => {
+              if (!editChanged && !Object.values(drafts).some(d => d.title || d.body)) return Promise.resolve(true)
+              return confirm({
+                title: "書きかけの記録があります",
+                description: "ドキュメントの編集画面に移動すると、未保存の記録は失われます。",
+                confirmLabel: "破棄して移動",
+              })
+            }}
           />
         )}
       </div>
