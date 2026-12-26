@@ -81,7 +81,7 @@ function OfflineItem({ owner, kind, row }: { owner: string; kind: Kind; row: Rec
       const data = task ? { status: value } : { document: { excerpt: value, expected_updated_at: row.updated_at } }
       const before = task ? { status: String(row.status), status_option: row.status_option as { id: string } | null } : undefined
       await queuePatch(owner, {
-        path: `/api/v1/${kind}/${row.id}${task ? "/transition" : ""}`,
+        path: task ? `/api/v1/tasks/${row.id}/transition` : `/api/v1/documents/${row.id}`,
         method: "PATCH", body: JSON.stringify(data), idempotencyKey: crypto.randomUUID(),
       }, before)
       notifyOutboxChanged()

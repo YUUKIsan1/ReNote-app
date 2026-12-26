@@ -178,8 +178,7 @@ export async function remember(owner: string, path: string, data: unknown, metho
 }
 
 function overlay(record: RecordData, kind: Kind, items: OutboxItem[]): RecordData {
-  const path = "/api/v1/" + kind + "/" + record.id + (kind === "tasks" ? "/transition" : "")
-  const pending = items.find(i => i.path === path && i.method === "PATCH")
+  const pending = items.find(i => i.method === "PATCH" && i.path === "/api/v1/" + kind + "/" + record.id + (kind === "tasks" ? "/transition" : ""))
   if (!pending || record.locked) return record
   const body = JSON.parse(pending.body)
   return kind === "documents"

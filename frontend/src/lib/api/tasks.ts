@@ -203,12 +203,11 @@ export async function transitionTask(id: string, status: TaskStatus, statusOptio
   return mutateTask(async () => {
     const path = `/api/v1/tasks/${id}/transition`
     const body = JSON.stringify({ status, status_option_id: statusOptionId, scheduled_at: scheduledAt })
-    const request = { method: "PATCH", body }
     const send = (_key: string, owner: string | null) => owner
-      ? apiFetchForOwner<{ task: Task }>(path, owner, request)
-      : apiFetch<{ task: Task }>(path, request)
+      ? apiFetchForOwner<{ task: Task }>(path, owner, { method: "PATCH", body })
+      : apiFetch<{ task: Task }>(path, { method: "PATCH", body })
     try {
-      const data = await createWithOfflineQueue({ ...request, path }, send, {
+      const data = await createWithOfflineQueue({ method: "PATCH", body, path: path }, send, {
         enqueue: (owner, item) => queuePatch(owner, item, previous),
       })
       return data.task

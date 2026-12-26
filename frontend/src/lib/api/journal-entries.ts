@@ -66,10 +66,10 @@ export async function createJournalEntry(input: JournalEntryInput): Promise<Jour
   const body = JSON.stringify({ journal_entry: input })
   let pending: JournalEntry | undefined
   try {
-    const data = await createWithOfflineQueue({ method: "POST", path, body }, (key, owner) => {
-      const request = { method: "POST", body, headers: { "Idempotency-Key": key } }
-      return owner ? apiFetchForOwner<{ journal_entry: JournalEntry }>(path, owner, request)
-        : apiFetch<{ journal_entry: JournalEntry }>(path, request)
+    const data = await createWithOfflineQueue({ method: "POST", path: path, body }, (key, owner) => {
+      const headers = { "Idempotency-Key": key }
+      return owner ? apiFetchForOwner<{ journal_entry: JournalEntry }>(path, owner, { method: "POST", body, headers })
+        : apiFetch<{ journal_entry: JournalEntry }>(path, { method: "POST", body, headers })
     }, {
       enqueue: async (owner, item) => {
         await enqueueOutbox(owner, item)

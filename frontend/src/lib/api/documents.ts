@@ -66,17 +66,17 @@ export async function createDocument(input: CreateDocumentInput, expectedUserId?
 
 export async function updateDocument(id: string, input: UpdateDocumentInput, expectedUserId?: string, allowOffline = false): Promise<DocumentDetail> {
   const path = `/api/v1/documents/${encodeURIComponent(id)}`
-  const request = { method: "PATCH", body: JSON.stringify({ document: input }) }
+  const body = JSON.stringify({ document: input })
   try {
     const data = expectedUserId !== undefined
-      ? await apiFetchForOwner<{ document: DocumentDetail }>(path, expectedUserId, request)
-      : await apiFetch<{ document: DocumentDetail }>(path, request)
+      ? await apiFetchForOwner<{ document: DocumentDetail }>(path, expectedUserId, { method: "PATCH", body })
+      : await apiFetch<{ document: DocumentDetail }>(path, { method: "PATCH", body })
     notifyDocumentsChanged()
     return data.document
   } catch (error) {
     if (!allowOffline || !expectedUserId || !input.expected_updated_at || !isQueueableSendFailure(error)
         || await readFreshBrowserSessionUserId() !== expectedUserId) throw error
-    await queuePatch(expectedUserId, { ...request, path, idempotencyKey: crypto.randomUUID() })
+    await queuePatch(expectedUserId, { method: "PATCH", body, path, idempotencyKey: crypto.randomUUID() })
     window.dispatchEvent(new Event("renote-outbox-changed"))
     throw new QueuedOfflineError()
   }
