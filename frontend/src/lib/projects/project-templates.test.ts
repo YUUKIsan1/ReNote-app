@@ -1,0 +1,130 @@
+import assert from "node:assert/strict"
+import { mkdtempSync, rmSync } from "node:fs"
+import { createRequire } from "node:module"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { after, test } from "node:test"
+import { fileURLToPath } from "node:url"
+import { build, stop } from "esbuild"
+import { Window } from "happy-dom"
+import { isPublicReaderPath } from "../auth/redirects.ts"
+import { isShelllessPath } from "../app-shell-paths.ts"
+import { isAppSurfacePath } from "../pwa/update-prompt-gate.ts"
+import { normalizeRoutePath, redactText } from "../observability/sentry-scrub.ts"
+
+const slug = "a".repeat(24)
+const path = `/t/${slug}`
+const frontend = fileURLToPath(new URL("../../../", import.meta.url))
+const dir = mkdtempSync(join(tmpdir(), "renote-templates-"))
+const outfile = join(dir, "fixture.cjs")
+const win = new Window({ url: "https://example.test" + path })
+after(() => {
+  stop()
+  win.happyDOM.close()
+  rmSync(dir, { recursive: true, force: true })
+})
+for (const key of ["document", "navigator", "HTMLElement", "Element", "Node", "Event", "MouseEvent"])
+  Object.defineProperty(globalThis, key, { value: win[key], configurable: true })
+Object.assign(globalThis, { window: win, IS_REACT_ACT_ENVIRONMENT: true })
+
+const req = createRequire(import.meta.url)
+const mocks = {
+  "next/navigation": "export const useRouter = () => ({ replace: url => window.destination = url })",
+  "@/lib/supabase/client": `export const createSupabaseBrowserClient = () => ({ auth: {
+    onAuthStateChange(callback) {
+      window.login = () => callback("SIGNED_IN", { user: { id: "reader" } })
+      callback("INITIAL_SESSION", null)
+      return { data: { subscription: { unsubscribe() {} } } }
+    }
+  } })`,
+  "@/lib/api/client": `export class ApiException extends Error {}
+    export const apiFetchForOwner = (...args) => window.copy(...args)
+    export const apiFetch = (...args) => window.api(...args)`,
+}
+await build({
+  absWorkingDir: frontend, outfile, platform: "node", jsx: "automatic", bundle: true,
+  stdin: { resolveDir: frontend, loader: "tsx", contents: `
+    export { act, createElement } from "react"
+    export { createRoot } from "react-dom/client"
+    export { TemplateEditor } from "./src/components/templates/TemplateEditor"
+    export { PublicTemplatePage } from "./src/components/templates/PublicTemplatePage"
+  ` },
+  plugins: [{ name: "template-fixture", setup(b) {
+    b.onResolve({ filter: /^(?:react|react-dom)(?:\/.*)?$/ }, a => ({ path: req.resolve(a.path), external: true }))
+    b.onResolve({ filter: /.*/ }, a => Object.hasOwn(mocks, a.path) ? { path: a.path, namespace: "mock" } : undefined)
+    b.onLoad({ filter: /.*/, namespace: "mock" }, a => ({ contents: mocks[a.path], loader: "tsx", resolveDir: frontend }))
+  } }],
+})
+const { act, createElement, createRoot, TemplateEditor, PublicTemplatePage } = req(outfile)
+const template = {
+  title: "公開パック", description: "紹介文", tags: ["動画"], author: { display_name: "作成者", username: "author" },
+  clone_count: 3, snapshot: {
+    tasks: [{ title: "準備", description: "手順" }],
+    documents: [{ title: "台本", body: "**本文** <script>alert(0)</script>", document_type: "draft" }],
+    ai_prompts: [{ title: "質問", prompt: "構成を考える" }],
+  },
+}
+
+test("the share link is public, shellless, free of update prompts and redacted in diagnostics", () => {
+  assert.ok(isPublicReaderPath(path))
+  assert.ok(isShelllessPath(path))
+  assert.equal(isAppSurfacePath(path), false)
+  assert.equal(normalizeRoutePath(path), "/t/[slug]")
+  assert.equal(normalizeRoutePath("/api/v1/public/templates/" + slug + "/clone"), "/api/v1/public/templates/[slug]/clone")
+  assert.ok(!redactText(encodeURIComponent(path)).includes(slug))
+})
+
+test("guests return to the same preview and signing in never clones without a tap", async () => {
+  const root = createRoot(document.body)
+  const copies = []
+  win.copy = async (...args) => { copies.push(args); return { project_id: "99" } }
+  await act(async () => root.render(createElement(PublicTemplatePage, { template, slug, returning: true })))
+  const link = document.querySelector("footer a")
+  assert.equal(new URL(link.href).searchParams.get("next"), path + "?auto_clone=1")
+  for (const text of ["公開パック","紹介文","#動画","作成者","@author","3 回複製","準備","手順","台本","構成を考える"])
+    assert.ok(document.body.textContent.includes(text), text)
+  assert.equal(document.querySelector("strong")?.textContent,"本文")
+  assert.equal(document.querySelector("script"),null)
+  await act(async () => win.login())
+  assert.equal(copies.length,0)
+  const button = document.querySelector("footer button")
+  await act(async () => { button.click(); button.click() })
+  assert.equal(copies.length,1)
+  assert.ok(copies[0][2].headers["Idempotency-Key"])
+  assert.equal(win.destination,"/projects/99")
+  await act(async () => root.unmount())
+})
+
+test("owner selection excludes protected documents, sheets and posts and requires confirmation", async () => {
+  const root = createRoot(document.body)
+  const writes = []
+  win.api = async (url, init) => {
+    if (init.method === "POST") return { ...template, version:"preview" }
+    if (init.method === "PUT") {
+      writes.push(JSON.parse(init.body))
+      return { ...template, is_published: true, public_slug: slug }
+    }
+    return {
+      template: null, tasks: [{id:"11",title:"準備"}],
+      documents: ["protected","sheet","post"].map((reason,i) => ({
+        id:String(i+1),title:reason,eligible:false,ineligible_reason:reason,
+      })),
+    }
+  }
+  await act(async () => root.render(createElement(TemplateEditor, { projectId:"42", name:"公開パック", close() {} })))
+  assert.equal(document.querySelectorAll("input:disabled").length,3)
+  for (const reason of ["暗号化保護中のため含められません","シート形式は含められません","Post は含められません"])
+    assert.ok(document.body.textContent.includes(reason))
+  await act(async () => document.querySelector(".action-primary").click())
+  const publish = document.querySelector(".action-primary")
+  assert.ok(publish.disabled)
+  assert.equal(writes.length,0)
+  await act(async () => document.querySelector("input[type=checkbox]").click())
+  await act(async () => publish.click())
+  assert.deepEqual(writes[0].task_ids,["11"])
+  assert.deepEqual(writes[0].document_ids,[])
+  assert.equal(writes[0].version,"preview")
+  assert.ok(!("snapshot" in writes[0]))
+  assert.ok(document.body.textContent.includes(path))
+  await act(async () => root.unmount())
+})

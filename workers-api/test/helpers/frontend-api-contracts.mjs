@@ -30,6 +30,7 @@ export function collectFrontendApiContracts(root) {
         if (literals.length) return [...new Set(literals)];
       }
       if (prefix === '/api/v1/events/') return ['ExampleEventToken1234567'];
+      if (prefix === '/api/v1/public/templates/' || prefix === '/api/v1/project-templates/') return ['a'.repeat(24)];
       return [prefix.startsWith('/api/v1/bot/') ? '11111111-1111-4111-8111-111111111111' : '42'];
     }
     function render(node, prefix = '') {

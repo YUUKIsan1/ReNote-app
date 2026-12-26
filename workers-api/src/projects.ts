@@ -1,3 +1,4 @@
+import { projectTemplate, TemplateError, type TemplateAction } from "./project-templates.ts";
 import { readDocumentRevisions, restoreDocumentRevision } from "./document-revisions.ts";
 import { changeProtection, listProtected, ProtectionError, type ProtectionAccess } from "./content-protection.ts";
 import { ContentKeyError, type ContentKind } from "./content-protection-codec.ts";
@@ -144,6 +145,7 @@ export interface ProjectReader {
   calendar(params: { startAt?: string; endAt?: string; projectId?: string }): Promise<unknown>;
   createCalendarList(input: Record<string, unknown>): Promise<unknown>;
   updateCalendarList(id: string, input: Record<string, unknown>): Promise<unknown>;
+  projectTemplate(action: TemplateAction): Promise<unknown>;
   eventRegistration(action: RegistrationAction): Promise<unknown>;
   calendarMemos(target: CalendarMemoTarget, input?: unknown): Promise<unknown>;
   shareCalendar(request: CalendarShareRequest): Promise<unknown>;
@@ -411,6 +413,7 @@ export class PostgresProjectReader implements ProjectReader {
   }
   async createCalendarList(input: Record<string, unknown>) { return createCalendarList(this.client, this.userId, input); }
   async updateCalendarList(id: string, input: Record<string, unknown>) { return updateCalendarList(this.client, this.userId, id, input); }
+  async projectTemplate(action: TemplateAction) { return projectTemplate(this.client, this.userId, action); }
   async eventRegistration(action: RegistrationAction) { return eventRegistration(this.client, this.userId, action); }
   async calendarMemos(target: CalendarMemoTarget, input?: unknown) { return calendarMemos(this.client, this.userId, target, input); }
   async shareCalendar(request: CalendarShareRequest) { return shareCalendar(this.client, this.userId, request); }
@@ -891,29 +894,34 @@ export class PostgresProjectReader implements ProjectReader {
   }
 }
 
+export async function insertProjectInTransaction(client: PoolClient, userId: string, input: ProjectCreateInput) {
+  const name = input.name == null ? "" : String(input.name).trim();
+  if (!name) throw new ProjectValidationError("Name can't be blank", { name: ["can't be blank"] });
+  const inserted = await client.query(
+    `INSERT INTO projects (user_id, name, description, outcome, last_activity_at, created_at, updated_at)
+     VALUES ($1::bigint, $2, $3, $4, NOW(), NOW(), NOW()) RETURNING id::text`,
+    [userId, name, String(input.description ?? ""), String(input.outcome ?? "")],
+  );
+  const projectId = inserted.rows[0].id as string;
+  const values: unknown[] = [];
+  const rows = DEFAULT_STATUS_OPTIONS.map((option, position) => {
+    const offset = values.length;
+    values.push(projectId, option.key, option.name, option.category, option.color, option.canonical, position);
+    return `($${offset + 1}::bigint, $${offset + 2}, $${offset + 3}, $${offset + 4}, $${offset + 5}, $${offset + 6}, $${offset + 7}, NOW(), NOW())`;
+  });
+  await client.query(
+    `INSERT INTO project_status_options
+      (project_id, key, name, category, color, canonical_status, position, created_at, updated_at)
+     VALUES ${rows.join(", ")}`,
+    values,
+  );
+  return projectId;
+}
+
 export async function createProject(client: PoolClient, userId: string, input: ProjectCreateInput) {
   await client.query("BEGIN");
   try {
-    const name = input.name == null ? "" : String(input.name).trim();
-    if (!name) throw new ProjectValidationError("Name can't be blank", { name: ["can't be blank"] });
-    const inserted = await client.query(
-      `INSERT INTO projects (user_id, name, description, outcome, last_activity_at, created_at, updated_at)
-       VALUES ($1::bigint, $2, $3, $4, NOW(), NOW(), NOW()) RETURNING id::text`,
-      [userId, name, String(input.description ?? ""), String(input.outcome ?? "")],
-    );
-    const projectId = inserted.rows[0].id as string;
-    const values: unknown[] = [];
-    const rows = DEFAULT_STATUS_OPTIONS.map((option, position) => {
-      const offset = values.length;
-      values.push(projectId, option.key, option.name, option.category, option.color, option.canonical, position);
-      return `($${offset + 1}::bigint, $${offset + 2}, $${offset + 3}, $${offset + 4}, $${offset + 5}, $${offset + 6}, $${offset + 7}, NOW(), NOW())`;
-    });
-    await client.query(
-      `INSERT INTO project_status_options
-        (project_id, key, name, category, color, canonical_status, position, created_at, updated_at)
-       VALUES ${rows.join(", ")}`,
-      values,
-    );
+    const projectId = await insertProjectInTransaction(client, userId, input);
     const payload = await new PostgresProjectReader(client, userId).show(projectId);
     await client.query("COMMIT");
     await emitProductEvent(client, userId, "project_created", { project_id: String(projectId) });
@@ -1262,7 +1270,7 @@ export async function withProjectWriter<T>(env: Env, session: AuthenticatedSessi
     } finally { client.release(); }
   } catch (error) {
     if (error instanceof ProtectionError || error instanceof ContentKeyError || error instanceof SheetUnavailableError || error instanceof SheetConflictError || error instanceof AccountWithdrawnError || error instanceof RejoinRequiredError || error instanceof UserNotProvisionedError || error instanceof ProjectNotFoundError || error instanceof ProjectForbiddenError
-      || error instanceof RegistrationError || error instanceof CalendarMemoError || error instanceof CalendarSharingError || error instanceof CalendarListNotFoundError || error instanceof CalendarListValidationError
+      || error instanceof TemplateError || error instanceof RegistrationError || error instanceof CalendarMemoError || error instanceof CalendarSharingError || error instanceof CalendarListNotFoundError || error instanceof CalendarListValidationError
       || error instanceof CalendarEventNotFoundError || error instanceof CalendarEventValidationError
       || error instanceof CalendarParticipantNotFoundError || error instanceof CalendarResponseRequestError
       || error instanceof ProjectBoardOrderError
@@ -1304,7 +1312,7 @@ export async function withAnonymousProjectReader<T>(env: Env, fn: (reader: Proje
       return await fn(new PostgresProjectReader(client, ""));
     } finally { client.release(); }
   } catch (error) {
-    if (error instanceof RegistrationError || error instanceof ProjectInviteNotFoundError || error instanceof ChannelInviteNotFoundError
+    if (error instanceof TemplateError || error instanceof RegistrationError || error instanceof ProjectInviteNotFoundError || error instanceof ChannelInviteNotFoundError
       || error instanceof PublicPostNotFoundError || error instanceof PublicProfileNotFoundError
       || error instanceof PeopleInviteNotFoundError) throw error;
     throw new DatabaseUnavailableError();

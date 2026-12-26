@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState } from "react"
 import { Link2, Settings2, X } from "lucide-react"
+import { TemplateEditor } from "@/components/templates/TemplateEditor"
 import { ProjectSettings } from "@/components/projects/ProjectSettings"
 import { ProjectStatusSettings } from "@/components/projects/ProjectStatusSettings"
 
@@ -18,6 +19,7 @@ export function ProjectManageMenu({
   onInvite: () => void
   projectId: string
 }) {
+  const [publishing, setPublishing] = useState(false)
   const [open, setOpen] = useState(false)
   const dialogRef = useRef<HTMLDivElement>(null)
   const menuId = useId()
@@ -53,6 +55,7 @@ export function ProjectManageMenu({
         <Settings2 aria-hidden className="h-4 w-4" />
         設定
       </button>
+      {publishing && <TemplateEditor key={projectId} projectId={projectId} name={displayName} close={() => setPublishing(false)} />}
       {open && (
         <div
           aria-labelledby={`${menuId}-title`}
@@ -63,7 +66,7 @@ export function ProjectManageMenu({
           role="dialog"
         >
           <section
-            className="w-full max-w-lg rounded-xl border border-border-default bg-card p-5 shadow-2xl"
+            className="max-h-[90dvh] w-full max-w-lg overflow-y-auto overscroll-contain rounded-xl border border-border-default bg-card p-5 shadow-2xl"
             id={menuId}
             onClick={(event) => event.stopPropagation()}
             onMouseDown={(event) => event.stopPropagation()}
@@ -86,6 +89,12 @@ export function ProjectManageMenu({
             </header>
 
             <div className="mt-5 space-y-3">
+              <button className="action-secondary w-full" type="button" onClick={() => {
+                setOpen(false)
+                setPublishing(true)
+              }}>
+                テンプレートとして公開
+              </button>
               <ProjectSettings embedded initialName={displayName} onNameChange={onNameChange} projectId={projectId} />
 
               <section className="rounded-lg border border-border-default bg-primary/40 p-3">
