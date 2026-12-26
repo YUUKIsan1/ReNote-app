@@ -42,6 +42,12 @@ jobs:
 
       - run: pnpm install --filter renote-app --filter @renote/workers-api --frozen-lockfile --ignore-scripts
 
+      - name: Check repository contracts
+        run: bin/check
+
+      - name: Test and type-check Workers
+        run: bin/check-workers
+
       - name: Prepare isolated staging wrangler config
         env:
           STAGING_WRANGLER_CONFIG: ${{ secrets.STAGING_WRANGLER_CONFIG }}
@@ -49,13 +55,23 @@ jobs:
         run: |
           node -e '
             const fs = require("node:fs");
+            const path = require("node:path");
             const raw = process.env.STAGING_WRANGLER_CONFIG;
             if (!raw) throw new Error("STAGING_WRANGLER_CONFIG secret is missing");
-            const cfg = JSON.parse(raw);
+            let cfg;
+            try {
+              cfg = JSON.parse(raw);
+            } catch {
+              throw new Error("STAGING_WRANGLER_CONFIG must be valid JSON");
+            }
             if (cfg.name !== "renote-api-staging") {
               throw new Error("Refusing to deploy: config name must be renote-api-staging");
             }
-            fs.writeFileSync(process.env.STAGING_CONFIG_PATH, JSON.stringify(cfg, null, 2));
+            // Wrangler resolves main relative to the config, which lives in runner.temp.
+            if (typeof cfg.main === "string" && cfg.main && !path.isAbsolute(cfg.main)) {
+              cfg.main = path.resolve(process.cwd(), "workers-api", cfg.main);
+            }
+            fs.writeFileSync(process.env.STAGING_CONFIG_PATH, JSON.stringify(cfg, null, 2), { mode: 0o600 });
           '
 
       - name: Resolve pinned Wrangler version

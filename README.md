@@ -16,7 +16,11 @@ pnpm -C frontend build
 pnpm -C frontend dev
 ```
 
-フロントエンドは localhost のポート3000で起動します。ログインとAPI接続には別途サービス設定が必要です。実環境へのデプロイ処理や認証情報は含めていません。Google カレンダー連携では、Google に登録したコールバックと Worker のリダイレクト設定を各環境で一致させてください。
+フロントエンドは localhost のポート3000で起動します。ログインとAPI接続には別途サービス設定が必要です。Google カレンダー連携では、Google に登録したコールバックと Worker のリダイレクト設定を各環境で一致させてください。
+
+## 検証環境へのデプロイ
+
+Workers は、対象の変更が `integration/prod-phase2` にマージされると、検査の成功後に GitHub の `staging` 環境のシークレットを使って検証環境（STG）にのみ自動デプロイされます。対象ファイルは [STG デプロイのワークフロー](.github/workflows/deploy-workers-staging.yml) の `paths` を参照してください。本番環境へのデプロイ権限や設定はこのリポジトリに含めません。
 
 ## 認可とデータベース
 
