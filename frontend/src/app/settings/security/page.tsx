@@ -4,6 +4,7 @@ import { useEffect, useState } from "react"
 import Link from "next/link"
 import { ChevronRight, LockKeyhole } from "lucide-react"
 import { ChannelScreenHeader } from "@/components/channels/ChannelScreenHeader"
+import { AppLockSettings } from "@/components/security/AppLockSettings"
 import { RetryLabel } from "@/components/common/ActionFeedback"
 import { SheetOwner as PrivateOwner } from "@/components/sheets/SheetOwner"
 import { apiFetchForOwner } from "@/lib/api/client"
@@ -28,6 +29,7 @@ function ProtectedList({ owner }: { owner: string }) {
   }, [owner, revision])
   return <main className="mx-auto w-full max-w-3xl px-5 py-6 sm:py-8">
     <ChannelScreenHeader backHref="/settings" backLabel="設定" title="セキュリティ" />
+    <AppLockSettings owner={owner} />
     <h2 className="mt-8 font-semibold text-text-primary">保護中のドキュメント・メモ</h2>
     <p className="mt-2 text-sm leading-6 text-text-secondary">本文は暗号化されています。認証アプリで確認すると、10分間開けます。</p>
     <div className="mt-5">
