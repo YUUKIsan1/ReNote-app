@@ -1,3 +1,4 @@
+import { recordDocumentRevision } from "./document-revisions.ts";
 import { ProtectionError, protectionExpiry, requireProtectionAccess, type ProtectionAccess } from "./content-protection.ts";
 import { CONTENT_KEY_VERSION, decryptContent, encryptContent } from "./content-protection-codec.ts";
 import type { PoolClient, QueryResultRow } from "pg";
@@ -239,7 +240,7 @@ function hasOwn(input: DocumentUpdateInput, key: keyof DocumentUpdateInput): boo
   return Object.prototype.hasOwnProperty.call(input, key);
 }
 
-function expectedDocumentVersion(input: DocumentUpdateInput): string | undefined {
+export function expectedDocumentVersion(input: DocumentUpdateInput): string | undefined {
   if (!hasOwn(input, "expected_updated_at")) return undefined;
   const raw = input.expected_updated_at;
   const date = typeof raw === "string" ? new Date(raw) : new Date(NaN);
@@ -327,6 +328,10 @@ export async function updateDocument(client: PoolClient, userId: string, documen
       String(projectId ?? "") !== String(current.project_id ?? "");
     const saveKind = contentChanged ? "content" : metadataChanged ? "metadata" : null;
 
+    if (!current.protection_enabled && current.content_format !== "sheet"
+      && (title !== current.title || excerpt !== current.excerpt)) {
+      await recordDocumentRevision(client, userId, documentId, "manual");
+    }
     const body = protectedEdit
       ? await encryptContent(access?.secret, { kind: "document", userId, id: String(current.id) }, excerpt)
       : excerpt;

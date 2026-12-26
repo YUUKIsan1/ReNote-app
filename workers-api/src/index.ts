@@ -1454,6 +1454,36 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
     }
   }
 
+  const revisionList = pathname.match(/^\/api\/v1\/documents\/(\d+)\/revisions$/);
+  const revisionDetail = pathname.match(/^\/api\/v1\/documents\/(\d+)\/revisions\/(\d+)$/);
+  const revisionRestore = pathname.match(/^\/api\/v1\/documents\/(\d+)\/revisions\/(\d+)\/restore$/);
+  const revision = revisionList ?? revisionDetail ?? revisionRestore;
+  if (revision) {
+    const privateError = (response: Response) => {
+      response.headers.set("cache-control", "private, no-store");
+      return response;
+    };
+    try {
+      const session = await authenticate(request, env);
+      if (request.method !== (revisionRestore ? "POST" : "GET")) return privateError(errorResponse("not_found", "Not Found", 404));
+      if (revisionRestore) {
+        const body = await readJsonBody(request, 1024);
+        if (body instanceof Response) return privateError(body);
+        const expected = (body as { expected_updated_at?: unknown } | null)?.expected_updated_at;
+        const write = (writer: ProjectReader) => writer.restoreDocumentRevision(revisionRestore[1]!, revisionRestore[2]!, expected);
+        const data = readerFactory ? await write(await readerFactory(env, session)) : await withProjectWriter(env, session, write);
+        return json(data, 200, PRIVATE_CONTENT);
+      }
+      const read = (reader: ProjectReader) => reader.getDocumentRevisions(revision[1]!, revision[2]);
+      const data = readerFactory ? await read(await readerFactory(env, session)) : await withProjectReader(env, session, read);
+      return json(data, 200, PRIVATE_CONTENT);
+    } catch (error) {
+      const mapped = migratedReadError(error);
+      if (mapped) return privateError(mapped);
+      throw error;
+    }
+  }
+
   const handlesDocumentRoute = request.method === "GET"
     || (request.method === "POST" && pathname === "/api/v1/documents")
     || (request.method === "POST" && /^\/api\/v1\/documents\/\d+\/publish$/.test(pathname))

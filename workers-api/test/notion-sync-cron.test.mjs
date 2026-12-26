@@ -18,7 +18,7 @@ function fakeClient(ciphertext, extra = {}) {
         if (userId === "9") throw new Error("db write failed for user 9");
         return { rows: [{ access_token_ciphertext: ciphertext, database_id: "db", sync_enabled: true }] };
       }
-      if (text.startsWith("SELECT id::text")) return { rows: [] };
+      if (["BEGIN","COMMIT","ROLLBACK"].includes(text) || text.startsWith("SELECT id::text")) return { rows: [] };
       if (text.startsWith("INSERT INTO documents")) return { rows: [{ id: "9" }] };
       if (text.startsWith("UPDATE notion_connections")) return { rows: [] };
       throw new Error(`unexpected SQL: ${text}`);

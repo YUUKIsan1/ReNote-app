@@ -1,3 +1,4 @@
+import { revisionDiff } from "./revision-diff.ts"
 import assert from "node:assert/strict"
 import { after, test } from "node:test"
 import { createRequire } from "node:module"
@@ -18,24 +19,24 @@ const mocks = {
   "@/components/bot/BotRequestPanel": "import React from 'react';export function BotRequestPanel({section,onSectionChange}){return React.createElement('section',{'aria-label':'この項目のBot依頼'},React.createElement('button',{type:'button',onClick:()=>onSectionChange?.('request')},'依頼する'),React.createElement('button',{type:'button',onClick:()=>onSectionChange?.('history')},'履歴一覧'),React.createElement('p',null,section==='history'?'このDocumentの依頼履歴':'依頼フォーム'))}",
   "@/components/markdown/MarkdownContent": "import React from'react';export const MarkdownContent=({markdown})=>React.createElement('div',null,markdown)",
   "@/hooks/useDocumentWikiLinks": "export const useDocumentWikiLinks=()=>undefined",
-  "@/lib/pwa/online-status": "export const useIsOffline=()=>false",
+  "@/lib/pwa/online-status": "export const useIsOffline=()=>Boolean(globalThis.__mdExport.offline)",
   "@/components/reading/ReadingMode": "export const ReadingToc=()=>null;export const useReadingChrome=()=>{}",
-  "@/components/common/ConfirmDialogProvider": "export const useConfirmDialog=()=>async()=>false",
+  "@/components/common/ConfirmDialogProvider": "export const useConfirmDialog=()=>async opts=>globalThis.__mdExport.confirm?.(opts)??false",
   "@/components/documents/DocumentRemainingTasksPanel": "export const DocumentRemainingTasksPanel=()=>null",
   "@/components/documents/SlidePreview": "import React from 'react';export const SlidePreview=()=>React.createElement('p',null,'スライド')",
   "@/lib/api/notion-integration": "export const fetchNotionConnection=()=>{throw Error('unexpected Notion connection')};export const pushNotionDocument=fetchNotionConnection",
   "@/lib/last-visited": "export const dropVisitedEntity=()=>{};export const recordEntityVisit=()=>{}",
   "@/lib/product-events": "export const trackProjectRevisited=()=>{}",
 }
-await build({absWorkingDir:frontend,outfile:join(dir,"fixture.cjs"),platform:"node",format:"cjs",bundle:true,logLevel:"silent",stdin:{resolveDir:frontend,loader:"tsx",contents:"export{act,createElement}from'react';export{createRoot}from'react-dom/client';export{ContentProtection}from'./src/components/security/ContentProtection';export{default as SecurityPage}from'./src/app/settings/security/page';export{DocumentDetailClient}from'./src/components/documents/DocumentDetailClient'"},plugins:[{name:"fixture",setup(b){
+await build({absWorkingDir:frontend,outfile:join(dir,"fixture.cjs"),platform:"node",format:"cjs",bundle:true,logLevel:"silent",stdin:{resolveDir:frontend,loader:"tsx",contents:"export{ApiException}from'@/lib/api/client';export{act,createElement}from'react';export{createRoot}from'react-dom/client';export{ContentProtection}from'./src/components/security/ContentProtection';export{default as SecurityPage}from'./src/app/settings/security/page';export{DocumentDetailClient}from'./src/components/documents/DocumentDetailClient'"},plugins:[{name:"fixture",setup(b){
   b.onResolve({filter:/^(react|react-dom)(\/.*)?$/},a=>({path:req.resolve(a.path),external:true}))
   b.onResolve({filter:/.*/},a=>Object.hasOwn(mocks,a.path)?{path:a.path,namespace:"mock"}:undefined)
   b.onLoad({filter:/.*/,namespace:"mock"},a=>({contents:mocks[a.path],loader:"js"}))
 }}]})
 const win = new Window({url:"https://app.example/documents/1"})
-for(const key of ["window","document","navigator","localStorage","HTMLElement","Event","CustomEvent","Node"])Object.defineProperty(globalThis,key,{configurable:true,value:key==="window"?win:win[key]})
+for(const key of ["window","document","navigator","localStorage","Element","HTMLElement","Event","CustomEvent","Node"])Object.defineProperty(globalThis,key,{configurable:true,value:key==="window"?win:win[key]})
 globalThis.IS_REACT_ACT_ENVIRONMENT=true
-const {act,createElement,createRoot,DocumentDetailClient,SecurityPage,ContentProtection}=req(join(dir,"fixture.cjs"))
+const {ApiException,act,createElement,createRoot,DocumentDetailClient,SecurityPage,ContentProtection}=req(join(dir,"fixture.cjs"))
 after(()=>{stop();win.happyDOM.close();rmSync(dir,{recursive:true,force:true})})
 function deferred(){let resolve;const promise=new Promise(r=>{resolve=r});return{promise,resolve}}
 async function fixture(t,configure=()=>{}){
@@ -166,7 +167,7 @@ test("locked details offer TOTP instead of body actions, then reload after verif
   await act(async () => f.container.querySelector("form").requestSubmit())
   await f.flush()
   assert.match(f.container.textContent,/架空の本文/)
-  assert.doesNotMatch(f.container.textContent,/投稿を作成|Notionに送信|依頼フォーム/)
+  assert.doesNotMatch(f.container.textContent,/投稿を作成|Notionに送信|依頼フォーム|変更履歴/)
 })
 
 test("security settings link to both kinds by title only", async t => {
@@ -208,4 +209,86 @@ test("memo protection offers enrollment and sends only the label after confirmat
   await f.flush()
   assert.deepEqual(saved,{enabled:true, protection_label:"星空メモ"})
   assert.equal(refreshed, true)
+})
+
+test("revision diff labels removed and added lines and bounds large replacements", () => {
+  assert.deepEqual(revisionDiff("a\nb\nc\nd", "a\nB\nc\ne"), [
+    {sign:"−",text:"b"}, {sign:"＋",text:"B"}, {sign:" ",text:"c"}, {sign:"−",text:"d"}, {sign:"＋",text:"e"},
+  ])
+  assert.deepEqual(revisionDiff("", "first"), [{sign:"＋",text:"first"}])
+  assert.deepEqual(revisionDiff("same", "same"), [])
+  const old = "old\n".repeat(3000), next = "new\n".repeat(3000)
+  assert.deepEqual(revisionDiff("start\n"+old+"end", "start\n"+next+"end"),
+    [{sign:"−",text:old.trim()}, {sign:"＋",text:next.trim()}])
+})
+
+test("sheet details never offer page revisions", async t => {
+  const f = await fixture(t, s => { s.api = async () => ({ document: { id:"1", content_format:"sheet" } }) })
+  assert.doesNotMatch(f.container.textContent, /変更履歴/)
+})
+
+const item = { id:"7", title:"前の見出し", source:"bot", created_at:"2026-01-01T15:30:00Z" }
+function withHistory(s) {
+  const original = s.api
+  s.confirm = opts => { s.dialog = opts; return true }
+  s.api = async (path, owner, options) => {
+    if (path.endsWith("/restore")) {
+      s.restore = { path, owner, body: JSON.parse(options.body) }
+      return { document: {} }
+    }
+    if (path.endsWith("/revisions")) return { revisions: [{...item, excerpt_preview:"前の行"}] }
+    if (path.endsWith("/revisions/7")) return {
+      revision: { ...item, excerpt:"前の行" },
+      current: { title:"今の見出し", excerpt:"今の行", updated_at:"2026-01-02T01:02:03.456789Z" },
+    }
+    return original(path, owner)
+  }
+}
+
+test("page history compares with the latest server version, confirms and reloads", async t => {
+  const f = await fixture(t, withHistory)
+  await f.press("変更履歴")
+  const row = [...f.container.querySelectorAll("button")].find(b => b.textContent.includes("Bot追記"))
+  assert.match(row.textContent, /0:30:00/)
+  await act(async () => row.click())
+  assert.match(f.container.textContent, /−前の見出し＋今の見出し/)
+  assert.match(f.container.textContent, /−前の行＋今の行/)
+  await f.press("この版に戻す")
+  assert.equal(f.s.dialog.title, "この版に戻しますか？")
+  assert.deepEqual(f.s.restore, { path:"/api/v1/documents/1/revisions/7/restore", owner:"owner-a",
+    body:{expected_updated_at:"2026-01-02T01:02:03.456789Z"} })
+  assert.equal(f.s.calls.filter(c => c.path === "/api/v1/documents/1").length, 2)
+})
+
+test("offline comparison cannot restore", async t => {
+  const f = await fixture(t, s => { withHistory(s); s.offline = true })
+  await f.press("変更履歴")
+  const row = [...f.container.querySelectorAll("button")].find(b => b.textContent.includes("Bot追記"))
+  await act(async () => row.click())
+  assert.ok([...f.container.querySelectorAll("button")].find(b => b.textContent.includes("この版に戻す")).disabled)
+})
+
+test("empty history and conflicts never overwrite a newer document", async t => {
+  const f = await fixture(t, s => {
+    withHistory(s)
+    const api = s.api
+    s.api = async (path, owner, options) => {
+      if (path.endsWith("/revisions") && !s.ready) return { revisions: [] }
+      if (path.endsWith("/restore")) {
+        throw new ApiException(409, {code:"document_conflict", message:"conflict"})
+      }
+      return api(path, owner, options)
+    }
+  })
+  await f.press("変更履歴")
+  assert.match(f.container.textContent, /まだ変更履歴はありません/)
+  await f.press("ドキュメントに戻る")
+  f.s.ready = true
+  await f.press("変更履歴")
+  const row = [...f.container.querySelectorAll("button")].find(b => b.textContent.includes("Bot追記"))
+  await act(async () => row.click())
+  await f.press("この版に戻す")
+  assert.match(f.container.textContent, /別の端末で更新されています/)
+  await f.press("再読み込み")
+  assert.match(f.container.textContent, /保存済み本文/)
 })

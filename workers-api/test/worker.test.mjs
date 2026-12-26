@@ -2233,3 +2233,32 @@ test("global search authenticates before validation and uses the read quota", as
   const limited = await worker.fetch(request, { ...env, RATE_LIMIT_API: { limit: async () => ({ success: false }) } });
   assert.equal(limited.status, 429);
 });
+
+test("revision routes require a browser and keep errors and results private", async () => {
+  const { DocumentConflictError, DocumentNotFoundError } = await import("../src/documents.ts");
+  const worker = createWorker(() => ({
+    async getDocumentRevisions(id, revisionId) {
+      if (id === "2") throw new DocumentNotFoundError(id);
+      return revisionId ? { revision: { id: revisionId } } : { revisions: [] };
+    },
+    async restoreDocumentRevision(id, revisionId, expected) {
+      if (expected !== "current") throw new DocumentConflictError();
+      return { document: { id } };
+    },
+  }));
+  const url = "https://worker.example/api/v1/documents/1/revisions";
+  const fetch = (path, jwt, body) => worker.fetch(new Request(path, {
+    method: body ? "POST" : "GET", headers: {authorization: "Bearer " + jwt}, body: body && JSON.stringify(body),
+  }), env);
+  const browser = await token();
+  for (const [suffix, body] of [["",undefined],["/3",undefined],["/3/restore",{expected_updated_at:"current"}]]) {
+    assert.equal((await fetch(url+suffix, await token({client_id:"example"}), body)).status, 401);
+    const response = await fetch(url+suffix, browser, body);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "private, no-store");
+  }
+  assert.equal((await fetch(url.replace("/1/","/2/"), browser)).status, 404);
+  const stale = await fetch(url+"/3/restore", browser, {expected_updated_at:"old"});
+  assert.equal(stale.status, 409);
+  assert.equal(stale.headers.get("cache-control"), "private, no-store");
+});
