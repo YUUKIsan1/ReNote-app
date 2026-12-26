@@ -236,6 +236,7 @@ export interface ProjectReader {
   listMemoComments(memoId: string): Promise<unknown>;
   createMemoComment(memoId: string, body: unknown): Promise<unknown>;
   list(params: { q?: string; limit?: number }): Promise<unknown>;
+  timeline(): Promise<unknown>;
   show(id: string): Promise<unknown>;
   createProject(input: ProjectCreateInput): Promise<unknown>;
   updateProject(id: string, input: ProjectUpdateInput): Promise<unknown>;
@@ -593,6 +594,43 @@ export class PostgresProjectReader implements ProjectReader {
       ...projectPayload(row), total_task_count: Number(row.total_task_count),
       completed_task_count: Number(row.completed_task_count), nearest_scheduled_at: iso(row.nearest_scheduled_at),
     })) };
+  }
+
+  async timeline() {
+    const projects = await this.client.query(`SELECT p.id, p.name, p.completed_at AT TIME ZONE 'UTC' AS completed_at,
+      CASE WHEN p.user_id = $1 THEN 'owner' ELSE 'editor' END AS role,
+      count(t.id) AS total_task_count,
+      count(t.id) FILTER (WHERE t.status = 'approved') AS completed_task_count,
+      CURRENT_TIMESTAMP AS _read_at
+      FROM projects p LEFT JOIN tasks t ON t.project_id = p.id
+      WHERE p.user_id = $1 OR EXISTS (
+        SELECT 1 FROM project_memberships pm WHERE pm.project_id = p.id AND pm.user_id = $1
+      ) GROUP BY p.id ORDER BY p.last_activity_at DESC, p.id DESC`, [this.userId]);
+    const limit = 2000;
+    const tasks = await this.client.query(`SELECT t.id, t.project_id, t.title, t.status,
+      t.scheduled_at AT TIME ZONE 'UTC' AS scheduled_at,
+      t.approved_at AT TIME ZONE 'UTC' AS approved_at,
+      o.id AS option_id, o.key AS option_key, o.name AS option_name, o.category AS option_category,
+      o.color AS option_color, o.position AS option_position, o.canonical_status AS option_canonical_status,
+      CURRENT_TIMESTAMP AS _read_at
+      FROM tasks t JOIN projects p ON p.id = t.project_id
+      LEFT JOIN project_status_options o ON o.id = t.project_status_option_id AND o.project_id = p.id
+      WHERE p.user_id = $1 OR EXISTS (
+        SELECT 1 FROM project_memberships pm WHERE pm.project_id = p.id AND pm.user_id = $1
+      ) ORDER BY t.scheduled_at ASC NULLS LAST, t.id ASC LIMIT $2`, [this.userId, limit + 1]);
+    return {
+      projects: projects.rows.map(row => ({
+        id: String(row.id), name: row.name, role: row.role, completed_at: iso(row.completed_at),
+        total_task_count: Number(row.total_task_count), completed_task_count: Number(row.completed_task_count),
+      })),
+      tasks: tasks.rows.slice(0, limit).map(row => ({
+        id: String(row.id), project_id: String(row.project_id), title: row.title, status: row.status,
+        status_option: statusOption(row),
+        scheduled_at: row.scheduled_at == null ? null : new Date(row.scheduled_at).toISOString(),
+        approved_at: iso(row.approved_at),
+      })),
+      truncated: tasks.rows.length > limit,
+    };
   }
 
   async createProject(input: ProjectCreateInput) {

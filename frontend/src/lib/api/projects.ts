@@ -13,6 +13,7 @@ import type {
   ProjectListItem,
   ProjectTaskFilters,
   ProjectTasks,
+  ProjectTimeline,
 } from "@/types/project"
 import type { Task } from "@/types/task"
 import type { ProjectStatusCategory, ProjectStatusColor, ProjectStatusOption } from "@/types/task"
@@ -194,4 +195,14 @@ export async function fetchProjectInvitePreview(token: string): Promise<ProjectI
 }
 export async function joinProjectInvite(token: string): Promise<{ project: Pick<Project, "id" | "name">; already_member: boolean }> {
   return apiFetch(`/api/v1/project-invites/${encodeURIComponent(token)}/join`, { method: "POST" })
+}
+
+export async function fetchProjectTimeline(): Promise<ProjectTimeline> {
+  const owner = await readFreshBrowserSessionUserId()
+  if (!owner) throw authenticationRequired()
+  const data = await apiFetchForOwner<ProjectTimeline>("/api/v1/projects/timeline", owner, { cache: "no-store" })
+  const currentOwner = await readFreshBrowserSessionUserId()
+  if (!currentOwner) throw authenticationRequired()
+  if (currentOwner !== owner) throw sessionChanged()
+  return data
 }

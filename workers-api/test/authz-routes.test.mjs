@@ -89,6 +89,7 @@ const ROUTE_CLASSES = new Map([
   ["/api/v1/memos/:id/delegate", "owner"],
   ["/api/v1/memos/:id/shares(?:/:id)?", "owner"],
 
+  ["/api/v1/projects/timeline", "member"],
   ["/api/v1/projects", "member"],
   ["/api/v1/projects(?:/:id(/(?:tasks|inbox))?)?", "member"],
   ["/api/v1/projects/:id/board_order", "member"],
@@ -417,6 +418,10 @@ const ROUTE_CONTRACTS = new Map([
     "memo-shares.test.mjs: memo share routes hide missing or foreign records behind 404",
   ]],
 
+  ["/api/v1/projects/timeline", [
+    "authz-contract.test.mjs: project timeline: owner and member see only accessible Projects and minimal Task fields",
+    "worker.test.mjs: project timeline authenticates and dispatches only its dedicated GET route",
+  ]],
   ["/api/v1/projects", [
     "authz-contract.test.mjs: project list/show: owner and member see the project, outsider gets nothing",
     "worker.test.mjs: project routes authenticate and preserve the Rails envelopes",

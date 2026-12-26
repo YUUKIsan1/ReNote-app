@@ -1336,6 +1336,20 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
     }
   }
 
+  if (request.method === "GET" && pathname === "/api/v1/projects/timeline") {
+    try {
+      const session = await authenticate(request, env);
+      const result = readerFactory
+        ? await (await readerFactory(env, session)).timeline()
+        : await withProjectReader(env, session, reader => reader.timeline());
+      return json(result);
+    } catch (error) {
+      const mapped = migratedReadError(error);
+      if (mapped) return mapped;
+      throw error;
+    }
+  }
+
   if (((request.method === "GET" && !/^\/api\/v1\/projects\/\d+\/status_options$/.test(pathname)) || (request.method === "POST" && pathname === "/api/v1/projects")
     || ((request.method === "PATCH" || request.method === "DELETE") && /^\/api\/v1\/projects\/\d+$/.test(pathname))) && pathname.startsWith("/api/v1/projects")) {
     const match = pathname.match(/^\/api\/v1\/projects(?:\/(\d+)(\/(?:tasks|inbox))?)?$/);
