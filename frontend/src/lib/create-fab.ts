@@ -28,6 +28,7 @@ const FOCUSED_ROUTE_PATTERNS = [
   /^\/tasks\/[^/]+\/edit(?:\/|$)/,
   /^\/channels\/new(?:\/|$)/,
   /^\/channels\/[^/]+\/edit(?:\/|$)/,
+  /^\/channels\/[^/]+\/focus\/?$/,
   /^\/documents\/new(?:\/|$)/,
   /^\/documents\/[^/]+(?:\/|$)/,
   /^\/posts\/new(?:\/|$)/,

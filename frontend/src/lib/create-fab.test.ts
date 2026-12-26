@@ -43,6 +43,17 @@ describe("create FAB actions", () => {
     assert.equal(createFabMascotSrc(createFabMascotPose(true, true)), "/brand/mascot-wave.webp")
   })
 
+  it("hides the floating menu during channel focus setup and timing but keeps it on channel details", () => {
+    const channel = "/channels/example"
+    assert.equal(shouldShowCreateFab(channel), true)
+    assert.equal(shouldShowBotRequestMascot(channel), true)
+    for (const path of [`${channel}/focus`, `${channel}/focus/`]) {
+      assert.equal(shouldShowCreateFab(path), false)
+      assert.equal(shouldShowCreateFab(path, "", true), false)
+      assert.equal(shouldShowBotRequestMascot(path), false)
+    }
+  })
+
   it("stays out of the way on settings and focused create/edit routes", () => {
     assert.equal(shouldShowCreateFab("/settings"), false)
     assert.equal(shouldShowCreateFab("/settings/integrations"), false)
