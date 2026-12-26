@@ -10,6 +10,7 @@ import { clearDeletedProjects } from "@/lib/projects/deleted-projects"
 import { clearCreatedProjects } from "@/lib/projects/created-projects"
 import { clearAllDocumentDrafts } from "@/lib/documents/unsaved-draft"
 import { clearSearchHistory } from "@/lib/home/search-history"
+import { clearAppLock } from "@/lib/auth/app-lock/store"
 
 type SignOutOptions = {
   redirectOnFailure?: boolean
@@ -28,6 +29,7 @@ async function clearBrowserSession() {
 async function clearPwaRuntimeCaches(userId: string | null) {
   clearDeletedProjects()
   clearSearchHistory(userId)
+  clearAppLock(userId)
   clearCreatedProjects()
   for (const name of ["localStorage", "sessionStorage"] as const) {
     try { clearAllDocumentDrafts(window[name]) } catch { /* Storage may be disabled. */ }
