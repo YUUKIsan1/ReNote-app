@@ -1,0 +1,74 @@
+import { apiFetch, apiFetchForOwner } from "@/lib/api/client"
+
+export type Prompt = { title: string; prompt: string }
+export type TemplateContent = {
+  title: string
+  description: string
+  category: string | null
+  tags: string[]
+  snapshot: {
+    tasks: { title: string; description: string }[]
+    documents: { title: string; body: string; document_type: string }[]
+    ai_prompts: Prompt[]
+  }
+}
+export type PublicTemplate = TemplateContent & {
+  author: { display_name: string; username: string }
+  clone_count: number
+}
+export type TemplatePreview = Omit<PublicTemplate, "clone_count"> & { version: string }
+export type ManagedTemplate = TemplateContent & {
+  public_slug: string
+  is_published: boolean
+  clone_count: number
+}
+export type DetachedTemplate = Pick<ManagedTemplate, "title" | "public_slug" | "is_published" | "clone_count">
+export type Candidates = {
+  tasks: { id: string; title: string; description: string }[]
+  documents: { id: string; title: string; eligible: boolean; ineligible_reason: "protected" | "sheet" | "post" | null }[]
+  template: ManagedTemplate | null
+}
+export type Selection = Omit<TemplateContent, "snapshot"> & {
+  ai_prompts: Prompt[]
+  task_ids: string[]
+  document_ids: string[]
+}
+
+export function fetchCandidates(id: string) {
+  return apiFetch<Candidates>(`/api/v1/projects/${id}/template`, { cache: "no-store" })
+}
+
+export function previewTemplate(id: string, selection: Selection) {
+  return apiFetch<TemplatePreview>(`/api/v1/projects/${id}/template/preview`, {
+    method: "POST", body: JSON.stringify(selection), cache: "no-store",
+  })
+}
+
+export function publishTemplate(id: string, selection: Selection, version: string) {
+  return apiFetch<ManagedTemplate>(`/api/v1/projects/${id}/template`, {
+    method: "PUT", body: JSON.stringify({ ...selection, version, publish: true }), cache: "no-store",
+  })
+}
+
+export function fetchDetachedTemplates() {
+  return apiFetch<DetachedTemplate[]>("/api/v1/project-templates", { cache: "no-store" })
+}
+
+export function changeVisibility(id: string | null, slug: string, publish: boolean) {
+  const body = JSON.stringify({ is_published: publish })
+  return id
+    ? apiFetch<ManagedTemplate>(`/api/v1/projects/${id}/template`, { method: "PATCH", body, cache: "no-store" })
+    : apiFetch<ManagedTemplate>(`/api/v1/project-templates/${slug}`, { method: "PATCH", body, cache: "no-store" })
+}
+
+export function deleteTemplate(id: string | null, slug: string) {
+  return id
+    ? apiFetch(`/api/v1/projects/${id}/template`, { method: "DELETE" })
+    : apiFetch(`/api/v1/project-templates/${slug}`, { method: "DELETE" })
+}
+
+export function cloneTemplate(slug: string, owner: string, key: string) {
+  return apiFetchForOwner<{ project_id: string }>(`/api/v1/public/templates/${slug}/clone`, owner, {
+    method: "POST", cache: "no-store", referrerPolicy: "no-referrer", headers: { "Idempotency-Key": key },
+  })
+}

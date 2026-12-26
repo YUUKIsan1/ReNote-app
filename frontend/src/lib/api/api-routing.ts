@@ -21,6 +21,9 @@ interface WorkersRoute {
 }
 
 export const WORKERS_READ_ROUTES: readonly WorkersRoute[] = [
+  { method: "GET", path: /^\/api\/v1\/project-templates$/, samplePath: "/api/v1/project-templates" },
+  { method: "GET", path: /^\/api\/v1\/projects\/\d+\/template$/, samplePath: "/api/v1/projects/42/template" },
+  { method: "GET", path: /^\/api\/v1\/public\/templates\/[A-Za-z0-9]{24}$/, samplePath: "/api/v1/public/templates/aaaaaaaaaaaaaaaaaaaaaaaa" },
   { method: "GET", path: /^\/api\/v1\/events\/[A-Za-z0-9]{24}$/, samplePath: "/api/v1/events/ExampleEventToken1234567" },
   { method: "GET", path: /^\/api\/v1\/events\/[A-Za-z0-9]{24}\/registrations$/, samplePath: "/api/v1/events/ExampleEventToken1234567/registrations" },
   { method: "GET", path: /^\/api\/v1\/calendar\/events\/\d+\/registration$/, samplePath: "/api/v1/calendar/events/7/registration" },
@@ -84,6 +87,13 @@ export const WORKERS_READ_ROUTES: readonly WorkersRoute[] = [
 ]
 
 export const WORKERS_WRITE_ROUTES: readonly WorkersRoute[] = [
+  { method: "DELETE", path: /^\/api\/v1\/project-templates\/[A-Za-z0-9]{24}$/, samplePath: "/api/v1/project-templates/aaaaaaaaaaaaaaaaaaaaaaaa" },
+  { method: "PATCH", path: /^\/api\/v1\/project-templates\/[A-Za-z0-9]{24}$/, samplePath: "/api/v1/project-templates/aaaaaaaaaaaaaaaaaaaaaaaa" },
+  { method: "POST", path: /^\/api\/v1\/projects\/\d+\/template\/preview$/, samplePath: "/api/v1/projects/42/template/preview" },
+  { method: "DELETE", path: /^\/api\/v1\/projects\/\d+\/template$/, samplePath: "/api/v1/projects/42/template" },
+  { method: "PATCH", path: /^\/api\/v1\/projects\/\d+\/template$/, samplePath: "/api/v1/projects/42/template" },
+  { method: "PUT", path: /^\/api\/v1\/projects\/\d+\/template$/, samplePath: "/api/v1/projects/42/template" },
+  { method: "POST", path: /^\/api\/v1\/public\/templates\/[A-Za-z0-9]{24}\/clone$/, samplePath: "/api/v1/public/templates/aaaaaaaaaaaaaaaaaaaaaaaa/clone" },
   { method: "POST", path: /^\/api\/v1\/documents\/\d+\/protection$/, samplePath: "/api/v1/documents/9/protection" },
   { method: "POST", path: /^\/api\/v1\/memos\/\d+\/protection$/, samplePath: "/api/v1/memos/9/protection" },
   { method: "PATCH", path: /^\/api\/v1\/calendar\/events\/\d+\/registration$/, samplePath: "/api/v1/calendar/events/7/registration" },

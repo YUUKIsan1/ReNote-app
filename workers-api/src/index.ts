@@ -1,3 +1,4 @@
+import { TemplateError, type TemplateAction } from "./project-templates.ts";
 import { parseSearch } from "./search.ts";
 import { reviewRange } from "./journal-review.ts";
 import { ProtectionError, requireProtectionAccess } from "./content-protection.ts";
@@ -258,6 +259,56 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
       })));
     } catch (error) {
       if (error instanceof DatabaseUnavailableError) return errorResponse("service_unavailable", "Database service is unavailable", 503);
+      throw error;
+    }
+  }
+
+  const published = pathname.match(/^\/api\/v1\/public\/templates\/([^/]+)$/);
+  const cloneTemplate = pathname.match(/^\/api\/v1\/public\/templates\/([^/]+)\/clone$/);
+  const template = pathname.match(/^\/api\/v1\/projects\/(\d+)\/template$/);
+  const preview = pathname.match(/^\/api\/v1\/projects\/(\d+)\/template\/preview$/);
+  const orphans = pathname === "/api/v1/project-templates";
+  const orphan = pathname.match(/^\/api\/v1\/project-templates\/([^/]+)$/);
+  if (published || cloneTemplate || template || preview || orphans || orphan) {
+    const headers = { "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex" };
+    try {
+      const method = request.method;
+      if (published && method === "GET") {
+        const read = (reader: ProjectReader) => reader.projectTemplate({ kind: "public", slug: published[1]! });
+        const data = readerFactory ? await read(await readerFactory(env, ANONYMOUS_SESSION))
+          : await withAnonymousProjectReader(env, read);
+        return json(data, 200, headers);
+      }
+      const session = await authenticate(request, env);
+      let action: TemplateAction;
+      if (cloneTemplate && method === "POST") {
+        const key = request.headers.get("Idempotency-Key") ?? "";
+        if (key.length > IDEMPOTENCY_KEY_MAX_LENGTH) return errorResponse("bad_request", "Idempotency-Key is too long", 400);
+        action = { kind: "clone", slug: cloneTemplate[1]!, key };
+      } else if (orphans && method === "GET") {
+        action = { kind: "orphans" };
+      } else {
+        const input = ["PATCH","PUT","POST"].includes(method) ? await readJsonBody(request, JSON_BODY_MAX_BYTES) : undefined;
+        if (input instanceof Response) return input;
+        if (template && ["GET","PATCH","PUT","DELETE"].includes(method)) {
+          action = { kind: "manage", projectId: template[1]!, method, input };
+        } else if (preview && method === "POST") {
+          action = { kind: "manage", projectId: preview[1]!, method, input };
+        } else if (orphan && ["PATCH","DELETE"].includes(method)) {
+          action = { kind: "orphan", slug: orphan[1]!, method, input };
+        } else throw new TemplateError();
+      }
+      const result = readerFactory ? await (await readerFactory(env, session)).projectTemplate(action)
+        : await withProjectWriter(env, session, writer => writer.projectTemplate(action));
+      return result instanceof Response ? result : json(result, 200, headers);
+    } catch (error) {
+      if (error instanceof TemplateError) {
+        const code = error.status === 404 ? "not_found" : error.status === 429 ? "rate_limited"
+          : error.status === 409 ? "preview_changed" : "validation_failed";
+        return json({ error: { code, message: error.message } }, error.status, headers);
+      }
+      const mapped = migratedReadError(error);
+      if (mapped) return mapped;
       throw error;
     }
   }
