@@ -803,3 +803,33 @@ test("google calendar connection: caller sees only their own connection state", 
   assert.equal((await queryGoogleCalendarConnection(client, owner)).google_calendar_connection.connected, true);
   assert.equal((await queryGoogleCalendarConnection(client, outsider)).google_calendar_connection.connected, false);
 });
+
+test("project timeline: owner and member see only accessible Projects and minimal Task fields", { skip: !DB_READY }, async t => {
+  const {client,owner,member,outsider}=await seededDb(t);
+  const own=await seedProject(client,owner,"Timeline owner");
+  const shared=await seedProject(client,member,"Timeline shared",{memberIds:[owner]});
+  const hidden=await seedProject(client,outsider,"Timeline hidden");
+  const ownTask=await seedTask(client,member,{projectId:own,title:"Shared author Task"});
+  const sharedTask=await seedTask(client,member,{projectId:shared,title:"Member Task"});
+  const hiddenTask=await seedTask(client,owner,{projectId:hidden,title:"Hidden Project Task"});
+  const standalone=await seedTask(client,owner);
+  await client.query("UPDATE tasks SET scheduled_at = '2026-12-28T03:45:00.123Z', description = 'body-marker', source_memo_text = 'memo-marker' WHERE id = $1",[ownTask]);
+  const payload=await new PostgresProjectReader(client,owner).timeline();
+  assert.deepEqual(new Set(payload.projects.map(p=>p.id)),new Set([own,shared]));
+  assert.equal(payload.projects.find(p=>p.id===own).role,"owner");
+  assert.equal(payload.projects.find(p=>p.id===shared).role,"editor");
+  assert.deepEqual(new Set(payload.tasks.map(task=>task.id)),new Set([ownTask,sharedTask]));
+  assert.ok(!payload.tasks.some(task=>[hiddenTask,standalone].includes(task.id)));
+  assert.equal(payload.tasks.find(task=>task.id===ownTask).scheduled_at,"2026-12-28T03:45:00.123Z");
+  assert.deepEqual(Object.keys(payload.tasks[0]).sort(),["id","project_id","title","status","status_option","scheduled_at","approved_at"].sort());
+  assert.deepEqual(Object.keys(payload.projects[0]).sort(),["id","name","role","completed_at","total_task_count","completed_task_count"].sort());
+  assert.doesNotMatch(JSON.stringify(payload),/body-marker|memo-marker|source_memo|description/);
+  const memberView=await new PostgresProjectReader(client,member).timeline();
+  assert.ok(memberView.projects.some(p=>p.id===shared));
+  assert.ok(!memberView.projects.some(p=>p.id===own));
+  const outsiderView=await new PostgresProjectReader(client,outsider).timeline();
+  assert.ok(!outsiderView.projects.some(p=>[own,shared].includes(p.id)));
+  await updateTask(client,owner,sharedTask,{scheduled_at:"2026-12-29T03:45:00Z"});
+  assert.equal((await new PostgresProjectReader(client,owner).timeline()).tasks.find(task=>task.id===sharedTask).scheduled_at,"2026-12-29T03:45:00.000Z");
+  await assert.rejects(updateTask(client,outsider,sharedTask,{scheduled_at:"2026-12-30T03:45:00Z"}),notFound);
+});

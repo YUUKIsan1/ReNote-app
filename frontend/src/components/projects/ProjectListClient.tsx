@@ -3,9 +3,10 @@
 import Link from "next/link"
 import { useSearchParams } from "next/navigation"
 import { useState } from "react"
-import { CalendarDays, CheckCircle2, ChevronRight, Columns2, List, Plus } from "lucide-react"
+import { CalendarDays, CheckCircle2, ChevronRight } from "lucide-react"
 import { formatOverviewDate, projectOverviewProgress, projectOverviewStatusLabel } from "@/lib/projects/overview-summary"
 import { projectListTaskProgress } from "@/lib/projects/project-list-meta"
+import { ProjectListHeader } from "@/components/projects/ProjectListHeader"
 import type { ProjectListItem } from "@/types/project"
 
 const CONTROL = "inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-lg px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
@@ -29,16 +30,7 @@ export function ProjectListClient({ initialProjects }: { initialProjects: Projec
   const visible = filter === "all" ? initialProjects : filter === "active" ? active : complete
 
   return <div className="mx-auto w-full min-w-0 max-w-[1120px] px-4 py-4 [overflow-wrap:anywhere] md:px-8 md:py-6">
-    <header className="flex items-center justify-between gap-3">
-      <div className="flex min-w-0 items-center gap-2">
-        <h1 className="text-2xl font-semibold text-text-primary">プロジェクト</h1>
-        <span aria-label={`${initialProjects.length}件`} className="rounded-lg bg-sidebar-active px-2 py-1 text-xs font-medium tabular-nums text-text-secondary">{initialProjects.length}</span>
-      </div>
-      <Link className="action-primary shrink-0" href="/projects?view=create"><Plus aria-hidden className="h-4 w-4" />新規作成</Link>
-    </header>
-    <nav aria-label="プロジェクト一覧の表示" className="mt-4 flex w-fit gap-1 rounded-lg border border-border-default bg-card p-1">
-      {[{ label: "リスト", href: "/projects?view=list", Icon: List, selected: !board }, { label: "ボード", href: "/projects?view=board", Icon: Columns2, selected: board }].map(({ label, href, Icon, selected }) => <Link aria-current={selected ? "page" : undefined} className={`${CONTROL} ${selected ? "bg-sidebar-active text-brand" : "text-text-secondary hover:bg-hover"}`} href={href} key={href}><Icon aria-hidden className="h-4 w-4" />{label}</Link>)}
-    </nav>
+    <ProjectListHeader count={initialProjects.length} view={board ? "board" : "list"} />
     <div aria-label="プロジェクトの状態で絞り込み" className="mt-4 flex flex-wrap gap-2" role="group">
       {FILTERS.map(({ id, label }) => <button aria-label={`${label} ${counts[id]}件`} aria-pressed={filter === id} className={`${CONTROL} gap-1.5 border ${filter === id ? "border-brand/40 bg-sidebar-active text-brand" : "border-border-default text-text-secondary hover:bg-hover"}`} key={id} onClick={() => setFilter(id)} type="button">{label}<span aria-hidden className="text-xs tabular-nums">{counts[id]}</span></button>)}
     </div>

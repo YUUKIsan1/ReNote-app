@@ -3,6 +3,7 @@
 import { RetryLabel } from "@/components/common/ActionFeedback"
 import { useSearchParams } from "next/navigation"
 import { useCallback, useEffect, useRef, useState } from "react"
+import { ProjectTimelineClient } from "@/components/projects/ProjectTimelineClient"
 import { ProjectListClient } from "@/components/projects/ProjectListClient"
 import { DetachedTemplates } from "@/components/templates/TemplateControls"
 import { ProjectEmptyState } from "@/components/projects/ProjectEmptyState"
@@ -13,6 +14,7 @@ import type { ProjectListItem } from "@/types/project"
 
 export function ProjectHomeClient() {
   const searchParams = useSearchParams()
+  const showTimeline = searchParams.get("view") === "timeline"
   const showCreate = searchParams.get("view") === "create"
   const [projects, setProjects] = useState<ProjectListItem[]>([])
   const [loading, setLoading] = useState(true)
@@ -51,7 +53,7 @@ export function ProjectHomeClient() {
   }
 
   useEffect(() => {
-    if (showCreate) return
+    if (showCreate || showTimeline) return
     let active = true
     startHomeLoad(() => active)
 
@@ -68,7 +70,9 @@ export function ProjectHomeClient() {
       window.removeEventListener("pageshow", reload)
       window.removeEventListener("popstate", reload)
     }
-  }, [startHomeLoad, showCreate])
+  }, [startHomeLoad, showCreate, showTimeline])
+
+  if (showTimeline) return <ProjectTimelineClient />
 
   if (screen === "loading") {
     return (
