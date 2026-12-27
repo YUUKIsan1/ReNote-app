@@ -1,3 +1,4 @@
+import { documentReviewShare, publicReviewShare, postReviewComment, ReviewShareError, type ReviewShareAction } from "./document-review-shares.ts";
 import { projectTemplate, TemplateError, type TemplateAction } from "./project-templates.ts";
 import { readDocumentRevisions, restoreDocumentRevision } from "./document-revisions.ts";
 import { changeProtection, listProtected, ProtectionError, type ProtectionAccess } from "./content-protection.ts";
@@ -140,6 +141,9 @@ export {
 };
 
 export interface ProjectReader {
+  reviewShare(action: ReviewShareAction): Promise<unknown>;
+  publicReviewShare(slug: string): Promise<unknown>;
+  postReviewComment(slug: string, input: unknown, subject: string | null): Promise<unknown>;
   protectedContent(): Promise<unknown>;
   protect(kind: ContentKind, id: string, input: object): Promise<unknown>;
   calendar(params: { startAt?: string; endAt?: string; projectId?: string }): Promise<unknown>;
@@ -408,6 +412,9 @@ const PROJECT_SQL = `
   WHERE (p.user_id = $1 OR EXISTS (SELECT 1 FROM project_memberships pm WHERE pm.project_id = p.id AND pm.user_id = $1))`;
 
 export class PostgresProjectReader implements ProjectReader {
+  async reviewShare(action: ReviewShareAction) { return documentReviewShare(this.client, this.userId, action); }
+  async publicReviewShare(slug: string) { return publicReviewShare(this.client, slug); }
+  async postReviewComment(slug: string, input: unknown, subject: string | null) { return postReviewComment(this.client, slug, input, subject); }
   async calendar(params: { startAt?: string; endAt?: string; projectId?: string }) {
     return queryCalendar(this.client, this.userId, calendarRange(params.startAt, params.endAt), { projectId: params.projectId });
   }
@@ -1243,7 +1250,7 @@ export async function withProjectReader<T>(env: Env, session: AuthenticatedSessi
       return await fn(new PostgresProjectReader(client, userId, (env.FRONTEND_URLS ?? "http://localhost:3000").split(",").map(value=>value.trim()).filter(Boolean), { session, secret: env.CONTENT_PROTECTION_KEY }));
     } finally { client.release(); }
   } catch (error) {
-    if (error instanceof ProtectionError || error instanceof ContentKeyError || error instanceof SheetUnavailableError || error instanceof SheetConflictError || error instanceof AccountWithdrawnError || error instanceof RejoinRequiredError || error instanceof UserNotProvisionedError || error instanceof ProjectNotFoundError || error instanceof ProjectForbiddenError
+    if (error instanceof ReviewShareError || error instanceof ProtectionError || error instanceof ContentKeyError || error instanceof SheetUnavailableError || error instanceof SheetConflictError || error instanceof AccountWithdrawnError || error instanceof RejoinRequiredError || error instanceof UserNotProvisionedError || error instanceof ProjectNotFoundError || error instanceof ProjectForbiddenError
       || error instanceof OwnedProjectNotFoundError || error instanceof DocumentNotFoundError || error instanceof DocumentConflictError || error instanceof DocumentValidationError
       || error instanceof AccessibleProjectNotFoundError || error instanceof TaskNotFoundError
       || error instanceof ProjectInviteForbiddenError || error instanceof ProjectInviteNotFoundError
@@ -1269,7 +1276,7 @@ export async function withProjectWriter<T>(env: Env, session: AuthenticatedSessi
       return await fn(new PostgresProjectReader(client, userId, (env.FRONTEND_URLS ?? "http://localhost:3000").split(",").map(value=>value.trim()).filter(Boolean), { session, secret: env.CONTENT_PROTECTION_KEY }));
     } finally { client.release(); }
   } catch (error) {
-    if (error instanceof ProtectionError || error instanceof ContentKeyError || error instanceof SheetUnavailableError || error instanceof SheetConflictError || error instanceof AccountWithdrawnError || error instanceof RejoinRequiredError || error instanceof UserNotProvisionedError || error instanceof ProjectNotFoundError || error instanceof ProjectForbiddenError
+    if (error instanceof ReviewShareError || error instanceof ProtectionError || error instanceof ContentKeyError || error instanceof SheetUnavailableError || error instanceof SheetConflictError || error instanceof AccountWithdrawnError || error instanceof RejoinRequiredError || error instanceof UserNotProvisionedError || error instanceof ProjectNotFoundError || error instanceof ProjectForbiddenError
       || error instanceof TemplateError || error instanceof RegistrationError || error instanceof CalendarMemoError || error instanceof CalendarSharingError || error instanceof CalendarListNotFoundError || error instanceof CalendarListValidationError
       || error instanceof CalendarEventNotFoundError || error instanceof CalendarEventValidationError
       || error instanceof CalendarParticipantNotFoundError || error instanceof CalendarResponseRequestError
@@ -1312,9 +1319,23 @@ export async function withAnonymousProjectReader<T>(env: Env, fn: (reader: Proje
       return await fn(new PostgresProjectReader(client, ""));
     } finally { client.release(); }
   } catch (error) {
-    if (error instanceof TemplateError || error instanceof RegistrationError || error instanceof ProjectInviteNotFoundError || error instanceof ChannelInviteNotFoundError
+    if (error instanceof ReviewShareError || error instanceof TemplateError || error instanceof RegistrationError || error instanceof ProjectInviteNotFoundError || error instanceof ChannelInviteNotFoundError
       || error instanceof PublicPostNotFoundError || error instanceof PublicProfileNotFoundError
       || error instanceof PeopleInviteNotFoundError) throw error;
+    throw new DatabaseUnavailableError();
+  } finally { await pool.end(); }
+}
+
+// Anonymous capability writes must not resolve/provision a browser user.
+export async function withAnonymousReviewWriter<T>(env: Env, fn: (writer: ProjectReader) => Promise<T>): Promise<T> {
+  if (!env.HYPERDRIVE_WRITER?.connectionString) throw new DatabaseUnavailableError();
+  const pool = new Pool({ connectionString: env.HYPERDRIVE_WRITER.connectionString, ...WORKER_PG_POOL_OPTIONS });
+  try {
+    const client = await pool.connect();
+    try { return await fn(new PostgresProjectReader(client, "")); }
+    finally { client.release(); }
+  } catch (error) {
+    if (error instanceof ReviewShareError) throw error;
     throw new DatabaseUnavailableError();
   } finally { await pool.end(); }
 }

@@ -20,6 +20,11 @@ import test from "node:test";
 const CLASSES = new Set(["internal", "public", "authenticated", "owner", "member", "boundary"]);
 
 const ROUTE_CLASSES = new Map([
+  ["/api/v1/public/shares/:param", "public"],
+  ["/api/v1/public/shares/:param/comments", "public"],
+  ["/api/v1/documents/:id/review_share", "owner"],
+  ["/api/v1/documents/:id/review_comments/:id", "owner"],
+
   ["/api/v1/public/templates/:param", "public"],
   ["/api/v1/public/templates/:param/clone", "authenticated"],
   ["/api/v1/projects/:id/template", "owner"],
@@ -175,6 +180,11 @@ test("every classification uses a known class", () => {
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 const ROUTE_CONTRACTS = new Map([
+  ["/api/v1/public/shares/:param", ["authz-document-review-shares.test.mjs: review HTTP routes authenticate owner operations and bound public comments without leaking slugs"]],
+  ["/api/v1/public/shares/:param/comments", ["authz-document-review-shares.test.mjs: review HTTP routes authenticate owner operations and bound public comments without leaking slugs"]],
+  ["/api/v1/documents/:id/review_share", ["authz-document-review-shares.test.mjs: review HTTP routes authenticate owner operations and bound public comments without leaking slugs"]],
+  ["/api/v1/documents/:id/review_comments/:id", ["authz-document-review-shares.test.mjs: review HTTP routes authenticate owner operations and bound public comments without leaking slugs"]],
+
   ["/api/v1/public/templates/:param", ["authz-project-templates.test.mjs: project templates enforce ownership, anonymous projection and atomic cloning"]],
   ["/api/v1/public/templates/:param/clone", ["authz-project-templates.test.mjs: project templates enforce ownership, anonymous projection and atomic cloning"]],
   ["/api/v1/projects/:id/template", ["authz-project-templates.test.mjs: project templates enforce ownership, anonymous projection and atomic cloning"]],

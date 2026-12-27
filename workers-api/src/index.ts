@@ -1,3 +1,4 @@
+import { ReviewShareError } from "./document-review-shares.ts";
 import { TemplateError, type TemplateAction } from "./project-templates.ts";
 import { parseSearch } from "./search.ts";
 import { reviewRange } from "./journal-review.ts";
@@ -61,7 +62,7 @@ import {
   NotionPushConflictError,
   ProjectStatusOptionNotFoundError, ProjectStatusOptionOrderError, ProjectStatusOptionValidationError,
   TaskDocumentLinkError, TaskNotWaitingApprovalError, TaskRequestError, TaskRevisionNoteRequiredError, TaskSectionRevisionRequiredError, TaskStatusInvalidError, TaskStatusOptionInvalidError, TaskValidationError,
-  AccountWithdrawnError, RejoinRequiredError, UserNotProvisionedError, withAnonymousProjectReader, withProjectReader, withProjectWriter,
+  AccountWithdrawnError, RejoinRequiredError, UserNotProvisionedError, withAnonymousReviewWriter, withAnonymousProjectReader, withProjectReader, withProjectWriter,
 } from "./projects.ts";
 import type { AuthenticatedSession, Env } from "./types.ts";
 import { GoogleCalendarExternalError, GoogleCalendarIntegrationError, startGoogleCalendarOAuth } from "./google-calendar-oauth.ts";
@@ -155,6 +156,7 @@ function contentDetail(payload: unknown) {
 }
 
 function migratedReadError(error: unknown): Response | null {
+  if (error instanceof ReviewShareError) return errorResponse(error.code,error.message,error.status);
   if (error instanceof ProtectionError) return errorResponse(error.code, error.message, error.status);
   if (error instanceof ContentKeyError) return errorResponse("protection_unavailable", error.message, 503);
   if (error instanceof AuthenticationServiceUnavailableError) return errorResponse("service_unavailable", error.message, 503);
@@ -259,6 +261,49 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
       })));
     } catch (error) {
       if (error instanceof DatabaseUnavailableError) return errorResponse("service_unavailable", "Database service is unavailable", 503);
+      throw error;
+    }
+  }
+
+  const publicReview = pathname.match(/^\/api\/v1\/public\/shares\/([^/]+)$/);
+  const publicReviewComment = pathname.match(/^\/api\/v1\/public\/shares\/([^/]+)\/comments$/);
+  const reviewOwner = pathname.match(/^\/api\/v1\/documents\/(\d+)\/review_share$/);
+  const reviewCommentOwner = pathname.match(/^\/api\/v1\/documents\/(\d+)\/review_comments\/(\d+)$/);
+  if (publicReview || publicReviewComment || reviewOwner || reviewCommentOwner) {
+    const headers = { "Cache-Control":"private, no-store", "X-Robots-Tag":"noindex" };
+    const privateResponse = (response: Response) => { for (const [key,value] of Object.entries(headers)) response.headers.set(key,value); return response; };
+    try {
+      if (publicReview && request.method==="GET") {
+        const read = (reader: ProjectReader) => reader.publicReviewShare(publicReview[1]!);
+        return json(readerFactory ? await read(await readerFactory(env,ANONYMOUS_SESSION)) : await withAnonymousProjectReader(env,read),200,headers);
+      }
+      if (publicReviewComment && request.method==="POST") {
+        const slug = publicReviewComment[1]!;
+        if (!/^[A-Za-z0-9]{24}$/.test(slug)) throw new ReviewShareError();
+        const subject = request.headers.has("authorization") ? (await authenticate(request,env)).subject : null;
+        for (const key of [`review-comment:${slug}:${request.headers.get("cf-connecting-ip") ?? "unknown"}`,`review-comment:${slug}`]) {
+          const limited = await limitRequest(env.RATE_LIMIT_EVENTS,key,"review-comment");
+          if (limited) return privateResponse(limited);
+        }
+        const input = await readJsonBody(request,16_384);
+        if (input instanceof Response) return privateResponse(input);
+        const write = (writer: ProjectReader) => writer.postReviewComment(slug,input,subject);
+        return json(readerFactory ? await write(await readerFactory(env,ANONYMOUS_SESSION)) : await withAnonymousReviewWriter(env,write),201,headers);
+      }
+      const owner = reviewOwner ?? reviewCommentOwner;
+      if (owner && (reviewOwner ? ["GET","POST","PATCH","DELETE"] : ["PATCH","DELETE"]).includes(request.method)) {
+        const session = await authenticate(request,env);
+        const input = ["POST","PATCH"].includes(request.method) ? await readJsonBody(request,4096) : undefined;
+        if (input instanceof Response) return privateResponse(input);
+        const run = (reader: ProjectReader) => reader.reviewShare({id:owner[1]!,method:request.method,commentId:reviewCommentOwner?.[2],input});
+        const data = readerFactory ? await run(await readerFactory(env,session)) : request.method==="GET"
+          ? await withProjectReader(env,session,run) : await withProjectWriter(env,session,run);
+        return json(data,200,headers);
+      }
+      throw new ReviewShareError();
+    } catch (error) {
+      const mapped = migratedReadError(error);
+      if (mapped) return privateResponse(mapped);
       throw error;
     }
   }
@@ -1949,6 +1994,11 @@ async function handleRequest(request: Request, env: Env, readerFactory?: ReaderF
       : withCors(await route(request, env, readerFactory, accountDelete, accountRejoin ?? rejoinAccountWithWriter, ctx), request, env, performance.now() - startedAt);
   } catch {
     response = withCors(errorResponse("internal_error", "Internal Server Error", 500), request, env, performance.now() - startedAt);
+  }
+  // Include gate errors and unsupported methods in the private sharing boundary.
+  if (/^\/api\/v1\/(?:public\/shares(?:\/|$)|documents\/\d+\/review_(?:share|comments)(?:\/|$))/.test(new URL(request.url).pathname)) {
+    response.headers.set("Cache-Control","private, no-store");
+    response.headers.set("X-Robots-Tag","noindex");
   }
   // 401/403/429 と ID のたどりを数える（KV 未設定なら何もしない。応答には影響させない）。
   recordSecurityObservation(request, response.status, env, ctx);

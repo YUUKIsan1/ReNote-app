@@ -9,7 +9,7 @@ import { useDeviceAuth, useWait } from "./lock-hooks"
 
 const keyStyle = "grid h-[clamp(3rem,8dvh,4rem)] min-w-11 place-items-center rounded-2xl text-2xl tabular-nums hover:bg-hover active:bg-brand-muted focus-visible:outline-2 focus-visible:outline-brand disabled:opacity-50"
 
-export function AppLockScreen({ view }: { view: LockView }) {
+export function AppLockScreen({ view, onDismiss }: { view: LockView; onDismiss?: () => void }) {
   const { owner, lock, unlock } = view
   const dialog = useRef<HTMLDialogElement>(null)
   const request = useRef<AbortController | null>(null)
@@ -67,7 +67,10 @@ export function AppLockScreen({ view }: { view: LockView }) {
 
   useLayoutEffect(() => {
     function keydown(event: KeyboardEvent) {
-      handleLockKey(event, enter, () => { if (!busy) setForgot(false) })
+      handleLockKey(event, enter, () => {
+        if (forgot && !busy) setForgot(false)
+        else if (!forgot) onDismiss?.()
+      })
     }
     window.addEventListener("keydown", keydown, true)
     return () => window.removeEventListener("keydown", keydown, true)
@@ -80,7 +83,7 @@ export function AppLockScreen({ view }: { view: LockView }) {
   }
 
   return <dialog ref={dialog} data-lock-screen role="dialog" aria-modal="true" aria-labelledby="lock-heading"
-    onCancel={event => event.preventDefault()}
+    onCancel={event => { event.preventDefault(); onDismiss?.() }}
     className="fixed inset-0 z-[400] m-0 h-dvh max-h-none w-full max-w-none overflow-y-auto overscroll-contain bg-primary text-text-primary">
     <div className="mx-auto flex min-h-full w-full max-w-sm flex-col items-center justify-center px-6 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] text-center">
       <LockKeyhole aria-hidden className="mb-3 size-7 text-brand" />
@@ -114,6 +117,7 @@ export function AppLockScreen({ view }: { view: LockView }) {
         <button type="button" className="mt-4 min-h-11 px-4 text-sm text-text-secondary hover:text-text-primary focus-visible:outline-brand" disabled={busy}
           onClick={() => { setForgot(true); setPin(""); setError("") }}>PIN を忘れた場合</button>
       </>}
+      {onDismiss && <button type="button" className="action-secondary mt-4 min-h-11" onClick={onDismiss}>閲覧に戻る</button>}
     </div>
   </dialog>
 }
