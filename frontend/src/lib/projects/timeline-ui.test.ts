@@ -15,11 +15,11 @@ const outfile = join(directory, "fixture.cjs")
 const mocks = {
   "next/link": "import React from 'react';export default function Link({children,href,...props}){return React.createElement('a',{...props,href,onClick:e=>{e.preventDefault();globalThis.__listFixture.navigate(href)}},children)}",
   "next/navigation": "export const useSearchParams=()=>globalThis.__listFixture.params;export const useRouter=()=>({push:href=>globalThis.__listFixture.pushes.push(href)})",
-  "@/lib/api/client": "export const apiFetch=(...args)=>globalThis.__listFixture.request(...args);export const apiFetchForOwner=(path,_owner,init)=>globalThis.__listFixture.request(path,init);export const readFreshBrowserSessionUserId=async()=>'fixture-owner';export class ApiException extends Error{constructor(status,error){super(error.message);this.status=status;this.error=error}};export const readPersistedBrowserSessionUserId=readFreshBrowserSessionUserId;export const isSessionMismatchError=()=>false;",
+  "@/lib/api/client": "export const apiFetch=(...args)=>globalThis.__listFixture.request(...args);export const apiFetchForOwner=(path,owner,init)=>globalThis.__listFixture.request(path,init,owner);export const readFreshBrowserSessionUserId=async()=>globalThis.__listFixture.readOwner();export class ApiException extends Error{constructor(status,error){super(error.message);this.status=status;this.error=error}};export const readPersistedBrowserSessionUserId=readFreshBrowserSessionUserId;export const isSessionMismatchError=()=>false;",
 }
 await build({
   absWorkingDir: frontend, outfile, platform: "node", format: "cjs", bundle: true, logLevel: "silent",
-  stdin: { contents: "export{ApiException}from'@/lib/api/client';export{OUTBOX_FLUSHED_EVENT}from'./src/lib/pwa/outbox-sync';export{act,createElement}from'react';export{createRoot}from'react-dom/client';export{ProjectHomeClient}from'./src/components/projects/ProjectHomeClient';export{deleteProject}from'./src/lib/api/projects';export{clearDeletedProjects}from'./src/lib/projects/deleted-projects';export{clearCreatedProjects}from'./src/lib/projects/created-projects'", resolveDir: frontend, loader: "tsx" },
+  stdin: { contents: "export{ApiException}from'@/lib/api/client';export{OUTBOX_FLUSHED_EVENT,flushUserOutbox}from'./src/lib/pwa/outbox-sync';export{queuePatch}from'./src/lib/pwa/offline-views';export{listOutbox,removeOutbox,markOutboxFailed}from'./src/lib/pwa/outbox';export{act,createElement}from'react';export{createRoot}from'react-dom/client';export{ProjectHomeClient}from'./src/components/projects/ProjectHomeClient';export{deleteProject}from'./src/lib/api/projects';export{clearDeletedProjects}from'./src/lib/projects/deleted-projects';export{clearCreatedProjects}from'./src/lib/projects/created-projects'", resolveDir: frontend, loader: "tsx" },
   plugins: [{ name: "project-list-boundaries", setup(b) {
     b.onResolve({ filter: /^(?:react|react-dom)(?:\/.*)?$/ }, a => ({ path: req.resolve(a.path), external: true }))
     b.onResolve({ filter: /.*/ }, a => Object.hasOwn(mocks, a.path) ? { path: a.path, namespace: "mock" } : undefined)
@@ -27,11 +27,11 @@ await build({
   } }],
 })
 const win = new Window({ url: "https://app.example/projects" })
-for (const name of ["document", "navigator", "HTMLElement", "Element", "Node", "Event", "MouseEvent"])
+for (const name of ["document", "navigator", "HTMLElement", "Element", "Node", "Event", "CustomEvent", "MouseEvent"])
   Object.defineProperty(globalThis, name, { configurable: true, value: win[name] })
 Object.defineProperty(globalThis, "window", { configurable: true, value: win })
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
-const { ApiException, OUTBOX_FLUSHED_EVENT, act, createElement, createRoot, ProjectHomeClient, clearDeletedProjects, clearCreatedProjects } = createRequire(import.meta.url)(outfile)
+const { ApiException, OUTBOX_FLUSHED_EVENT, flushUserOutbox, queuePatch, listOutbox, removeOutbox, markOutboxFailed, act, createElement, createRoot, ProjectHomeClient, clearDeletedProjects, clearCreatedProjects } = createRequire(import.meta.url)(outfile)
 after(() => { stop(); win.happyDOM.close(); rmSync(directory, { recursive: true, force: true }) })
 const sample = (id, name, total, completed, date = null) => ({ id, name, total_task_count: total, completed_task_count: completed, nearest_scheduled_at: date })
 const samples = () => [sample("41", "SNS運用", 6, 2, "2026-11-23T03:00:00Z"), sample("42", "公開を終える", 2, 2), sample("43", "TaskのないProject", 0, 0)]
@@ -40,7 +40,8 @@ async function fixture(t, setup = () => {}) {
   clearCreatedProjects(win.sessionStorage)
   const state = { params: new URLSearchParams("view=timeline"), pushes: [], calls: [], projects: samples(), tasks: [], truncated: false,
     respond: async (path, init) => init?.method === "POST" ? { project: { id: "99" } } : { projects: state.projects, tasks: state.tasks, truncated: state.truncated },
-    request: async (path, init) => { state.calls.push({ path, init }); return state.respond(path, init) },
+    readOwner: async () => "fixture-owner",
+    request: async (path, init, owner) => { state.calls.push({ path, init, owner }); return state.respond(path, init) },
   }
   setup(state)
   globalThis.__listFixture = state
@@ -257,6 +258,171 @@ test("timeline keeps the deadline available for retry on a temporary HTTP failur
   assert.equal(reads(f), 1)
   assert.match(panel(f).textContent, /元の期限に戻しました/)
   assert.equal(panel(f).querySelector('input[type="date"]').value, "2026-12-28")
+})
+
+const timelineWrites = f => f.state.calls.filter(c => c.init?.method === "PATCH" && c.path === "/api/v1/tasks/1")
+
+function useOutbox(t) {
+  const { IDBFactory } = req("fake-indexeddb")
+  Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: new IDBFactory() })
+  t.after(() => { delete globalThis.indexedDB })
+}
+
+const queueTransition = (id, scheduled_at, owner = "fixture-owner") => queuePatch(owner, {
+  path: "/api/v1/tasks/" + id + "/transition", method: "PATCH",
+  body: JSON.stringify({ status: "in_progress", scheduled_at }), idempotencyKey: crypto.randomUUID(),
+}, { status: "pending" })
+
+async function tryPlusDay(f) {
+  const selector = '[data-action="plus-day"]'
+  await f.click(selector)
+  // Real IndexedDB transactions settle on later turns, outside the click.
+  for (let i = 0; i < 100 && panel(f)?.querySelector(selector)?.disabled; i++)
+    await act(async () => { await new Promise(resolve => setImmediate(resolve)) })
+  assert.equal(panel(f)?.querySelector(selector)?.disabled, false)
+}
+
+test("a pending deadline and its in-flight replay block the old edit until the batch refreshes", async t => {
+  useOutbox(t)
+  const next = new Date(2027, 0, 4, 16, 45).toISOString()
+  await queueTransition("1", next)
+  await queueTransition("2", null)
+  const f = await fixture(t, s => { s.tasks = [sampleTask("1")] })
+  await f.click('[data-task-id="1"]')
+  const blocked = async () => {
+    await tryPlusDay(f)
+    assert.equal(timelineWrites(f).length, 0)
+    assert.equal(panel(f).querySelector('input[type="date"]').value, "2026-12-28")
+    assert.match(panel(f).querySelector('[role="alert"]').textContent, /同期/)
+  }
+  await blocked()
+  const first = Promise.withResolvers(), second = Promise.withResolvers()
+  const releaseFirst = Promise.withResolvers(), releaseSecond = Promise.withResolvers()
+  f.state.respond = async (path, init) => {
+    if (path === "/api/v1/projects/timeline") return { projects: f.state.projects, tasks: f.state.tasks }
+    if (init?.method !== "PATCH") return { task: sampleTask("1") }
+    if (path.endsWith("/transition")) {
+      const isFirst = path === "/api/v1/tasks/1/transition"
+      if (isFirst) { first.resolve(); await releaseFirst.promise }
+      else { second.resolve(); await releaseSecond.promise }
+      if (!isFirst) return {}
+      f.state.tasks = [sampleTask("1", "in_progress", JSON.parse(init.body).scheduled_at)]
+    } else {
+      f.state.tasks = [{ ...f.state.tasks[0], scheduled_at: JSON.parse(init.body).task.scheduled_at }]
+    }
+    return { task: f.state.tasks[0] }
+  }
+  const sync = flushUserOutbox()
+  t.after(async () => {
+    releaseFirst.resolve()
+    releaseSecond.resolve()
+    await sync
+  })
+  await first.promise
+  await blocked()
+  releaseFirst.resolve()
+  await second.promise
+  assert.equal((await listOutbox("fixture-owner")).length, 1)
+  await blocked()
+  await act(async () => { releaseSecond.resolve(); await sync })
+  assert.equal(panel(f), null)
+  assert.equal(reads(f), 2)
+  await f.click('[data-task-id="1"]')
+  assert.equal(panel(f).querySelector('input[type="date"]').value, "2027-01-04")
+  await tryPlusDay(f)
+  assert.equal(timelineWrites(f).length, 1)
+  assert.equal(timelineWrites(f)[0].owner, "fixture-owner")
+  await flushUserOutbox()
+  assert.equal(f.state.tasks[0].scheduled_at, new Date(2027, 0, 5, 16, 45).toISOString())
+})
+
+test("a queued clear still blocks after a status-only edit, unrelated changes do not", async t => {
+  useOutbox(t)
+  await queueTransition("1", null, "other-owner")
+  await queueTransition("11", null)
+  await queueTransition("1", undefined)
+  const f = await fixture(t, s => { s.tasks = [sampleTask("1")] })
+  f.state.respond = async (_path, init) => ({ task: sampleTask("1", "pending", JSON.parse(init.body).task.scheduled_at) })
+  await f.click('[data-task-id="1"]')
+  await tryPlusDay(f)
+  assert.equal(timelineWrites(f).length, 1)
+  assert.match(panel(f).textContent, /期限を保存しました/)
+  await queueTransition("1", null)
+  await queueTransition("1", undefined)
+  await tryPlusDay(f)
+  assert.equal(timelineWrites(f).length, 1)
+  assert.match(panel(f).textContent, /同期/)
+  assert.doesNotMatch(panel(f).textContent, /期限を保存しました/)
+})
+
+test("a conflicted deadline stays guarded until its queued change is discarded", async t => {
+  useOutbox(t)
+  await queueTransition("1", null)
+  const [queued] = await listOutbox("fixture-owner")
+  await markOutboxFailed(queued.id, "conflict", queued.idempotencyKey)
+  const f = await fixture(t, s => { s.tasks = [sampleTask("1")] })
+  f.state.respond = async (_path, init) => ({ task: sampleTask("1", "pending", JSON.parse(init.body).task.scheduled_at) })
+  await f.click('[data-task-id="1"]')
+  await tryPlusDay(f)
+  assert.equal(timelineWrites(f).length, 0)
+  await removeOutbox(queued.id, queued.idempotencyKey)
+  await tryPlusDay(f)
+  assert.equal(timelineWrites(f).length, 1)
+  assert.match(panel(f).textContent, /期限を保存しました/)
+})
+
+test("a deadline replay in another tab invalidates the old date exactly once", async t => {
+  const f = await fixture(t, s => { s.tasks = [sampleTask("1")] })
+  await f.click('[data-task-id="1"]')
+  f.state.tasks = [sampleTask("1", "in_progress", null)]
+  const pulse = (key, newValue) => act(async () => window.dispatchEvent(new win.StorageEvent("storage", { key, newValue })))
+  await pulse("unrelated", "1")
+  assert.ok(panel(f))
+  await pulse("renote:task-deadline-synced", "1")
+  await pulse("renote:task-deadline-synced", null)
+  assert.equal(reads(f), 2)
+  assert.equal(panel(f), null)
+  await f.click('[data-task-id="1"]')
+  assert.equal(panel(f).querySelector('input[type="date"]').value, "")
+})
+
+test("a successful sync during the owner check cancels the stale save and reloads once", async t => {
+  const f = await fixture(t, s => { s.tasks = [sampleTask("1")] })
+  await f.click('[data-task-id="1"]')
+  const owner = Promise.withResolvers()
+  f.state.readOwner = () => owner.promise
+  await f.click('[data-action="plus-day"]')
+  await flush(1)
+  await act(async () => owner.resolve("fixture-owner"))
+  assert.equal(timelineWrites(f).length, 0)
+  assert.equal(reads(f), 2)
+  assert.equal(panel(f), null)
+  assert.match(f.container.textContent, /選び直して/)
+})
+
+test("a failed queue lookup does not send or display local details", async t => {
+  useOutbox(t)
+  const f = await fixture(t, s => { s.tasks = [sampleTask("1")] })
+  await f.click('[data-task-id="1"]')
+  indexedDB.open = () => { throw Error("private-storage-marker") }
+  await tryPlusDay(f)
+  assert.equal(timelineWrites(f).length, 0)
+  assert.match(panel(f).textContent, /確認できません/)
+  assert.doesNotMatch(panel(f).textContent, /private-storage-marker/)
+})
+
+test("an offline attempt clears the previous success without sending again", async t => {
+  const f = await fixture(t, s => { s.tasks = [sampleTask("1")] })
+  f.state.respond = async (_path, init) => ({ task: sampleTask("1", "pending", JSON.parse(init.body).task.scheduled_at) })
+  await f.click('[data-task-id="1"]')
+  await f.click('[data-action="plus-day"]')
+  assert.match(panel(f).textContent, /期限を保存しました/)
+  Object.defineProperty(navigator, "onLine", { configurable: true, value: false })
+  t.after(() => Object.defineProperty(navigator, "onLine", { configurable: true, value: true }))
+  await f.click('[data-action="next-week"]')
+  assert.match(panel(f).textContent, /オフライン/)
+  assert.doesNotMatch(panel(f).textContent, /期限を保存しました/)
+  assert.equal(timelineWrites(f).length, 1)
 })
 
 test("successful outbox flush invalidates the selected deadline, failed-only flush does not", async t => {

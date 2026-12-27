@@ -5,8 +5,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { CheckCircle2, ChevronDown, ChevronRight, Clock3, Diamond } from "lucide-react"
 import { ProjectListHeader } from "@/components/projects/ProjectListHeader"
 import { TaskStatusBadge } from "@/components/tasks/TaskStatusBadge"
-import { ApiException } from "@/lib/api/client"
-import { OUTBOX_FLUSHED_EVENT } from "@/lib/pwa/outbox-sync"
+import { ApiException, readFreshBrowserSessionUserId } from "@/lib/api/client"
+import { hasPendingTaskDeadline, OUTBOX_FLUSHED_EVENT, TASK_DEADLINE_SYNCED_KEY } from "@/lib/pwa/outbox-sync"
 import { fetchProjectTimeline } from "@/lib/api/projects"
 import { TASKS_CHANGED_EVENT, updateTask } from "@/lib/api/tasks"
 import { dayKey, WEEKDAY_LABELS } from "@/lib/calendar/dates"
@@ -17,6 +17,7 @@ import { concentrationCounts, isOverdue, mobileTimelineGroups, projectSpan, sche
 import { TimelineDeadlinePanel } from "@/components/projects/TimelineDeadlinePanel"
 import type { ProjectTimeline, ProjectTimelineProject, ProjectTimelineTask } from "@/types/project"
 
+const isOffline = () => navigator.onLine === false
 const CONTROL = "inline-flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-lg border border-border-default px-3 text-sm font-medium text-text-secondary hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand disabled:opacity-50"
 const FILTERS = [{ id: "all", label: "すべて" }, { id: "active", label: "進行中" }, { id: "complete", label: "完了" }] as const
 const RANGES = [{ id: "2w", label: "2週間" }, { id: "1m", label: "1か月" }, { id: "3m", label: "3か月" }] as const
@@ -37,7 +38,7 @@ export function ProjectTimelineClient() {
   const [todayRequest, setTodayRequest] = useState(0)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
-  const [saveIssue, setSaveIssue] = useState<"offline" | "unavailable" | "failed" | null>(null)
+  const [saveIssue, setSaveIssue] = useState<"offline" | "pending" | "unchecked" | "unavailable" | "failed" | null>(null)
   const [saveMessage, setSaveMessage] = useState<string | null>(null)
   const savingRef = useRef(false)
   const refreshAfterSave = useRef(false)
@@ -71,16 +72,22 @@ export function ProjectTimelineClient() {
     mounted.current = true
     void load()
     const refresh = () => { if (savingRef.current) return; setToday(new Date()); setLoading(true); setError(false); void load() }
-    const onFlushed = (event: Event) => {
-      if (!((event as CustomEvent<{ sent: number }>).detail?.sent > 0)) return
+    const refreshAfterSync = () => {
       // mutateTask emits TASKS_CHANGED_EVENT even for our own failed save.
-      // Only queue independent outbox successes while a PATCH is in progress.
+      // Only defer independent outbox successes during the check or PATCH.
       if (savingRef.current) refreshAfterSave.current = true
       else reloadTimeline()
+    }
+    const onFlushed = (event: Event) => {
+      if ((event as CustomEvent<{ sent: number }>).detail?.sent > 0) refreshAfterSync()
+    }
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === TASK_DEADLINE_SYNCED_KEY && event.newValue === "1") refreshAfterSync()
     }
     // Recompute date-only status at midnight, including a tab left open overnight.
     const tick = window.setInterval(() => setToday(new Date()), 60_000)
     window.addEventListener(OUTBOX_FLUSHED_EVENT, onFlushed)
+    window.addEventListener("storage", onStorage)
     window.addEventListener(TASKS_CHANGED_EVENT, refresh)
     window.addEventListener(PROJECTS_CHANGED_EVENT, refresh)
     window.addEventListener("pageshow", refresh)
@@ -89,6 +96,7 @@ export function ProjectTimelineClient() {
       requestVersion.current += 1
       window.clearInterval(tick)
       window.removeEventListener(OUTBOX_FLUSHED_EVENT, onFlushed)
+      window.removeEventListener("storage", onStorage)
       window.removeEventListener(TASKS_CHANGED_EVENT, refresh)
       window.removeEventListener(PROJECTS_CHANGED_EVENT, refresh)
       window.removeEventListener("pageshow", refresh)
@@ -111,16 +119,19 @@ export function ProjectTimelineClient() {
 
   // A sync can close the editor just before or after the save fails. Keep the
   // failure until the user dismisses the editor or selects a fresh task.
-  const listAlert = saveIssue === "unavailable"
-    ? "このタスクは元のプロジェクトで利用できません。最新の一覧から選び直してください。"
-    : saveIssue === "failed" && !selected
-      ? "期限を保存できませんでした。最新の一覧からタスクを選び直して、もう一度お試しください。"
-      : null
-  const saveError = saveIssue === "offline"
-    ? "オフラインでは期限を保存できません。接続してからお試しください。"
-    : saveIssue === "failed"
-      ? "期限を保存できませんでした。元の期限に戻しました。接続を確認して再度お試しください。"
-      : null
+  function listMessage() {
+    if (saveIssue === "unavailable") return "このタスクは元のプロジェクトで利用できません。最新の一覧から選び直してください。"
+    if (!selected && saveIssue === "pending") return "同期後の一覧からタスクを選び直して、期限を確認してください。"
+    if (!selected && saveIssue === "failed") return "期限を保存できませんでした。最新の一覧からタスクを選び直して、もう一度お試しください。"
+    return null
+  }
+  const listAlert = listMessage()
+  const saveError = saveIssue && saveIssue !== "unavailable" ? {
+    offline: "オフラインでは期限を保存できません。接続してからお試しください。",
+    pending: "このタスクには未同期の期限変更があります。送信待ちを確認し、同期後にタスクを選び直してください。",
+    unchecked: "送信待ちの変更を確認できませんでした。画面を再読み込みしてからお試しください。",
+    failed: "期限を保存できませんでした。元の期限に戻しました。接続を確認して再度お試しください。",
+  }[saveIssue] : null
 
   function select(task: ProjectTimelineTask | null) {
     setSaveIssue(null)
@@ -129,21 +140,32 @@ export function ProjectTimelineClient() {
   }
   async function saveDeadline(task: ProjectTimelineTask, scheduledAt: string) {
     if (savingRef.current) return
-    if (navigator.onLine === false) { setSaveIssue("offline"); return }
+    setSaveMessage(null)
+    if (isOffline()) { setSaveIssue("offline"); return }
     savingRef.current = true
     setSaving(true)
     setSaveIssue(null)
-    setSaveMessage(null)
     ++requestVersion.current
     setLoading(false)
     const replace = (next: ProjectTimelineTask) => setData(current => current ? { ...current, tasks: current.tasks.map(item => item.id === next.id ? next : item) } : current)
-    replace({ ...task, scheduled_at: scheduledAt || null })
+    let optimistic = false
     function invalidateSelection() {
       setSaveIssue("unavailable")
       refreshAfterSave.current = true
     }
     try {
-      const updated = await updateTask(task.id, { expected_project_id: task.project_id, scheduled_at: scheduledAt })
+      const owner = await readFreshBrowserSessionUserId()
+      if (!mounted.current) return
+      if (!owner) { setSaveIssue("unchecked"); return }
+      const pending = await hasPendingTaskDeadline(owner, task.id)
+      if (!mounted.current) return
+      // A sync may have removed the row while we were reading it. In that
+      // case the selected date is stale even if the outbox is now empty.
+      if (pending || refreshAfterSave.current) { setSaveIssue("pending"); return }
+      if (isOffline()) { setSaveIssue("offline"); return }
+      optimistic = true
+      replace({ ...task, scheduled_at: scheduledAt || null })
+      const updated = await updateTask(task.id, { expected_project_id: task.project_id, scheduled_at: scheduledAt }, owner)
       if (!mounted.current) return
       if (updated.id !== task.id || updated.project_id !== task.project_id) {
         invalidateSelection()
@@ -157,7 +179,9 @@ export function ProjectTimelineClient() {
       setSaveMessage("期限を保存しました")
     } catch (reason) {
       if (!mounted.current) return
-      if (reason instanceof ApiException && (reason.status === 403 || reason.status === 404)) {
+      if (!optimistic) {
+        setSaveIssue("unchecked")
+      } else if (reason instanceof ApiException && (reason.status === 403 || reason.status === 404)) {
         invalidateSelection()
       } else {
         replace(task)

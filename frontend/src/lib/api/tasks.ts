@@ -167,14 +167,15 @@ export async function createTask(input: CreateTaskInput, expectedOwnerId?: strin
   })
 }
 
-export function updateTask(id: string, input: TimelineDeadlineInput): Promise<TimelineDeadline>
+export function updateTask(id: string, input: TimelineDeadlineInput, owner: string): Promise<TimelineDeadline>
 export function updateTask(id: string, input: UpdateTaskInput): Promise<Task>
-export async function updateTask(id: string, input: UpdateTaskInput | TimelineDeadlineInput): Promise<Task | TimelineDeadline> {
+export async function updateTask(id: string, input: UpdateTaskInput | TimelineDeadlineInput, owner?: string): Promise<Task | TimelineDeadline> {
   return mutateTask(async () => {
-    const data = await apiFetch<{ task: Task | TimelineDeadline }>(`/api/v1/tasks/${id}`, {
-      method: "PATCH",
-      body: JSON.stringify({ task: taskWritePayload(input) }),
-    })
+    const path = `/api/v1/tasks/${id}`
+    const init = { method: "PATCH", body: JSON.stringify({ task: taskWritePayload(input) }) }
+    const data = owner
+      ? await apiFetchForOwner<{ task: TimelineDeadline }>(path, owner, init)
+      : await apiFetch<{ task: Task }>(path, init)
     return data.task
   })
 }
