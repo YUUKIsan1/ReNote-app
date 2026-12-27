@@ -4,6 +4,7 @@
 import "@/lib/navigation/history-guard"
 
 import { Suspense, useEffect, useState } from "react"
+import { flushSync } from "react-dom"
 import dynamic from "next/dynamic"
 import { usePathname } from "next/navigation"
 import { MobileHeader, MobileNavigation } from "@/components/layout/MobileAppChrome"
@@ -15,6 +16,7 @@ import { OnboardingGate } from "@/components/onboarding/OnboardingGate"
 import { NotificationsProvider } from "@/lib/notifications-context"
 import { GuestGateProvider } from "@/lib/auth/guest-gate"
 import { TaskCreateDock } from "@/components/tasks/TaskCreateDock"
+import { hasTaskCreateDraft, reconcileTaskCreateDraft } from "@/lib/tasks/create-draft"
 import { isPublicReaderPath } from "@/lib/auth/redirects"
 import { createSupabaseBrowserClient } from "@/lib/supabase/client"
 import { FocusNavigationContext } from "@/lib/channels/focus-navigation"
@@ -34,14 +36,30 @@ const QUICK_MEMO_HIDDEN_PATHS = ["/calendar", "/journal"]
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname()
+  const isShelllessPage = isShelllessPath(pathname)
+  // Never reuse a private session snapshot after visiting a login or public page.
+  return (
+    <AppFrame key={isShelllessPage ? "public" : "app"} pathname={pathname} isShelllessPage={isShelllessPage}>
+      {children}
+    </AppFrame>
+  )
+}
+
+function AppFrame({ children, pathname, isShelllessPage }: {
+  children: React.ReactNode
+  pathname: string
+  isShelllessPage: boolean
+}) {
   const isDesktop = useIsDesktop()
   const keyboardOpen = useMobileKeyboardOpen()
   const [hasSession, setHasSession] = useState<boolean | null>(null)
   const [sessionUserId, setSessionUserId] = useState<string | null>(null)
 
+  const [draftSuspended, setDraftSuspended] = useState(false)
+  const draftOwner = draftSuspended ? null : sessionUserId
+
   // Drop private page state on account switches, without remounting on the first session read.
   const [accountRevision, setAccountRevision] = useState(0)
-  const isShelllessPage = isShelllessPath(pathname)
   const isReaderPage = isPublicReaderPath(pathname)
   const [focusActive, setFocusActive] = useState(false)
   const isFocusPage = /^\/channels\/[^/]+\/focus\/?$/.test(pathname)
@@ -51,36 +69,59 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     !isFocusPage
 
   useEffect(() => {
-    if (isShelllessPage) return
-
+    // sessionStorage is tab-local. Observe sign-out even on a public page
+    // if this tab has a pending draft.
+    if (isShelllessPage && !hasTaskCreateDraft()) return
     let active = true
     const supabase = createSupabaseBrowserClient()
 
+    let revision = 0
     let displayed: string | null | undefined
-    function updateSession(session: Awaited<ReturnType<typeof supabase.auth.getSession>>["data"]["session"]) {
+    function updateSession(session: Awaited<ReturnType<typeof supabase.auth.getSession>>["data"]["session"], signedOut = false) {
       if (!active) return
+      revision++
       const next = session?.user.id ?? null
+      if (signedOut || (next && displayed !== next)) reconcileTaskCreateDraft(next)
+      if (isShelllessPage) return
       if (displayed !== undefined && displayed !== next) setAccountRevision(n => n + 1)
       displayed = next
       setHasSession(Boolean(session))
-      setSessionUserId(session?.user.id ?? null)
+      setSessionUserId(next)
+      setDraftSuspended(false)
     }
 
-    supabase.auth
-      .getSession()
-      .then(({ data }) => {
-        if (displayed === undefined) updateSession(data.session)
+    function readSession() {
+      const request = ++revision
+      supabase.auth.getSession().then(({ data }) => {
+        if (request === revision) updateSession(data.session)
+      }).catch(() => {
+        if (request === revision) updateSession(null)
       })
-      .catch(() => {
-        if (displayed === undefined) updateSession(null)
-      })
+    }
 
-    const { data: authListener } = supabase.auth.onAuthStateChange((_event, session) => {
-      updateSession(session)
+    // A frozen page can miss account changes. Remove the draft surfaces
+    // before the browser takes its snapshot, then recheck on restoration.
+    function suspend(event: PageTransitionEvent) {
+      if (!event.persisted) return
+      revision++
+      flushSync(() => setDraftSuspended(true))
+    }
+    function resume(event: PageTransitionEvent) {
+      if (event.persisted) readSession()
+    }
+    if (!isShelllessPage) {
+      window.addEventListener("pagehide", suspend)
+      window.addEventListener("pageshow", resume)
+      readSession()
+    }
+    const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
+      updateSession(session, event === "SIGNED_OUT")
     })
 
     return () => {
       active = false
+      window.removeEventListener("pagehide", suspend)
+      window.removeEventListener("pageshow", resume)
       authListener.subscription.unsubscribe()
     }
   }, [isShelllessPage])
@@ -99,7 +140,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const isGuest = hasSession === false || (isReaderPage && hasSession === null)
 
   return (
-    <GuestGateProvider key={accountRevision} isGuest={isGuest}>
+    <GuestGateProvider key={accountRevision} isGuest={isGuest} sessionUserId={draftOwner}>
       <QuickMemoProvider>
         <OnboardingGate enabled={!isGuest}>
           <NotificationsProvider>
@@ -148,7 +189,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   <Suspense fallback={null}>
                     {pathname !== "/calendar" && <CreateFab allowCreateActions={showCreateFab} />}
                   </Suspense>
-                  <TaskCreateDock />
+                  {draftOwner && <TaskCreateDock key={draftOwner} owner={draftOwner} />}
                 </>
               ) : null}
               </div>

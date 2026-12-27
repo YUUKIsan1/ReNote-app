@@ -5,7 +5,7 @@ import { Window } from "happy-dom"
 import { fileURLToPath } from "node:url"
 import { enableLock, readLock } from "./store.ts"
 
-test("the sign-out flow clears local locks, including the offline recovery path", async t => {
+test("the sign-out flow clears local locks and the task draft, including the offline recovery path", async t => {
   const win = new Window()
   t.after(() => { stop(); win.happyDOM.close() })
   Object.assign(globalThis, { window: { localStorage: win.localStorage, sessionStorage: win.sessionStorage, location: { replace() {} }, dispatchEvent() {} }, Event: win.Event })
@@ -32,14 +32,23 @@ test("the sign-out flow clears local locks, including the offline recovery path"
   await enableLock("first", "5691")
   await enableLock("second", "4578")
   storage.setItem("renote:search-history:v1:first", "[]")
+  const draftKey = "renote.task.create-draft"
+  win.sessionStorage.setItem(draftKey, JSON.stringify({ ownerId: "first", title: "作業" }))
+  win.sessionStorage.setItem("unrelated", "keep")
   window.owner = "first"
   t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 204 }))
   await signOutAndRedirect("/")
   assert.equal(storage.getItem("renote:search-history:v1:first"), null)
+  assert.equal(win.sessionStorage.getItem(draftKey), null)
+  assert.equal(win.sessionStorage.getItem("unrelated"), "keep")
   assert.equal(readLock("first"), null)
   assert.ok(readLock("second"))
   window.owner = null
   t.mock.method(globalThis, "fetch", async () => { throw new Error("offline") })
+  win.sessionStorage.setItem(draftKey, "legacy")
+  await assert.rejects(signOutAndRedirect("/"), /offline/)
+  assert.equal(win.sessionStorage.getItem(draftKey), "legacy")
   await signOutAndRedirect("/", { redirectOnFailure: true })
+  assert.equal(win.sessionStorage.getItem(draftKey), null)
   assert.equal(readLock("second"), null)
 })

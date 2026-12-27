@@ -73,16 +73,26 @@ function parseDraftView(value: unknown): TaskCreateDraftView {
   return "inbox"
 }
 
-export function readTaskCreateDraft(storage: DraftStorage): TaskCreateDraft | null {
+function draftStorage(): DraftStorage | null {
+  try {
+    return window.sessionStorage
+  } catch {
+    return null
+  }
+}
+
+export function readTaskCreateDraft(ownerId: string | null, storage = draftStorage()): TaskCreateDraft | null {
+  if (!ownerId || !storage) return null
   try {
     const raw = storage.getItem(TASK_CREATE_DRAFT_KEY)
     if (!raw) return null
     const value = JSON.parse(raw) as Partial<TaskCreateDraft> & {
+      ownerId?: unknown
       endAt?: unknown
       objective?: unknown
       expectedOutput?: unknown
     }
-    if (!value || typeof value !== "object") return null
+    if (value?.ownerId !== ownerId) return null
     const draft: TaskCreateDraft = {
       ...emptyTaskCreateDraft(
         typeof value.projectId === "string" ? value.projectId : "",
@@ -128,27 +138,59 @@ function notifyDraftChanged() {
   }
 }
 
-export function writeTaskCreateDraft(draft: TaskCreateDraft, storage: DraftStorage): void {
+// The completion callback belongs to this exact write. A late save can
+// finish after navigation, even after a new draft with identical text.
+export function writeTaskCreateDraft(
+  draft: TaskCreateDraft,
+  ownerId: string | null,
+  storage = draftStorage(),
+): (() => void) | undefined {
+  if (!ownerId || !storage) return
   try {
     if (!isTaskCreateDraftDirty(draft)) {
-      storage.removeItem(TASK_CREATE_DRAFT_KEY)
-      notifyDraftChanged()
+      if (readTaskCreateDraft(ownerId, storage)?.projectId === draft.projectId) removeDraft(storage)
       return
     }
-    storage.setItem(TASK_CREATE_DRAFT_KEY, JSON.stringify(draft))
+    const saved = JSON.stringify({ ...draft, ownerId, revision: crypto.randomUUID() })
+    storage.setItem(TASK_CREATE_DRAFT_KEY, saved)
     notifyDraftChanged()
+    return () => {
+      try {
+        if (storage.getItem(TASK_CREATE_DRAFT_KEY) === saved) removeDraft(storage)
+      } catch {
+        // A completed save must not be retried just because storage is unavailable.
+      }
+    }
   } catch {
     // Keep the in-progress form even if sessionStorage is unavailable.
   }
 }
 
-export function clearTaskCreateDraft(storage: DraftStorage): void {
+function removeDraft(storage: DraftStorage): void {
   try {
     storage.removeItem(TASK_CREATE_DRAFT_KEY)
-    notifyDraftChanged()
   } catch {
-    notifyDraftChanged()
+    // Storage restrictions must not block sign-out.
   }
+  notifyDraftChanged()
+}
+
+export function clearTaskCreateDraft(ownerId: string | null, storage = draftStorage()): void {
+  if (storage && readTaskCreateDraft(ownerId, storage)) removeDraft(storage)
+}
+
+export function hasTaskCreateDraft(): boolean {
+  try {
+    return Boolean(draftStorage()?.getItem(TASK_CREATE_DRAFT_KEY))
+  } catch {
+    return false
+  }
+}
+
+// Only run on a confirmed account or explicit sign-out. Never adopt an
+// unowned draft from a previous version, even for the same project.
+export function reconcileTaskCreateDraft(ownerId: string | null, storage = draftStorage()): void {
+  if (storage && !readTaskCreateDraft(ownerId, storage)) removeDraft(storage)
 }
 
 export function shouldShowTaskCreateDock(pathname: string, draft: TaskCreateDraft | null): boolean {

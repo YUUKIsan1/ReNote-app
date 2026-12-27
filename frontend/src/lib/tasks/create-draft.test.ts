@@ -35,12 +35,35 @@ describe("task create draft", () => {
   it("round-trips a dirty draft and forgets a blank one", () => {
     const storage = memoryStorage()
     const draft = { ...emptyTaskCreateDraft("42"), title: "週次" }
-    writeTaskCreateDraft(draft, storage)
-    assert.equal(readTaskCreateDraft(storage)?.title, "週次")
-    writeTaskCreateDraft(emptyTaskCreateDraft("42"), storage)
-    assert.equal(readTaskCreateDraft(storage), null)
-    clearTaskCreateDraft(storage)
-    assert.equal(readTaskCreateDraft(storage), null)
+    writeTaskCreateDraft(draft, "first", storage)
+    assert.equal(readTaskCreateDraft("first", storage)?.title, "週次")
+    writeTaskCreateDraft(emptyTaskCreateDraft("42"), "first", storage)
+    assert.equal(readTaskCreateDraft("first", storage), null)
+    clearTaskCreateDraft("first", storage)
+    assert.equal(readTaskCreateDraft("first", storage), null)
+  })
+
+  it("only restores or discards a draft for its confirmed owner", () => {
+    const storage = memoryStorage()
+    const draft = { ...emptyTaskCreateDraft("42"), title: "週次", sourceMemoText: "会議メモ", checklist: ["確認"] }
+    writeTaskCreateDraft(draft, "first", storage)
+    for (const owner of [null, "", "second"]) {
+      assert.equal(readTaskCreateDraft(owner, storage), null)
+      clearTaskCreateDraft(owner, storage)
+      writeTaskCreateDraft(emptyTaskCreateDraft("42"), owner, storage)
+      assert.deepEqual(readTaskCreateDraft("first", storage), draft)
+    }
+    writeTaskCreateDraft({ ...draft, title: "変更" }, null, storage)
+    writeTaskCreateDraft(emptyTaskCreateDraft("99"), "first", storage)
+    assert.deepEqual(readTaskCreateDraft("first", storage), draft)
+    clearTaskCreateDraft("first", storage)
+    assert.equal(readTaskCreateDraft("first", storage), null)
+  })
+
+  it("never adopts an unowned draft from a previous version", () => {
+    const storage = memoryStorage()
+    storage.setItem("renote.task.create-draft", JSON.stringify({ projectId: "42", title: "旧下書き" }))
+    assert.equal(readTaskCreateDraft("first", storage), null)
   })
 
   it("returns to the project create screen and hides the dock there", () => {
@@ -56,6 +79,7 @@ describe("task create draft", () => {
     storage.setItem(
       "renote.task.create-draft",
       JSON.stringify({
+        ownerId: "first",
         projectId: "42",
         title: "週次",
         sourceMemoText: "背景",
@@ -65,7 +89,7 @@ describe("task create draft", () => {
       }),
     )
 
-    const draft = readTaskCreateDraft(storage)
+    const draft = readTaskCreateDraft("first", storage)
     assert.equal(draft?.sourceMemoText, "背景\n\n目的: 意思決定する\n\n期待する結果: 判断メモ\n\n終了予定: 2026-09-25T11:00")
     assert.equal("objective" in (draft ?? {}), false)
     assert.equal("expectedOutput" in (draft ?? {}), false)
@@ -76,10 +100,10 @@ describe("task create draft", () => {
 it("restores subtask-only drafts and safely reads old or malformed checklist", () => {
   const storage = memoryStorage()
   const draft = { ...emptyTaskCreateDraft("42"), checklist: ["確認する"] }
-  writeTaskCreateDraft(draft, storage)
-  assert.deepEqual(readTaskCreateDraft(storage)?.checklist, ["確認する"])
-  storage.setItem("renote.task.create-draft", JSON.stringify({ projectId: "42", title: "旧draft" }))
-  assert.deepEqual(readTaskCreateDraft(storage)?.checklist, [])
-  storage.setItem("renote.task.create-draft", JSON.stringify({ projectId: "42", title: "draft", checklist: [null, {}, "x".repeat(150)] }))
-  assert.deepEqual(readTaskCreateDraft(storage)?.checklist, ["x".repeat(120)])
+  writeTaskCreateDraft(draft, "first", storage)
+  assert.deepEqual(readTaskCreateDraft("first", storage)?.checklist, ["確認する"])
+  storage.setItem("renote.task.create-draft", JSON.stringify({ ownerId: "first", projectId: "42", title: "旧draft" }))
+  assert.deepEqual(readTaskCreateDraft("first", storage)?.checklist, [])
+  storage.setItem("renote.task.create-draft", JSON.stringify({ ownerId: "first", projectId: "42", title: "draft", checklist: [null, {}, "x".repeat(150)] }))
+  assert.deepEqual(readTaskCreateDraft("first", storage)?.checklist, ["x".repeat(120)])
 })

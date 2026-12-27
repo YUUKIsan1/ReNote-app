@@ -16,8 +16,16 @@ const provider = (name: string) => `export const ${name}=({children})=>children;
 const mocks: Record<string, string> = {
   "next/link": "import React from 'react';export default function Link({children,prefetch,...p}){return React.createElement('a',p,children)}",
   "next/dynamic": "import React from 'react';export default function dynamic(load){let C;return function Dynamic(props){const [,set]=React.useState(0);React.useEffect(()=>{if(!C)void load().then(value=>{C=value;set(1)})},[]);return C?React.createElement(C,props):null}}",
-  "next/navigation": "const router={push(){},replace(){}};const search=new URLSearchParams();export const useRouter=()=>router;export const usePathname=()=>'/dashboard';export const useSearchParams=()=>search",
-  "@/lib/supabase/client": "const session={user:{id:'fixture-owner'}};export const createSupabaseBrowserClient=()=>({auth:{getSession:async()=>({data:{session}}),onAuthStateChange:()=>({data:{subscription:{unsubscribe(){}}}})}})",
+  "next/navigation": "const router={push(){},replace(){}};const search=new URLSearchParams();export const useRouter=()=>router;export const usePathname=()=>window.location.pathname;export const useSearchParams=()=>search",
+  "@/lib/supabase/client": `
+    const session={user:{id:'fixture-owner'}}
+    const listeners=new Set()
+    window.authEvent=(event,value)=>listeners.forEach(fn=>fn(event,value))
+    export const createSupabaseBrowserClient=()=>({auth:{
+      getSession:async()=>({data:{session:await(window.pendingSession??session)}}),
+      onAuthStateChange(fn){listeners.add(fn);return{data:{subscription:{unsubscribe(){listeners.delete(fn)}}}}}
+    }})
+  `,
   "@/lib/api/client": "export class ApiException extends Error{};export const readBrowserSessionUserId=async()=>'fixture-owner';export const readFreshBrowserSessionUserId=readBrowserSessionUserId;export const apiFetchForOwner=async()=>{throw new Error('offline')}",
   "@/components/layout/Sidebar": "export const Sidebar=()=>null;export const TopBar=()=>null",
   "@/components/layout/MobileDrawer": "export const MobileDrawer=()=>null",
@@ -61,7 +69,7 @@ function keyboardCss() {
 async function fixture(t, width: number) {
   win.happyDOM.setViewport({ width, height: 812 })
   Object.assign(viewport, { width, height: 812 })
-  writeTaskCreateDraft({ ...emptyTaskCreateDraft(), title: "合成の下書き" }, sessionStorage)
+  writeTaskCreateDraft({ ...emptyTaskCreateDraft(), title: "合成の下書き" }, "fixture-owner", sessionStorage)
   const style = document.createElement("style"); style.textContent = keyboardCss(); document.head.append(style)
   const container = document.createElement("div"); document.body.append(container)
   const root = createRoot(container)
@@ -134,4 +142,66 @@ test("a wide screen keeps its controls when the window gets shorter while typing
   for (const selector of [NAV, DOCK]) assert.notEqual(f.css(selector).visibility, "hidden", selector)
   assert.notEqual(f.css(FAB).opacity, "0")
   assert.notEqual(f.css(TOAST).bottom, "auto")
+})
+
+async function draftShell(t) {
+  const container = document.createElement("div")
+  document.body.append(container)
+  const root = createRoot(container)
+  t.after(async () => {
+    await act(async () => root.unmount())
+    container.remove()
+    sessionStorage.clear()
+    delete window.pendingSession
+  })
+  const show = async (path: string) => {
+    history.replaceState(null, "", path)
+    await act(async () => root.render(h(AppShell, null, "画面")))
+  }
+  return { container, show }
+}
+
+test("the task dock rechecks the owner after login, ignores stale reads and purges foreign drafts", async t => {
+  const { container, show } = await draftShell(t)
+  const key = "renote.task.create-draft"
+  sessionStorage.setItem(key, JSON.stringify({ title: "旧下書き" }))
+  await show("/dashboard")
+  assert.ok(!container.querySelector(DOCK))
+  assert.equal(sessionStorage.getItem(key), null)
+  await act(async () => { writeTaskCreateDraft({ ...emptyTaskCreateDraft(), title: "作業A" }, "fixture-owner", sessionStorage) })
+  assert.match(container.querySelector(DOCK)!.textContent, /作業A/)
+  await show("/login")
+  let finish
+  window.pendingSession = new Promise(resolve => { finish = resolve })
+  await show("/dashboard")
+  assert.ok(!container.querySelector(DOCK))
+  await act(async () => window.authEvent("SIGNED_IN", { user: { id: "second" } }))
+  await act(async () => finish({ user: { id: "fixture-owner" } }))
+  assert.ok(!container.querySelector(DOCK))
+  assert.equal(sessionStorage.getItem(key), null)
+  await act(async () => { writeTaskCreateDraft({ ...emptyTaskCreateDraft(), title: "作業B" }, "second", sessionStorage) })
+  assert.match(container.querySelector(DOCK)!.textContent, /作業B/)
+  await show("/login")
+  await act(async () => window.authEvent("SIGNED_OUT", null))
+  assert.ok(!container.querySelector(DOCK))
+  assert.equal(sessionStorage.getItem(key), null)
+})
+
+test("a cached page must recheck the session before showing a task draft again", async t => {
+  const { container, show } = await draftShell(t)
+  writeTaskCreateDraft({ ...emptyTaskCreateDraft(), title: "作業A" }, "fixture-owner")
+  await show("/dashboard")
+  assert.match(container.querySelector(DOCK)!.textContent, /作業A/)
+  const transition = (name: string) => act(async () => {
+    win.dispatchEvent(Object.assign(new win.Event(name), { persisted: true }))
+  })
+  let finish
+  window.pendingSession = new Promise(resolve => { finish = resolve })
+  await transition("pagehide")
+  assert.ok(!container.querySelector(DOCK))
+  await transition("pageshow")
+  assert.ok(!container.querySelector(DOCK))
+  await act(async () => finish({ user: { id: "second" } }))
+  assert.ok(!container.querySelector(DOCK))
+  assert.equal(sessionStorage.getItem("renote.task.create-draft"), null)
 })

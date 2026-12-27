@@ -2,7 +2,7 @@
 
 import { ActionLabel } from "@/components/common/ActionFeedback"
 import { ActionGlass } from "@/components/glass/Glass"
-import { FormEvent, useEffect, useId, useRef, useState } from "react"
+import { FormEvent, useEffect, useId, useLayoutEffect, useRef, useState } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import {
   CalendarDays,
@@ -19,7 +19,6 @@ import { QueuedOfflineError } from "@/lib/pwa/outbox"
 import { taskPostCreatePath } from "@/lib/tasks/post-create-navigation"
 import { SIMPLE_TASK_CREATE, simpleTaskCreatePayload } from "@/lib/tasks/simple-create"
 import {
-  clearTaskCreateDraft,
   emptyTaskCreateDraft,
   isTaskCreateDraftDirty,
   readTaskCreateDraft,
@@ -30,11 +29,13 @@ import { TaskCreateStatus, taskCreateStatusMismatch, useTaskCreateStatus } from 
 import type { ProjectStatusOption, Task } from "@/types/task"
 
 export function NewTaskClient({
+  owner,
   fixedProjectId,
   projectName = "",
   statusOptions = [],
   onCreated,
 }: {
+  owner: string
   fixedProjectId: string
   projectName?: string
   statusOptions?: ProjectStatusOption[]
@@ -57,8 +58,14 @@ export function NewTaskClient({
   const [draftHydrated, setDraftHydrated] = useState(false)
   const formId = useId()
   const saveInFlight = useRef(false)
+  const clearSavedDraft = useRef<(() => void) | undefined>(undefined)
   const nextChecklistId = useRef(0)
   const errorRef = useRef<HTMLParagraphElement>(null)
+
+  // A previous account's save may finish after the form has been replaced.
+  useLayoutEffect(() => () => {
+    saveInFlight.current = false
+  }, [])
 
   useEffect(() => {
     if (!error) return
@@ -68,7 +75,7 @@ export function NewTaskClient({
 
   useEffect(() => {
     const frame = window.requestAnimationFrame(() => {
-      const draft = readTaskCreateDraft(window.sessionStorage)
+      const draft = readTaskCreateDraft(owner)
       if (draft && draft.projectId === fixedProjectId) {
         setTitle(draft.title)
         setSourceMemoText(draft.sourceMemoText)
@@ -84,11 +91,11 @@ export function NewTaskClient({
     })
 
     return () => window.cancelAnimationFrame(frame)
-  }, [fixedProjectId, setStatusValue])
+  }, [fixedProjectId, owner, setStatusValue])
 
   useEffect(() => {
     if (!draftHydrated) return
-    writeTaskCreateDraft(
+    clearSavedDraft.current = writeTaskCreateDraft(
       {
         ...emptyTaskCreateDraft(fixedProjectId, returnView),
         title,
@@ -101,13 +108,14 @@ export function NewTaskClient({
         externalUrl,
         labelDraft,
       },
-      window.sessionStorage,
+      owner,
     )
   }, [
     draftHydrated,
     checklistRows,
     externalUrl,
     fixedProjectId,
+    owner,
     labelDraft,
     labels,
     returnView,
@@ -139,6 +147,7 @@ export function NewTaskClient({
     event.preventDefault()
     if (saveInFlight.current || !draftHydrated || !valid || !title.trim()) return
 
+    const clearSubmittedDraft = clearSavedDraft.current
     saveInFlight.current = true
     setSubmitting(true)
     setError(null)
@@ -156,8 +165,9 @@ export function NewTaskClient({
           labels: normalizedLabels(),
           checklist: checklistRows.map(row => row.text),
         }),
-      })
-      clearTaskCreateDraft(window.sessionStorage)
+      }, owner)
+      clearSubmittedDraft?.()
+      if (!saveInFlight.current) return
       if (onCreated) {
         onCreated(task)
         saveInFlight.current = false
@@ -170,10 +180,11 @@ export function NewTaskClient({
       }
     } catch (submitError) {
       if (submitError instanceof QueuedOfflineError) {
-        clearTaskCreateDraft(window.sessionStorage)
-        router.push(cancelHref)
+        clearSubmittedDraft?.()
+        if (saveInFlight.current) router.push(cancelHref)
         return
       }
+      if (!saveInFlight.current) return
       saveInFlight.current = false
       setSubmitting(false)
       setError(submitError instanceof Error ? submitError.message : "作業を作成できませんでした")
@@ -193,6 +204,8 @@ export function NewTaskClient({
   }
   const close = () => { if (!saveInFlight.current) router.replace(cancelHref) }
   const control = "min-h-12 rounded-lg border border-border-default bg-card px-3 text-base text-text-primary outline-none focus:border-brand focus:ring-2 focus:ring-brand/20"
+
+  if (!draftHydrated) return null
 
   return (
     <Drawer isOpen onOpenChange={(open) => { if (!open) close() }}>

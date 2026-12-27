@@ -9,6 +9,7 @@ import { createSupabaseBrowserClient } from "@/lib/supabase/client"
 import { clearDeletedProjects } from "@/lib/projects/deleted-projects"
 import { clearCreatedProjects } from "@/lib/projects/created-projects"
 import { clearAllDocumentDrafts } from "@/lib/documents/unsaved-draft"
+import { reconcileTaskCreateDraft } from "@/lib/tasks/create-draft"
 import { clearSearchHistory } from "@/lib/home/search-history"
 import { clearAppLock } from "@/lib/auth/app-lock/store"
 
@@ -31,6 +32,7 @@ async function clearPwaRuntimeCaches(userId: string | null) {
   clearSearchHistory(userId)
   clearAppLock(userId)
   clearCreatedProjects()
+  reconcileTaskCreateDraft(null)
   for (const name of ["localStorage", "sessionStorage"] as const) {
     try { clearAllDocumentDrafts(window[name]) } catch { /* Storage may be disabled. */ }
   }

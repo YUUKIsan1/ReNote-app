@@ -14,8 +14,9 @@ import { ReNoteMark } from "@/components/layout/ReNoteMark"
 import { createLoginPath, guestRegisterReturnPath, isPublicReaderPath } from "@/lib/auth/redirects"
 
 interface GuestGateContextValue {
-  /** True while session is unknown or absent — chrome stays locked. */
   isGuest: boolean
+  /** Protected routes can show chrome before the owner is known. */
+  sessionUserId: string | null
   openRegisterGate: (intentPath?: string) => void
   closeRegisterGate: () => void
 }
@@ -27,6 +28,7 @@ export function useGuestGate() {
   if (!value) {
     return {
       isGuest: false,
+      sessionUserId: null,
       openRegisterGate: () => undefined,
       closeRegisterGate: () => undefined,
     } satisfies GuestGateContextValue
@@ -37,9 +39,11 @@ export function useGuestGate() {
 export function GuestGateProvider({
   children,
   isGuest,
+  sessionUserId = null,
 }: {
   children: ReactNode
   isGuest: boolean
+  sessionUserId?: string | null
 }) {
   const [open, setOpen] = useState(false)
   const [intentPath, setIntentPath] = useState("/dashboard")
@@ -61,8 +65,8 @@ export function GuestGateProvider({
   }, [])
 
   const value = useMemo(
-    () => ({ isGuest, openRegisterGate, closeRegisterGate }),
-    [isGuest, openRegisterGate, closeRegisterGate],
+    () => ({ isGuest, sessionUserId, openRegisterGate, closeRegisterGate }),
+    [isGuest, sessionUserId, openRegisterGate, closeRegisterGate],
   )
 
   return (
