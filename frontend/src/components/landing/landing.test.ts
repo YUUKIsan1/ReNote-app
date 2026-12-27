@@ -179,6 +179,37 @@ for (const locale of ["ja", "en"] as const) {
     assert.match(faq, locale === "ja" ? /既存のメモ.*編集.*接続/ : /editing existing memos requires a connection/i)
   })
 
+  for (const [href, destinationTitle] of Object.entries({
+    "/terms": "利用規約 | ReNote",
+    "/privacy": "プライバシーポリシー | ReNote",
+    "/contact": "お問い合わせ | ReNote",
+  })) {
+    test(locale + " landing cleanup preserves metadata already set by " + href, async t => {
+      const originalTitle = win.document.title
+      const description = win.document.createElement("meta")
+      description.name = "description"
+      win.document.head.append(description)
+      t.after(() => {
+        description.remove()
+        win.document.title = originalTitle
+      })
+      const root = await mount(t)
+      if (locale === "en") await switchLanguage()
+      assert.equal(win.document.title, localeData[locale].metadata.title)
+      assert.equal(description.content, localeData[locale].metadata.description)
+      await act(() => container.querySelector('footer a[href="' + href + '"]')!.click())
+      assert.equal(win.location.pathname, href)
+
+      // The router can commit the new head before the landing effect cleans up.
+      win.document.title = destinationTitle
+      description.content = "Destination description"
+      await act(() => root.render(page()))
+      assert.equal(container.querySelector("#top"), null)
+      assert.equal(win.document.title, destinationTitle)
+      assert.equal(description.content, "Destination description")
+    })
+  }
+
   test(locale + " first signup navigates to login without showing the startup splash", async t => {
     const root = await mount(t)
     if (locale === "en") await switchLanguage()
@@ -207,6 +238,15 @@ test("reopening the landing restores the chosen language and metadata in both di
     assert.equal(win.document.title, localeData[locale].metadata.title)
     assert.equal(container.querySelector("h1")!.textContent, localeData[locale].hero.join(""))
   }
+})
+
+test("cleanup restores the previous title when the destination has not set one yet", async t => {
+  const previousTitle = win.document.title
+  const root = await mount(t)
+  await switchLanguage()
+  assert.equal(win.document.title, localeData.en.metadata.title)
+  await act(() => root.render(null))
+  assert.equal(win.document.title, previousTitle)
 })
 
 test("a direct app startup still shows the splash", async t => {

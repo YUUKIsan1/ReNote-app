@@ -116,9 +116,12 @@ export function ReNoteLandingPage() {
     document.title = t.metadata.title
     if (description) description.content = t.metadata.description
     return () => {
-      document.documentElement.lang = previousLang
-      document.title = previousTitle
-      if (description && previousDescription !== undefined) description.content = previousDescription
+      // Next.js may have already applied the destination's metadata.
+      if (document.documentElement.lang === locale) document.documentElement.lang = previousLang
+      if (document.title === t.metadata.title) document.title = previousTitle
+      if (description?.content === t.metadata.description && previousDescription !== undefined) {
+        description.content = previousDescription
+      }
     }
   }, [locale, t.metadata])
 
