@@ -27,7 +27,7 @@ export const localeData = {
       ["小さな進捗が、見えてくる。", "日々のジャーナルから、週次・月次の完了タスク、集中時間、記録日数を自動集計。ヒートマップで日々を振り返り、ワンタップでドキュメントの下書きに。"],
       ["話さずに、一緒に集中。", "招待制でもオープンでも。ひとこと宣言してポモドーロを始めると、仲間の宣言が見えます。予定時間まで集中して終えたら、自動で完了ログに。"],
       ["自分の書き方を、下書きにも。", "MCP 対応の AI に、文体ノートを参考にした下書きを依頼。やり直しを頼み、学んだことをノートに残せます。連携は許可した範囲だけ。保護中の本文は渡しません。"],
-      ["書きかけに、すぐ戻れる。", "⌘K / Ctrl+K で横断検索。種類別の絞り込み、一致箇所の強調、最近の検索から探せます。PWA ならオフラインでも読み書きでき、復帰時に競合を検知して自動同期します。"],
+      ["書きかけに、すぐ戻れる。", "⌘K / Ctrl+K で横断検索。種類別の絞り込み、一致箇所の強調、最近の検索から探せます。PWA なら対応するドキュメントをオフラインで編集でき、再接続時に自動で同期します。"],
     ],
     workflow: "朝の予定から、週末の振り返りまで。",
     steps: [
@@ -39,14 +39,14 @@ export const localeData = {
     trust: "仕事の本音を、安心して書けるように。",
     safeguards: [
       ["本文だけを暗号化", "保護を選んだドキュメントやメモの本文は、サーバー上で AES-256-GCM を使って暗号化して保存。認証アプリの2段階認証（2FA）で開きます。検索用のタイトルは平文で残り、保護中の本文は外部 AI からも遮断されます。"],
-      ["端末での起動時ロック", "初期状態はオフで、必要な人だけが PIN や対応端末の生体認証を使える仕組みを検討しています。現在はまだ利用できません。"],
-      ["接続が途切れても", "PWA では、端末に保存された対応データをオフラインで閲覧・編集できます。接続が戻ると自動で同期し、別の編集と競合したときはお知らせします。"],
+      ["端末での起動時ロック", "アプリロックは初期状態ではオフです。端末ごとに PIN を設定すると、起動時に画面をロックできます。対応端末では生体認証でも解除できます。"],
+      ["接続が途切れても", "端末に保存した対応ドキュメントは、オフラインでも編集できます。接続が戻ると自動で同期し、変更が競合したときはお知らせします。"],
       ["広告のない作業面", "集中を妨げる広告はありません。文章は Markdown、表は CSV で手元に書き出して、別のツールでも使えます。"],
     ],
     faq: "よくある質問",
     questions: [
       ["無料で使い始められますか？", "はい。アカウントを作成して、プロジェクトや日々の記録から始められます。"],
-      ["スマートフォンで、電波がなくても使えますか？", "ホーム画面に追加して PWA として使えます。一度開いて端末に保存されたメモなどは、オフラインでも閲覧・編集できます。"],
+      ["スマートフォンで、電波がなくても使えますか？", "ホーム画面に追加すると、オフラインでも端末に保存した保護されていないメモを読んだり、新しいメモを作成したりできます。対応するドキュメントは編集もできます。既存のメモを編集するには接続が必要です。"],
       ["大切なメモはどう守れますか？", "個人メモで「暗号化して保護」を選び、認証アプリを設定します。タイトルは検索用に残るため、機密情報は本文に書いてください。"],
       ["データを持ち出せますか？", "ドキュメントの文章は Markdown、スプレッドシートは CSV で書き出せます。"],
       ["作業部屋では、会話が必要ですか？", "必要ありません。宣言も完了メモも任意です。チャットの返信に追われることなく、自分の作業に集中できます。"],
@@ -76,7 +76,7 @@ export const localeData = {
       ["See small steps add up.", "Journal each day. Weekly and monthly reviews tally completed tasks, focus time and days logged. See the pattern in a heatmap and turn it into a draft with one tap."],
       ["Work together in silence.", "Join an open or invite-only channel. Share a goal, start a Pomodoro and see what others are working on. Finish a full session to log it automatically."],
       ["Keep your voice in the draft.", "Ask an MCP assistant to draft with your style notes, request revisions and save what it learns. Access stays within your permissions and protected text stays out."],
-      ["Pick up where you left off.", "Search across your workspace with ⌘K / Ctrl+K. Filter by type, see highlighted matches or revisit recent queries. Read and edit offline in the PWA with automatic sync and conflict detection."],
+      ["Pick up where you left off.", "Search across your workspace with ⌘K / Ctrl+K. Filter by type, see highlighted matches or revisit recent queries. Edit supported documents offline in the PWA. Changes sync when you reconnect."],
     ],
     workflow: "From morning plans to a weekly review.",
     steps: [
@@ -88,14 +88,14 @@ export const localeData = {
     trust: "A private place to think out loud.",
     safeguards: [
       ["Encrypt the contents", "When you protect a document or memo, its body is encrypted on the server using AES-256-GCM. Unlock it with an authenticator app (2FA). Titles stay in plain text for search. External AI cannot read protected text."],
-      ["Lock on launch", "Under consideration, not available yet. The proposed lock would be off by default, with optional PIN or biometric access on supported devices."],
-      ["Keep working offline", "The PWA lets you read and edit supported items saved on your device. It syncs when you reconnect and flags conflicting changes."],
+      ["Lock on launch", "App lock is off by default. Set a PIN on each device to lock the screen when ReNote opens. On supported devices, you can also unlock it with biometrics."],
+      ["Keep working offline", "You can edit supported documents saved on your device even when you’re offline. ReNote syncs your changes when you reconnect and flags any conflicts."],
       ["Your work travels with you", "Work without ads. Take your writing with you as Markdown and your spreadsheets as CSV."],
     ],
     faq: "Frequently asked questions",
     questions: [
       ["Can I start for free?", "Yes. Create an account to start a project or make your first journal entry."],
-      ["Can I use it offline on my phone?", "Add ReNote to your home screen as a PWA. You can read and edit supported items such as memos already saved on your device."],
+      ["Can I use it offline on my phone?", "Add ReNote to your home screen as a PWA. Offline, you can read unprotected memos saved on your device, create new memos and edit supported documents. Editing existing memos requires a connection."],
       ["How do I protect a sensitive note?", "Choose protection on a personal memo and set up an authenticator app. Keep sensitive details in the body, since the title stays searchable."],
       ["Can I take my work with me?", "Export written documents as Markdown and spreadsheets as CSV."],
       ["Do I need to chat in a focus room?", "No. Intentions and closing notes are optional. Work at your own pace without keeping up with chat."],

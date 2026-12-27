@@ -1,6 +1,7 @@
 "use client"
 
 import { ArrowDown, ArrowRight, Download, LockKeyhole, Menu, WifiOff, X } from "lucide-react"
+import Link from "next/link"
 import { useEffect, useRef, useState } from "react"
 import { ReNoteMark } from "@/components/layout/ReNoteMark"
 import { PUBLIC_LEGAL_LINKS } from "@/lib/public-legal-links"
@@ -10,15 +11,15 @@ import { Features, Story } from "./Sections"
 import "./renote-landing.css"
 
 function Brand() {
-  return <a className="inline-flex min-h-11 items-center gap-1.5 text-xl font-semibold tracking-tight" href="#top">
-    <ReNoteMark variant="pages" className="size-7 text-brand" />ReNote
+  return <a className="inline-flex min-h-11 shrink-0 items-center gap-1.5 whitespace-nowrap text-base font-semibold tracking-tight min-[360px]:text-xl" href="#top">
+    <ReNoteMark variant="pages" className="size-6 text-brand min-[360px]:size-7" />ReNote
   </a>
 }
 
 function Start({ t, compact = false }: { t: Copy; compact?: boolean }) {
-  return <a href={startHref} className={`inline-flex min-h-11 items-center justify-center gap-3 rounded-lg bg-brand font-semibold text-brand-foreground transition-colors hover:bg-brand-hover ${compact ? "px-2.5 text-xs sm:px-4 sm:text-sm" : "px-5 py-3 text-sm sm:px-6 sm:text-base"}`}>
+  return <Link href={startHref} className={`inline-flex min-h-11 items-center justify-center gap-3 rounded-lg bg-brand font-semibold text-brand-foreground transition-colors hover:bg-brand-hover ${compact ? "px-2.5 text-xs sm:px-4 sm:text-sm" : "px-5 py-3 text-sm sm:px-6 sm:text-base"}`}>
     {t.start}{!compact && <ArrowRight size={17} aria-hidden />}
-  </a>
+  </Link>
 }
 
 function Links({ t }: { t: Copy }) {
@@ -38,7 +39,7 @@ function Header({ locale, change }: { locale: Locale; change: (next: Locale) => 
           toggle.current?.focus()
         }
       }}>
-      <div className="mx-auto flex min-h-16 max-w-6xl items-center justify-between px-3 sm:px-6 md:min-h-18">
+      <div className="mx-auto flex min-h-16 max-w-6xl items-center justify-between px-2 min-[360px]:px-3 sm:px-6 md:min-h-18">
         <Brand />
         <nav className="hidden gap-7 text-sm text-text-secondary lg:absolute lg:left-1/2 lg:flex lg:-translate-x-1/2"><Links t={t} /></nav>
         <div className="flex items-center gap-0.5 sm:gap-4">
@@ -49,7 +50,7 @@ function Header({ locale, change }: { locale: Locale; change: (next: Locale) => 
             <span className="mx-0.5 sm:mx-1">/</span>
             <span className={locale === "en" ? "text-brand" : ""}>EN</span>
           </button>
-          <a href="/login" className="hidden min-h-11 items-center text-sm hover:text-brand sm:flex">{t.login}</a>
+          <Link href="/login" className="hidden min-h-11 items-center text-sm hover:text-brand sm:flex">{t.login}</Link>
           <Start compact t={t} />
           <button ref={toggle} className="grid size-11 place-items-center lg:hidden" aria-label={open ? t.close : t.menu}
             aria-controls="mobile-links" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -60,7 +61,7 @@ function Header({ locale, change }: { locale: Locale; change: (next: Locale) => 
       <nav id="mobile-links" hidden={!open} className="absolute inset-x-0 top-full border-b border-border-default bg-secondary px-5 py-3 text-text-secondary lg:hidden"
         onClick={() => setOpen(false)}>
         <Links t={t} />
-        <a className="flex min-h-11 items-center justify-center text-brand sm:hidden" href="/login">{t.login}</a>
+        <Link className="flex min-h-11 items-center justify-center text-brand sm:hidden" href="/login">{t.login}</Link>
       </nav>
     </header>
   )
@@ -139,7 +140,7 @@ export function ReNoteLandingPage() {
         <section className="lp-light relative isolate border-y border-border-default px-4 py-20 text-center md:py-28">
           <h2 className="lp-heading">{t.closing}</h2>
           <div className="mt-7 flex items-center justify-center gap-6">
-            <Start t={t} /><a href="/login" className="inline-flex min-h-11 items-center text-sm hover:text-brand">{t.login}</a>
+            <Start t={t} /><Link href="/login" className="inline-flex min-h-11 items-center text-sm hover:text-brand">{t.login}</Link>
           </div>
         </section>
       </main>
@@ -148,14 +149,14 @@ export function ReNoteLandingPage() {
           <div><Brand /><p className="mt-2 text-sm text-text-secondary">{t.about}</p></div>
           <nav className="flex flex-wrap gap-x-5 text-sm text-text-secondary">
             <Links t={t} />
-            <a className="inline-flex min-h-11 items-center hover:text-brand" href="/login">{t.login}</a>
-            <a className="inline-flex min-h-11 items-center text-brand" href={startHref}>{t.start}</a>
+            <Link className="inline-flex min-h-11 items-center hover:text-brand" href="/login">{t.login}</Link>
+            <Link className="inline-flex min-h-11 items-center text-brand" href={startHref}>{t.start}</Link>
           </nav>
         </div>
         <div className="mt-8 flex flex-wrap items-center justify-between gap-x-4 border-t border-border-default pt-3 text-xs text-text-secondary">
           <span>© ReNote</span>
           <div className="flex flex-wrap gap-x-4">
-            {PUBLIC_LEGAL_LINKS.map(({ href }) => <a className="inline-flex min-h-11 items-center hover:text-brand" key={href} href={href}>{t.legal[href]}</a>)}
+            {PUBLIC_LEGAL_LINKS.map(({ href }) => <Link className="inline-flex min-h-11 items-center hover:text-brand" key={href} href={href}>{t.legal[href]}</Link>)}
           </div>
         </div>
       </footer>

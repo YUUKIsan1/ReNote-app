@@ -13,7 +13,7 @@ import { samples } from "./preview-data.ts"
 const frontend = fileURLToPath(new URL("../../../", import.meta.url))
 const dir = mkdtempSync(join(tmpdir(), "landing-"))
 const outfile = join(dir, "landing.cjs")
-const win = new Window()
+const win = new Window({ url: "https://example.test/" })
 const req = createRequire(import.meta.url)
 after(() => {
   stop()
@@ -26,27 +26,54 @@ await build({
   loader: { ".css": "empty" },
   plugins: [{ name: "shared-react", setup(b) {
     b.onResolve({ filter: /^(?:react|react-dom)(?:\/.*)?$/ }, a => ({ path: req.resolve(a.path), external: true }))
+    // Only Next links perform client navigation. Keep the layout mounted
+    // while the pathname changes so StartupSplash retains its initial route.
+    b.onResolve({ filter: /^next\/(link|navigation)$/ }, a => ({ path: a.path, namespace: "router" }))
+    b.onLoad({ filter: /.*/, namespace: "router" }, () => ({
+      loader: "tsx", resolveDir: frontend, contents: `
+        export const usePathname = () => window.location.pathname
+        export default function Link(props) {
+          return <a {...props} onClick={event => {
+            event.preventDefault()
+            window.history.pushState(null, "", props.href)
+          }} />
+        }
+      `,
+    }))
   } }],
   stdin: { resolveDir: frontend, loader: "tsx", contents: `
     import { ReNoteLandingPage } from "./src/components/landing/ReNoteLandingPage"
+    import { StartupSplash } from "./src/components/layout/AppSplash"
     export { act } from "react"
     export { createRoot } from "react-dom/client"
-    export const page = () => <ReNoteLandingPage />
+    export const page = () => <>{window.location.pathname === "/" && <ReNoteLandingPage />}<StartupSplash /></>
   ` },
 })
 Object.assign(globalThis, {
   window: win, document: win.document, localStorage: win.localStorage,
+  requestAnimationFrame: win.requestAnimationFrame.bind(win),
+  cancelAnimationFrame: win.cancelAnimationFrame.bind(win),
   IS_REACT_ACT_ENVIRONMENT: true,
 })
 const { act, createRoot, page } = req(outfile)
 const container = win.document.createElement("div")
 win.document.body.append(container)
+// Prevent the test browser from following ordinary anchors over the network.
+container.addEventListener("click", event => event.preventDefault())
 const forbidden = /\/posts|#publishing|test uesr|記事とスライド|公開プロフィール|有料|課金|料金|決済|[0-9]円|[$¥￥€£]\s*\d|\b(pricing|paid plans?|billing|subscription|checkout|payments?)\b/i
 
-test("landing content and destinations stay complete in both languages", async t => {
+async function mount(t, path = "/") {
+  win.history.replaceState(null, "", path)
+  win.localStorage.clear()
+  win.sessionStorage.clear()
   const root = createRoot(container)
   t.after(async () => { await act(() => root.unmount()) })
   await act(() => root.render(page()))
+  return root
+}
+
+test("landing content and destinations stay complete in both languages", async t => {
+  await mount(t)
   for (const locale of ["ja", "en"] as const) {
     const copy = localeData[locale]
     if (locale === "en") {
@@ -88,4 +115,101 @@ test("landing content and destinations stay complete in both languages", async t
     }
     await act(() => tabs[0].click())
   }
+})
+
+const switchLanguage = () => act(() => container.querySelector("header button")!.click())
+
+for (const locale of ["ja", "en"] as const) {
+  test(locale + " restores the previous sentence and undoes the change in the editor", async t => {
+    await mount(t)
+    if (locale === "en") await switchLanguage()
+    const sample = samples[locale]
+    const sentence = () => container.querySelector('#panel-document p[aria-live="polite"]')!.textContent
+    const action = () => container.querySelector("#panel-document button")!
+    assert.equal(sentence(), sample.after)
+    assert.equal(action().textContent, sample.restore)
+    await act(() => action().click())
+    assert.equal(sentence(), sample.before)
+    assert.equal(action().textContent, sample.undo)
+    await act(() => action().click())
+    assert.equal(sentence(), sample.after)
+    assert.equal(action().textContent, sample.restore)
+  })
+
+  test(locale + " mobile menu toggles, closes on selection and returns focus on Escape", async t => {
+    await mount(t)
+    if (locale === "en") await switchLanguage()
+    const toggle = container.querySelector('button[aria-controls="mobile-links"]')!
+    const menu = container.querySelector("#mobile-links")!
+    const section = menu.querySelector('a[href="#features"]')!
+    const check = open => {
+      assert.equal(menu.hidden, !open)
+      assert.equal(toggle.getAttribute("aria-expanded"), String(open))
+      assert.equal(toggle.getAttribute("aria-label"), open ? localeData[locale].close : localeData[locale].menu)
+    }
+    check(false)
+    await act(() => toggle.click())
+    check(true)
+    await act(() => toggle.click())
+    check(false)
+    await act(() => toggle.click())
+    check(true)
+    await act(() => section.click())
+    check(false)
+    await act(() => toggle.click())
+    check(true)
+    section.focus()
+    assert.equal(win.document.activeElement, section)
+    await act(() => {
+      section.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+    })
+    check(false)
+    assert.equal(win.document.activeElement, toggle)
+  })
+
+  test(locale + " describes device lock and the limits of offline editing", async t => {
+    await mount(t)
+    if (locale === "en") await switchLanguage()
+    const trust = container.querySelector("#trust")!.textContent
+    const faq = container.querySelector("#faq details:nth-of-type(2) p")!.textContent
+    assert.doesNotMatch(trust, /検討中|検討しています|まだ利用できません|under consideration|not available yet/i)
+    assert.match(trust, locale === "ja" ? /初期.*オフ.*端末ごと.*PIN.*生体認証/ : /off by default.*PIN.*each device.*biometric/i)
+    assert.match(faq, locale === "ja" ? /保護されていないメモ.*読.*新しいメモ.*作成/ : /read unprotected memos.*create new memos/i)
+    assert.match(faq, locale === "ja" ? /対応するドキュメント.*編集/ : /edit supported documents/i)
+    assert.match(faq, locale === "ja" ? /既存のメモ.*編集.*接続/ : /editing existing memos requires a connection/i)
+  })
+
+  test(locale + " first signup navigates to login without showing the startup splash", async t => {
+    const root = await mount(t)
+    if (locale === "en") await switchLanguage()
+    const start = container.querySelector('main a[href="/login?next=%2Fdashboard"]')!
+    assert.equal(start.textContent, localeData[locale].start)
+    assert.equal(container.querySelector(".app-splash"), null)
+    await act(() => start.click())
+    assert.equal(win.location.pathname + win.location.search, "/login?next=%2Fdashboard")
+    await act(() => root.render(page()))
+    assert.equal(container.querySelector("#top"), null)
+    assert.equal(container.querySelector(".app-splash"), null)
+    assert.equal(win.sessionStorage.getItem("renote-splash-shown"), null)
+  })
+}
+
+test("reopening the landing restores the chosen language and metadata in both directions", async t => {
+  const root = await mount(t)
+  for (const locale of ["en", "ja"] as const) {
+    await switchLanguage()
+    assert.equal(win.localStorage.getItem(localeKey), locale)
+    await act(() => root.render(null))
+    await act(() => root.render(page()))
+    await act(async () => { await new Promise(resolve => win.requestAnimationFrame(resolve)) })
+    assert.equal(container.querySelector("#top")!.lang, locale)
+    assert.equal(win.document.documentElement.lang, locale)
+    assert.equal(win.document.title, localeData[locale].metadata.title)
+    assert.equal(container.querySelector("h1")!.textContent, localeData[locale].hero.join(""))
+  }
+})
+
+test("a direct app startup still shows the splash", async t => {
+  await mount(t, "/login")
+  assert.ok(container.querySelector(".app-splash"))
 })
