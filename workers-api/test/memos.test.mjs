@@ -182,3 +182,23 @@ test("memo delegate rejects missing or foreign memos before locking task usage",
   assert.equal(client.calls.some((call) => call.text.includes("FROM users")), false);
   assert.equal(client.calls.at(-1).text, "ROLLBACK");
 });
+
+test("personal memo pages keep microseconds and use ID to resolve ties", async () => {
+  const stamp = "2026-09-18T00:00:00.123456Z";
+  const client = clientWith([[{ ...row, cursor_created_at: stamp }, { ...row, id: 8 }], [{ ...row, id: 8 }]]);
+  const first = await queryMemos(client, "7", { limit: 1, quick: true, q: "50%" });
+  assert.equal(first.memos.length, 1);
+  const { decodeCursor } = await import("../src/cursor.ts");
+  const cursor = decodeCursor(first.next_cursor);
+  assert.deepEqual(cursor, { timestamp: stamp, id: "9" });
+  const last = await queryMemos(client, "7", { limit: 1, quick: true, cursor, q: "50%" });
+  assert.equal(last.memos[0].id, "8");
+  assert.equal(last.next_cursor, null);
+  const { text, values } = client.calls[1];
+  assert.match(text, /m[.]user_id = [$]1::bigint AND m[.]status = 'stored'/);
+  assert.match(text, /ORDER BY m[.]created_at DESC, m[.]id DESC/);
+  assert.match(text, /[(]m[.]created_at, m[.]id[)] </);
+  assert.match(text, /protection_label/);
+  assert.doesNotMatch(text, /p[.]name ILIKE/);
+  assert.deepEqual(values.slice(-2), [stamp, "9"]);
+});

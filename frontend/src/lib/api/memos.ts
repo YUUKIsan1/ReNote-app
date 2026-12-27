@@ -14,6 +14,19 @@ export type MemoRecord = DashboardMemo & {
   owner?: Person
 }
 
+export interface MemoPage {
+  memos: MemoRecord[]
+  next_cursor?: string | null
+  offline?: boolean
+}
+
+export function fetchQuickMemoPage(owner: string, q: string, cursor: string | null, signal: AbortSignal) {
+  const params = new URLSearchParams({ scope: "quick", limit: "50" })
+  if (q) params.set("q", q)
+  if (cursor) params.set("cursor", cursor)
+  return apiFetchForOwner<MemoPage>(`/api/v1/memos?${params}`, owner, { cache: "no-store", signal })
+}
+
 export interface MemoFilters {
   q?: string
   limit?: number

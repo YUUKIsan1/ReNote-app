@@ -95,6 +95,7 @@ function projectTaskQuery(filters: ProjectTaskFilters = {}) {
   if (filters.limit) params.set("limit", String(filters.limit))
   if (filters.cursor) params.set("cursor", filters.cursor)
   if (filters.view) params.set("view", filters.view)
+  if (filters.scope) params.set("scope", filters.scope)
   const query = params.toString()
   return query ? `?${query}` : ""
 }

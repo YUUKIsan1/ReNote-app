@@ -5,9 +5,13 @@ const dayNumber = (date: Date) => Date.UTC(date.getFullYear(), date.getMonth(), 
 export function nearestProjectDeadline(tasks: ScheduledTask[], now = new Date()): { at: string; label: string } | null {
   const next = tasks.filter((task) => task.status !== "approved" && Number.isFinite(scheduledTime(task)))
     .sort((a, b) => scheduledTime(a) - scheduledTime(b))[0]
-  if (!next?.scheduled_at) return null
-  const days = dayNumber(new Date(next.scheduled_at)) - dayNumber(now)
-  return { at: next.scheduled_at, label: days > 0 ? `あと${days}日` : days < 0 ? `${-days}日超過` : "今日" }
+  return projectDeadline(next?.scheduled_at ?? null, now)
+}
+
+export function projectDeadline(at: string | null, now = new Date()) {
+  if (!at || !Number.isFinite(Date.parse(at))) return null
+  const days = dayNumber(new Date(at)) - dayNumber(now)
+  return { at, label: days > 0 ? `あと${days}日` : days < 0 ? `${-days}日超過` : "今日" }
 }
 
 export function nextProjectTask<T extends ScheduledTask>(tasks: T[]): T | null {

@@ -5,10 +5,10 @@ export async function fetchCalendar(params: {
   start_at: string
   end_at: string
   project_id?: string
-}): Promise<CalendarData> {
+}, signal?: AbortSignal): Promise<CalendarData> {
   const query = new URLSearchParams(params)
   return apiFetch<CalendarData>(`/api/v1/calendar?${query.toString()}`, {
-    cache: "no-store",
+    cache: "no-store", signal,
   })
 }
 

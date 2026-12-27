@@ -4,7 +4,8 @@ import { LoadingRows } from "@/components/common/LoadingRows"
 import { ActionLabel, RetryLabel } from "@/components/common/ActionFeedback"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { ArrowLeft, Search, X } from "lucide-react"
-import { createMemo, deleteMemo, fetchMemos, type MemoRecord } from "@/lib/api/memos"
+import { useMemoPages } from "@/lib/memos/use-memo-pages"
+import { createMemo, deleteMemo } from "@/lib/api/memos"
 import { listOutbox, QueuedOfflineError } from "@/lib/pwa/outbox"
 import { OUTBOX_FLUSHED_EVENT } from "@/lib/pwa/outbox-sync"
 import { createSupabaseBrowserClient } from "@/lib/supabase/client"
@@ -102,62 +103,19 @@ function QuickMemoDialog({ onClose, projectId, projectName, ownerId }: { onClose
   }, [ownerId, onClose])
   const [text, setText] = useState("")
   const [query, setQuery] = useState("")
-  const [memos, setMemos] = useState<MemoRecord[]>([])
-  const [loaded, setLoaded] = useState(false)
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const { memos, owner, loading, adding, more, error: loadError, reload: loadMemos, commitMutation, offline } = useMemoPages(query, ownerId)
   const [submitting, setSubmitting] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [queuedNotice, setQueuedNotice] = useState<string | null>(null)
   const [readingId, setReadingId] = useState<string | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [deleting, setDeleting] = useState(false)
-  const mutationGenRef = useRef(0)
-  const fetchSeqRef = useRef(0)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const dialogRef = useRef<HTMLElement>(null)
   const visible = useMemo(() => filterQuickMemos(memos, query), [memos, query])
   const groups = useMemo(() => groupQuickMemos(visible), [visible])
   const reading = visible.find((memo) => memo.id === readingId) ?? memos.find((memo) => memo.id === readingId) ?? null
   const hasDraft = text.trim().length > 0
-
-  const loadMemos = useCallback(async (): Promise<void> => {
-    setLoaded(false)
-    setLoadError(null)
-    const seq = ++fetchSeqRef.current
-    let baseGen = mutationGenRef.current
-    for (;;) {
-      try {
-        const data = await fetchMemos()
-        if (seq !== fetchSeqRef.current) {
-          // A newer fetch already started (e.g. after an outbox flush). Its
-          // result wins, so this older response must never overwrite it.
-          return
-        }
-        if (mutationGenRef.current !== baseGen) {
-          // A save/delete landed while this response was in flight. Refetch a
-          // consistent view instead of letting the stale list rewind it.
-          baseGen = mutationGenRef.current
-          continue
-        }
-        setMemos(data)
-        setLoadError(null)
-        setLoaded(true)
-        return
-      } catch {
-        if (seq !== fetchSeqRef.current) return
-        console.error("[quick-memo] failed to load")
-        setLoadError("メモを読み込めませんでした")
-        setLoaded(true)
-        return
-      }
-    }
-  }, [])
-
-  useEffect(() => {
-    // Populating the list on mount is intentional async set-state-in-effect.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    void loadMemos()
-  }, [loadMemos])
 
   useEffect(() => {
     const onFlushed = () => {
@@ -240,9 +198,8 @@ function QuickMemoDialog({ onClose, projectId, projectName, ownerId }: { onClose
     // was in flight belongs to the next memo and must be kept.
     const clearSentText = () => setText((current) => (current.trim() === memoText ? "" : current))
     try {
-      const created = await createMemo({ memo_text: memoText, mode: "quick", ...(projectId ? { project_id: projectId } : {}) }, ownerId)
-      mutationGenRef.current += 1
-      setMemos((current) => [created, ...current])
+      const created = await createMemo({ memo_text: memoText, mode: "quick", ...(projectId ? { project_id: projectId } : {}) }, ownerId ?? owner ?? undefined)
+      await commitMutation(current => [created, ...current.filter(memo => memo.id !== created.id)])
       clearSentText()
       setQueuedNotice(null)
       textareaRef.current?.focus()
@@ -265,9 +222,8 @@ function QuickMemoDialog({ onClose, projectId, projectName, ownerId }: { onClose
     setDeleting(true)
     setSaveError(null)
     try {
-      await deleteMemo(reading.id)
-      mutationGenRef.current += 1
-      setMemos((current) => current.filter((memo) => memo.id !== reading.id))
+      await deleteMemo(reading.id, owner ?? undefined)
+      await commitMutation((current) => current.filter((memo) => memo.id !== reading.id))
       setConfirmDelete(false)
       setReadingId(null)
     } catch {
@@ -416,9 +372,10 @@ function QuickMemoDialog({ onClose, projectId, projectName, ownerId }: { onClose
                   value={query}
                 />
               </label>
-              {!loaded ? (
+              {offline && <p role="status" className="mt-3 text-xs text-text-secondary">オフラインのため、この端末に保存済みのメモと送信待ちのメモだけを表示しています。</p>}
+              {loading ? (
                 <LoadingRows label="メモを読み込み中…" className="mt-4" />
-              ) : loadError ? (
+              ) : loadError && !more ? (
                 <div className="mt-4 flex flex-wrap items-center gap-3">
                   <p className="text-sm text-status-failed">{loadError}</p>
                   <button
@@ -460,6 +417,12 @@ function QuickMemoDialog({ onClose, projectId, projectName, ownerId }: { onClose
                   ))}
                 </div>
               )}
+              {!loading && more && <div className="mt-4">
+                {loadError && <p role="alert" className="mb-2 text-sm text-status-failed">{loadError}</p>}
+                <button type="button" className="action-secondary w-full" disabled={adding} onClick={more}>
+                  {adding ? "読み込み中…" : loadError ? "もう一度試す" : "さらに読み込む"}
+                </button>
+              </div>}
             </div>
           </div>
         )}

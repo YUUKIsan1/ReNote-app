@@ -23,10 +23,18 @@ import type { ProjectDetail } from "@/types/project"
 import type { Task } from "@/types/task"
 
 export const PROJECT_CONTROL = "action-secondary"
-export type ProjectCollection<T> = { items: T[]; loading: boolean; error: "access" | "temporary" | "created" | null }
+type TaskFilter = "all" | "active" | "done"
+export type ProjectCollection<T> = {
+  items: T[]
+  loading: boolean
+  error: "access" | "temporary" | "created" | null
+  source?: string
+  more?: () => void
+}
 type ProjectData = {
   projectId: string; owner: string; collectionsEnabled: boolean; project: ProjectDetail | null; error: string | null
   tasks: ProjectCollection<Task>; documents: ProjectCollection<DocumentItem>; retry: () => void
+  filter: TaskFilter; setFilter: (filter: TaskFilter) => void
   saveProject: (patch: Parameters<typeof updateProject>[1]) => Promise<void>
 }
 const Context = createContext<ProjectData | null>(null)
@@ -59,44 +67,62 @@ function ProjectOwner({ projectId, children, requireCollections }: { projectId: 
   return <OwnedProject key={`${owner}:${projectId}`} owner={owner} projectId={projectId} requireCollections={requireCollections}>{children}</OwnedProject>
 }
 
-async function readPages<T extends { id: string }>(
+// One request chain per view and filter. A refresh replaces the displayed page
+// atomically. Unmount, owner change and access denial invalidate even a late append.
+function collectProjectItems<T extends { id: string }>(
+  source: string, paged: boolean,
   fetchPage: (cursor?: string) => Promise<{ items: T[]; next_cursor?: string | null }>,
   active: () => boolean,
-): Promise<T[]> {
-  const seen = new Set<string>()
-  const items = new Map<string, T>()
-  let cursor: string | undefined
-  do {
-    if (cursor) { if (seen.has(cursor)) throw new Error("Repeated cursor"); seen.add(cursor) }
-    const page = await fetchPage(cursor)
-    if (!active()) return []
-    if (!Array.isArray(page.items)) throw new Error("Invalid collection")
-    for (const item of page.items) items.set(item.id, item)
-    if (page.next_cursor != null && typeof page.next_cursor !== "string") throw new Error("Invalid cursor")
-    cursor = page.next_cursor || undefined
-  } while (cursor && active())
-  return [...items.values()]
-}
-
-async function collectProjectItems<T extends { id: string }>(
-  fetchPage: Parameters<typeof readPages<T>>[0], active: () => boolean,
   set: Dispatch<SetStateAction<ProjectCollection<T>>>,
   complete?: (items: T[]) => Promise<T[]>,
 ) {
-  set(previous => ({ ...previous, loading: true, error: null }))
-  try {
-    let items = await readPages(fetchPage, active)
-    if (!active()) return
-    if (complete) {
-      try { items = await complete(items) }
-      catch { if (active()) set({ items, loading: false, error: "created" }); return }
+  const seen = new Set<string>()
+  const items = new Map<string, T>()
+  let cursor: string | undefined
+  let busy = false
+
+  async function read() {
+    if (busy || !active()) return
+    busy = true
+    const append = Boolean(cursor)
+    set(previous => ({
+      source, items: previous.source === source ? previous.items : [], loading: true, error: null,
+    }))
+    try {
+      do {
+        const page = await fetchPage(cursor)
+        if (!active()) return
+        if (!Array.isArray(page.items)) throw new Error("Invalid collection")
+        const next = page.next_cursor
+        if (next != null && (typeof next !== "string" || seen.has(next))) throw new Error("Invalid cursor")
+        if (next) seen.add(next)
+        cursor = next || undefined
+        for (const item of page.items) items.set(item.id, item)
+      } while (cursor && !paged)
+      if (!append && complete) {
+        try {
+          const ordered = await complete([...items.values()])
+          if (!active()) return
+          items.clear()
+          for (const item of ordered) items.set(item.id, item)
+        } catch {
+          if (active()) set({ source, items: [...items.values()], loading: false, error: "created" })
+          return
+        }
+      }
+      set({ source, items: [...items.values()], loading: false, error: null, more: cursor ? read : undefined })
+    } catch (error) {
+      if (!active()) return
+      const denied = error instanceof ApiException && (error.status === 403 || error.status === 404)
+      set(previous => ({
+        source, items: denied ? [] : previous.items, loading: false,
+        error: denied ? "access" : "temporary", more: append && !denied ? read : undefined,
+      }))
+    } finally {
+      busy = false
     }
-    if (active()) set({ items, loading: false, error: null })
-  } catch (error) {
-    if (!active()) return
-    const denied = error instanceof ApiException && (error.status === 403 || error.status === 404)
-    set(previous => ({ items: denied ? [] : previous.items, loading: false, error: denied ? "access" : "temporary" }))
   }
+  void read()
 }
 
 function OwnedProject({ owner, projectId, children, requireCollections }: { owner: string; projectId: string; children: ReactNode; requireCollections: boolean }) {
@@ -114,8 +140,16 @@ function OwnedProject({ owner, projectId, children, requireCollections }: { owne
   const view = searchParams.get("view")
   // The list may survive navigation while the create screen emits its mutation event.
   const creationKey = useTaskCreationKey(searchParams.get("created"))
+  const [selection, setSelection] = useState<{ creationKey: string | null; value: TaskFilter }>({ creationKey, value: "all" })
+  const filter = selection.creationKey === creationKey ? selection.value : "all"
+  const setFilter = (value: TaskFilter) => setSelection({ creationKey, value })
   const desktopWork = !requireCollections && isDesktop && !["overview", "documents", "outputs"].includes(view ?? "")
   const collectionsEnabled = metadata.project !== null && !desktopWork
+  // A legacy Worker needs complete collections to compute deadlines and counts.
+  const paged = metadata.project?.document_count !== undefined
+  const pane = !paged ? "legacy" : view === "overview" ? "overview"
+    : view === "documents" || view === "outputs" ? "documents" : "inbox"
+  const taskSource = pane === "inbox" ? filter : pane
   useEffect(() => {
     const refresh = () => setAttempt((n) => n + 1)
     window.addEventListener(PROJECTS_CHANGED_EVENT, refresh)
@@ -139,17 +173,22 @@ function OwnedProject({ owner, projectId, children, requireCollections }: { owne
       setMetadata(previous => ({ project: denied ? null : previous.project, error: projectLoadErrorMessage(error) }))
     })
     return () => { active = false }
-  }, [owner, projectId, revision, attempt, creationKey])
+  }, [owner, projectId, revision, attempt, creationKey, documentRevision])
   useEffect(() => {
     if (!collectionsEnabled) return
     let active = true
     const version = accessVersion.current
-    void collectProjectItems<Task>(async cursor => {
-      const page = await fetchProjectTasks(projectId, { limit: 100, cursor }, owner)
+    const scope = pane === "overview" ? "next" : pane === "documents" ? "references"
+      : taskSource === "active" ? "active" : undefined
+    collectProjectItems<Task>(taskSource, pane !== "legacy", async cursor => {
+      const page = await fetchProjectTasks(projectId, {
+        limit: pane === "legacy" ? 100 : pane === "overview" ? 1 : 20, cursor, scope,
+        status: taskSource === "done" ? "approved" : undefined,
+      }, owner)
       if (page.project.id !== projectId) throw new Error("Project mismatch")
       return { items: page.tasks, next_cursor: page.next_cursor }
     }, () => active && accessVersion.current === version, setTasks, async items => {
-      if (!creationKey || !/^[1-9][0-9]{0,18}$/.test(creationKey) || BigInt(creationKey) > BigInt("9223372036854775807") || completedCreation.current === creationKey) return items
+      if ((pane !== "legacy" && taskSource !== "all") || !creationKey || !/^[1-9][0-9]{0,18}$/.test(creationKey) || BigInt(creationKey) > BigInt("9223372036854775807") || completedCreation.current === creationKey) return items
       if (items.some(task => task.id === creationKey)) { completedCreation.current = creationKey; return items }
       const created = await fetchTask(creationKey, owner)
       if (!active || accessVersion.current !== version) return items
@@ -158,17 +197,18 @@ function OwnedProject({ owner, projectId, children, requireCollections }: { owne
       return [created, ...items]
     })
     return () => { active = false }
-  }, [owner, projectId, revision, attempt, collectionsEnabled, creationKey])
+  }, [owner, projectId, revision, attempt, collectionsEnabled, creationKey, pane, taskSource])
   useEffect(() => {
-    if (!collectionsEnabled) return
+    if (!collectionsEnabled || pane === "inbox") return
     let active = true
     const version = accessVersion.current
-    void collectProjectItems<DocumentItem>(async cursor => {
-      const page = await fetchDocumentPage({ project_id: projectId, document_kind: "knowledge", closed: "exclude", limit: 50, cursor }, owner)
-      return { items: page.documents.filter(item => item.project?.id === projectId), next_cursor: page.next_cursor }
+    const limit = pane === "overview" ? 2 : pane === "documents" ? 20 : 50
+    collectProjectItems<DocumentItem>(pane, pane !== "legacy", async cursor => {
+      const page = await fetchDocumentPage({ project_id: projectId, document_kind: "knowledge", closed: "exclude", limit, cursor }, owner)
+      return { items: page.documents.filter(item => item.project?.id === projectId), next_cursor: pane === "overview" ? null : page.next_cursor }
     }, () => active && accessVersion.current === version, setDocuments)
     return () => { active = false }
-  }, [owner, projectId, attempt, documentRevision, collectionsEnabled])
+  }, [owner, projectId, attempt, documentRevision, collectionsEnabled, pane])
   const retry = () => { setMetadata((previous) => ({ ...previous, error: null })); setAttempt((n) => n + 1) }
   async function saveProject(patch: Parameters<typeof updateProject>[1]) {
     const project = await updateProject(projectId, patch, owner)
@@ -177,7 +217,12 @@ function OwnedProject({ owner, projectId, children, requireCollections }: { owne
   }
   if (metadata.error && !metadata.project) return <div><ProjectLoadError message={metadata.error} /><div className="px-4 text-center"><button className={PROJECT_CONTROL} onClick={retry}><RetryLabel /></button></div></div>
   if (!metadata.project) return <LoadingRows label="プロジェクトを読み込み中…" className="mx-auto max-w-[1120px] p-4" />
-  return <Context.Provider value={{ projectId, owner, collectionsEnabled, ...metadata, tasks, documents, retry, saveProject }}>{children}</Context.Provider>
+  const pending = { items: [], loading: true, error: null }
+  return <Context.Provider value={{
+    projectId, owner, collectionsEnabled, ...metadata, filter, setFilter, retry, saveProject,
+    tasks: tasks.source === taskSource ? tasks : pending,
+    documents: documents.source === pane ? documents : pending,
+  }}>{children}</Context.Provider>
 }
 
 export function ProjectCollectionNotice({ collection, kind }: { collection: ProjectCollection<unknown>; kind: "tasks" | "documents" }) {
@@ -187,7 +232,7 @@ export function ProjectCollectionNotice({ collection, kind }: { collection: Proj
     <Link className={PROJECT_CONTROL} href="/projects?view=list">プロジェクト一覧へ戻る</Link>
   </div>
   if (collection.error === "created") return <div role="alert" className="space-y-3 text-sm text-text-secondary"><p>追加したタスクをまだ一覧に表示できません。取得済みのタスクは残しています。</p><button className={PROJECT_CONTROL} onClick={retry}><RetryLabel /></button></div>
-  if (collection.error) return <div role="alert" className="space-y-3 text-sm text-text-secondary"><p>一覧を取得できません。通信状態を確認して、もう一度お試しください。</p><button className={PROJECT_CONTROL} onClick={retry}><RetryLabel /></button></div>
-  if (collection.loading && !collection.items.length) return <LoadingRows label="読み込み中…" />
+  if (collection.error) return <div role="alert" className="space-y-3 text-sm text-text-secondary"><p>一覧を取得できません。通信状態を確認して、もう一度お試しください。</p><button className={PROJECT_CONTROL} onClick={collection.more ?? retry}><RetryLabel /></button></div>
+  if (collection.loading) return <LoadingRows label="読み込み中…" rows={collection.items.length ? 1 : 3} />
   return null
 }

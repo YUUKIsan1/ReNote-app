@@ -426,3 +426,109 @@ test("sheet entry stays hidden on the Project Drawer when the legacy Worker omit
   assert.equal(drawer.querySelector('a').getAttribute('href'), '/documents/new?project_id=41&return_to=project')
   assert.equal(Boolean(drawer.querySelector('a[href*="format=sheet"]')), false)
 })
+
+test("mobile lazy pages show the first tasks without documents and use full counts", async t => {
+  const f = await fixture(t, s => {
+    s.params = new URLSearchParams()
+    s.project.document_count = 500
+    s.project.nearest_scheduled_at = new Date(Date.now() + 86400000).toISOString()
+    s.project.task_counts_by_status = { pending: 999, approved: 1 }
+    s.taskPages = {
+      first: { project: { id: "41" }, tasks: [s.tasks[0]], next_cursor: "next" },
+      next: { project: { id: "41" }, tasks: [s.tasks[0], s.tasks[2]], next_cursor: null }
+    }
+  })
+  const calls = () => f.state.calls.filter(c => c.path.endsWith("/tasks"))
+  assert.equal(calls().length, 1)
+  assert.equal(new URLSearchParams(calls()[0].search).get("limit"), "20")
+  assert.ok(!f.state.calls.some(c => c.path === "/api/v1/documents"))
+  assert.ok(f.container.querySelector('button[aria-label="進行中 999件"]'))
+  assert.match(f.container.textContent, /ドキュメント[(]500[)]/)
+  assert.match(f.container.textContent, /あと1日/)
+  assert.doesNotMatch(f.container.textContent, /完了した確認/)
+  await f.click("さらに表示する"); await f.flush()
+  assert.match(f.container.textContent, /完了した確認/)
+  assert.equal(f.container.textContent.split("未着手の確認").length, 2)
+  await f.click("進行中"); await f.flush()
+  assert.match(calls().at(-1).search, /scope=active/)
+  assert.doesNotMatch(f.container.textContent, /完了した確認/)
+})
+
+test("the project quick memo appends a cursor page, deduplicates and searches beyond the first page", async t => {
+  const f = await fixture(t)
+  const recent = { id: "9", status: "stored", memo_text: "先頭のメモ", created_at: "2026-12-27T03:00:00Z" }
+  const old = { ...recent, id: "8", memo_text: "過去のメモ" }
+  const calls = []
+  f.state.beforeRequest = async url => {
+    if (url.pathname !== "/api/v1/memos") return
+    calls.push(url.searchParams)
+    if (url.searchParams.get("q")) return jsonResponse({ memos: [{ ...old, id: "1", memo_text: "検索結果" }] })
+    if (url.searchParams.get("cursor")) return jsonResponse({ memos: [recent, old] })
+    return jsonResponse({ memos: [recent], next_cursor: "page2" })
+  }
+  await f.click("共通メモ入口"); await f.flush()
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].get("limit"), "50")
+  assert.equal(calls[0].get("scope"), "quick")
+  await f.click("さらに読み込む"); await f.flush()
+  assert.equal(calls[1].get("cursor"), "page2")
+  assert.equal(f.container.textContent.split("先頭のメモ").length, 2)
+  assert.match(f.container.textContent, /過去のメモ/)
+  const input = f.container.querySelector('input[type="search"]')
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "value").set.call(input, "検索")
+    input.dispatchEvent(new win.Event("input", { bubbles: true }))
+  })
+  await act(async () => new Promise(r => setTimeout(r, 300)))
+  assert.equal(calls.at(-1).get("q"), "検索")
+  assert.equal(calls.at(-1).has("cursor"), false)
+  assert.match(f.container.textContent, /検索結果/)
+})
+
+test("scoped Project views fetch only the needed pages and recover after a failed append", async t => {
+  const f = await fixture(t, s => {
+    s.project.document_count = 21
+    s.project.nearest_scheduled_at = null
+  })
+  const queries = path => f.state.calls.filter(c => c.path === path).map(c => new URLSearchParams(c.search))
+  const docs = "/api/v1/documents"
+  const tasks = "/api/v1/projects/41/tasks"
+  assert.equal(queries(docs)[0].get("limit"), "2")
+  assert.equal(queries(tasks)[0].get("scope"), "next")
+  let attempt = 0
+  f.state.beforeRequest = async url => {
+    if (url.pathname === tasks) return jsonResponse({ project: { id: "41" }, tasks: [], next_cursor: "links" })
+    if (url.pathname !== docs) return
+    if (!url.searchParams.has("cursor")) return jsonResponse({ documents: [f.state.docs[0]], next_cursor: "later" })
+    if (++attempt === 1) return new Response("{}", { status: 503 })
+    return jsonResponse({ documents: [f.state.docs[1]], next_cursor: null })
+  }
+  await f.navigate("documents")
+  assert.equal(queries(docs).at(-1).get("limit"), "20")
+  assert.equal(queries(tasks).at(-1).get("scope"), "references")
+  assert.equal(queries(tasks).length, 2)
+  await f.click("さらに読み込む"); await f.flush()
+  assert.match(f.container.textContent, /資料11/)
+  assert.match(f.container.textContent, /一覧を取得できません/)
+  await f.click("もう一度試す"); await f.flush()
+  assert.match(f.container.textContent, /資料11.*資料12/s)
+  assert.equal(queries(docs).at(-1).get("cursor"), "later")
+})
+
+test("a late Quick Memo page cannot add an old owner's rows after switching accounts", async t => {
+  const f = await fixture(t)
+  const pending = pendingResponse()
+  const recent = { id: "8", status: "stored", memo_text: "切替前の記録", created_at: "2026-12-28T10:20:00Z" }
+  f.state.beforeRequest = async url => {
+    if (url.pathname !== "/api/v1/memos") return
+    if (url.searchParams.has("cursor")) return pending.promise
+    return jsonResponse({ memos: [recent], next_cursor: "page2" })
+  }
+  await f.click("共通メモ入口"); await f.flush()
+  assert.match(f.container.textContent, /切替前の記録/)
+  await f.click("さらに読み込む")
+  await f.owner("owner-b")
+  await act(async () => pending.resolve(jsonResponse({ memos: [{ ...recent, id: "3", memo_text: "古い応答" }] })))
+  await f.flush()
+  assert.doesNotMatch(f.container.textContent, /切替前の記録|古い応答/)
+})

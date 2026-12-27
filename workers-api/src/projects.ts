@@ -17,7 +17,7 @@ import { createDocument, deleteDocument, publishDocument, updateDocument, OwnedP
 import { MeValidationError, queryMeFull, queryMeProfile, updateMeProfile } from "./me.ts";
 import { queryDashboard } from "./dashboard.ts";
 import { queryHomeResume, type InvalidVisitedEntry, type VisitedRef } from "./home-resume.ts";
-import { createMemo, createMemoInTransaction, delegateMemo, deleteMemo, memoReadableSql, MemoNotFoundError, MemoValidationError, queryMemos, queryMemoShow, updateMemo } from "./memos.ts";
+import { createMemo, createMemoInTransaction, delegateMemo, deleteMemo, memoReadableSql, MemoNotFoundError, MemoValidationError, queryMemos, type MemoListOptions, queryMemoShow, updateMemo } from "./memos.ts";
 import { runIdempotentCreate, type IdempotentRequest } from "./idempotency.ts";
 import { deleteMemoShare, MemoShareCreateDisabledError, MemoShareNotFoundError, queryMemoShares, rejectMemoShareCreation } from "./memo-shares.ts";
 import { addMemoChannels, createMemoComment, deleteMemoChannel, listMemoComments, MemoCollaborationNotFoundError, MemoCommentValidationError } from "./memo-collaboration.ts";
@@ -164,7 +164,7 @@ export interface ProjectReader {
   updateNotificationReadState(id: string, isRead: boolean): Promise<unknown>;
   markAllNotificationsRead(): Promise<void>;
   deleteNotification(id: string): Promise<void>;
-  listMemos(options: { q?: string; limit?: number }): Promise<unknown>;
+  listMemos(options: MemoListOptions): Promise<unknown>;
   getMemo(id: string): Promise<unknown>;
   listChannels(pinned: boolean): Promise<unknown>;
   listOpenChannels(options: { page: number; perPage: number }): Promise<unknown>;
@@ -316,6 +316,7 @@ export interface ProjectBoardOrderInput {
 }
 
 export interface TaskParams {
+  scope?: "next" | "active" | "references";
   status?: string;
   statusOptionId?: string;
   delegationType?: string;
@@ -398,7 +399,7 @@ function taskPayload(row: QueryResultRow) {
   };
 }
 
-const PROJECT_SQL = `
+const projectSql = (detail = false) => `
   SELECT p.*, CASE WHEN p.user_id = $1 THEN 'owner' ELSE 'editor' END AS role,
     count(t.id) FILTER (WHERE t.status IN ('pending','in_progress','waiting_approval','revising')) AS active_task_count,
     count(t.id) FILTER (WHERE t.status = 'waiting_approval') AS awaiting_approval_count,
@@ -407,6 +408,8 @@ const PROJECT_SQL = `
     count(t.id) AS total_task_count,
     count(t.id) FILTER (WHERE t.status = 'approved') AS completed_task_count,
     min(t.scheduled_at) FILTER (WHERE t.status <> 'approved') AS nearest_scheduled_at,
+    ${detail ? `(SELECT count(*) FROM documents d WHERE d.project_id = p.id AND d.user_id = $1
+      AND d.document_kind = 'knowledge' AND d.closed_at IS NULL) AS document_count,` : ""}
     (SELECT count(*) FROM documents d WHERE d.project_id = p.id AND d.user_id = $1
       AND d.document_kind = 'post' AND d.publication_status <> 'published') AS ready_to_publish_count, CURRENT_TIMESTAMP AS _read_at
   FROM projects p LEFT JOIN tasks t ON t.project_id = p.id
@@ -473,7 +476,7 @@ export class PostgresProjectReader implements ProjectReader {
     await deleteNotification(this.client, this.userId, id);
   }
 
-  async listMemos(options: { q?: string; limit?: number }) {
+  async listMemos(options: MemoListOptions) {
     return queryMemos(this.client, this.userId, options);
   }
 
@@ -597,7 +600,7 @@ export class PostgresProjectReader implements ProjectReader {
 
   async list({ q, limit }: { q?: string; limit?: number }) {
     const query = q?.trim();
-    const result = await this.client.query(`${PROJECT_SQL}
+    const result = await this.client.query(`${projectSql()}
       AND ($2::text IS NULL OR p.name ILIKE '%' || $2 || '%' OR p.description ILIKE '%' || $2 || '%' OR p.outcome ILIKE '%' || $2 || '%')
       GROUP BY p.id ORDER BY p.last_activity_at DESC LIMIT $3`, [this.userId, query ? sanitizeSqlLike(query) : null, limit ?? 2147483647]);
     return { projects: result.rows.map((row) => ({
@@ -696,8 +699,8 @@ export class PostgresProjectReader implements ProjectReader {
     return joinProjectInvite(this.client, this.userId, token);
   }
 
-  private async project(id: string) {
-    const result = await this.client.query(`${PROJECT_SQL} AND p.id = $2 GROUP BY p.id`, [this.userId, id]);
+  private async project(id: string, detail = false) {
+    const result = await this.client.query(`${projectSql(detail)} AND p.id = $2 GROUP BY p.id`, [this.userId, id]);
     if (!result.rows[0]) throw new ProjectNotFoundError();
     return result.rows[0];
   }
@@ -711,17 +714,26 @@ export class PostgresProjectReader implements ProjectReader {
   }
 
   async show(id: string) {
-    const row = await this.project(id);
+    const row = await this.project(id, true);
     const counts = Object.fromEntries(STATUSES.map((status) => [status, 0]));
     const countRows = await this.client.query("SELECT status, count(*) AS count, CURRENT_TIMESTAMP AS _read_at FROM tasks WHERE project_id = $1 GROUP BY status", [id]);
     for (const count of countRows.rows) if (STATUSES.includes(count.status)) counts[count.status] = Number(count.count);
-    return { project: { ...projectPayload(row), status_options: await this.options(id), task_counts_by_status: counts } };
+    return { project: {
+      ...projectPayload(row), status_options: await this.options(id), task_counts_by_status: counts,
+      nearest_scheduled_at: iso(row.nearest_scheduled_at),
+      document_count: row.role === "owner" ? Number(row.document_count) : null,
+    } };
   }
 
   async tasks(id: string, params: TaskParams) {
-    const project = await this.project(id);
+    // Recheck membership on every page without recomputing all Project totals.
+    const { rows: [project] } = await this.client.query(`SELECT p.id, p.name, CURRENT_TIMESTAMP AS _read_at
+      FROM projects p WHERE p.id = $2 AND (p.user_id = $1 OR EXISTS (
+        SELECT 1 FROM project_memberships pm WHERE pm.project_id = p.id AND pm.user_id = $1))`, [this.userId, id]);
+    if (!project) throw new ProjectNotFoundError();
+    const next = params.scope === "next";
     const values: unknown[] = [id, params.status ?? null, params.statusOptionId ?? null, params.delegationType ?? null,
-      params.cursor?.timestamp ?? null, params.cursor?.id ?? null, params.limit + 1, this.userId];
+      params.cursor?.timestamp ?? null, params.cursor?.id ?? null, next ? 1 : params.limit + 1, this.userId];
     // CURRENT_TIMESTAMP is STABLE: Hyperdrive must read the DB rather than an
     // older cached result. Keep it internal to the explicit payload mappings.
     const result = await this.client.query(`SELECT t.*, p.name AS project_name, m.memo_text,
@@ -733,7 +745,10 @@ export class PostgresProjectReader implements ProjectReader {
       WHERE t.project_id = $1 AND ($2::text IS NULL OR t.status = $2)
         AND ($3::bigint IS NULL OR t.project_status_option_id = $3) AND ($4::text IS NULL OR t.delegation_type = $4)
         AND ($5::timestamp IS NULL OR (t.created_at, t.id) < ($5::timestamp, $6::bigint))
-      ORDER BY t.created_at DESC, t.id DESC LIMIT $7`, values);
+        ${next || params.scope === "active" ? "AND t.status <> 'approved'" : ""}
+        ${params.scope === "references" ? "AND t.external_url IS NOT NULL" : ""}
+      ORDER BY ${next ? "CASE WHEN t.status IN ('in_progress','revising') THEN 0 ELSE 1 END, t.scheduled_at ASC NULLS LAST," : ""}
+        t.created_at DESC, t.id DESC LIMIT $7`, values);
     const hasMore = result.rows.length > params.limit;
     const rows = result.rows.slice(0, params.limit);
     const tasks = rows.map(row => ({ ...taskPayload(row), can_link_from_sheet: String(row.user_id) === this.userId })) as Array<Record<string, unknown>>;

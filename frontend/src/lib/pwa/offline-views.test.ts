@@ -224,3 +224,19 @@ test("online, foreground, service worker and manual sync use the same drain", as
   assert.match(bar, /loadConflict\(item\)/)
   assert.match(bar, /window.confirm[\s\S]*rebaseConflict\(item, latest\)/)
 })
+
+test("quick memo search works on saved pages without storing terms, cursors or another owner's rows", async () => {
+  const base = "/api/v1/memos?scope=quick&limit=50"
+  const item = { status: "stored", created_at: "2026-12-28T00:00:00Z", memo_text: "特別な記録" }
+  await remember(owner, base, { memos: [{...item, id: "1", memo_text: "最新"}] })
+  await remember(owner, base + "&cursor=cursor-secret", { memos: [{...item, id: "2"}] })
+  await remember(other, base, { memos: [{...item, id: "3"}] })
+  await remember(owner, "/api/v1/memos/4", { memo: {...item, id: "4", is_shared: true} })
+  await remember(owner, base + "&q=private-term", { memos: [] })
+  const result = await readCachedResponse(owner, base + "&q=特別")
+  assert.equal(result.data.offline, true)
+  assert.deepEqual(result.data.memos.map(m => m.id), ["2"])
+  assert.equal(await readCachedResponse(owner, base + "&cursor=cursor-secret"), undefined)
+  assert.doesNotMatch(await rawCache(), /cursor-secret|private-term/)
+  assert.equal(await readCachedResponse(owner, "/api/v1/journal_entries?summary=counts"), undefined)
+})

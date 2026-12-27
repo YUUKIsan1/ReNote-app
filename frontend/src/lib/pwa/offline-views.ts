@@ -59,7 +59,7 @@ export function safeRecord(kind: Kind, input: RecordData): RecordData | null {
 
 export function matchView(path: string) {
   const match = /^\/api\/v1\/(memos|tasks|journal_entries|documents)(?:\/(\d+)(?:\/(transition|protection))?)?(?:\?.*)?$/.exec(path)
-  if (!match || path.includes("summary=dates")) return null
+  if (!match || path.includes("summary=dates") || path.includes("summary=counts")) return null
   return { kind: match[1] as Kind, id: match[2], action: match[3] }
 }
 
@@ -240,13 +240,25 @@ export async function readCachedResponse(owner: string, path: string) {
   const target = matchView(path)
   if (!target) return
   const { kind, id } = target
-  const { results, savedAt } = await readViews(owner, kind, path)
+  const params = new URLSearchParams(path.split("?")[1])
+  const quick = kind === "memos" && !id && params.get("scope") === "quick"
+  // Cursor strings and free text are deliberately never persisted. Offline search
+  // spans all saved pages for this owner, not just the most recent list index.
+  if (quick && params.has("cursor")) return
+  const { results, savedAt } = await readViews(owner, kind, quick ? undefined : path)
   if (!results.length && (id || !savedAt)) return
   const data = results.map(r => {
     if (r.locked && kind === "memos") return { ...r, status: "stored", memo_text: r.protection_label, ai_suggestion: null }
     if (r.locked) return { ...r, body: "", excerpt: "" }
     return r
   })
+  if (quick) {
+    const needle = params.get("q")?.trim().toLowerCase()
+    const memos = data.filter((r: RecordData) => r.status === "stored" && !r.is_shared &&
+      (!needle || String(r.memo_text ?? "").toLowerCase().includes(needle)))
+      .sort((a: RecordData, b: RecordData) => Date.parse(String(b.created_at)) - Date.parse(String(a.created_at)))
+    return { savedAt, data: { memos, offline: true, next_cursor: null } }
+  }
   return { savedAt, data: id ? { [singular[kind]]: data[0] } : { [kind]: data } }
 }
 

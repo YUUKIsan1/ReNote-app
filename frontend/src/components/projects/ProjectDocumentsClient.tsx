@@ -54,8 +54,15 @@ function DocumentLibrary() {
         </li>
       })}</ul>
       {!documents.loading && !documents.error && documents.items.length === 0 && <p className="rounded-lg border border-border-default bg-card p-4 text-sm text-text-secondary">このプロジェクトには表示できるドキュメントがありません。「新規作成」から資料を作成できます。</p>}
-      {documents.items.length > visibleCount && <button className={`${PROJECT_CONTROL} w-full`} onClick={() => setVisibleCount((n) => n + 20)}>さらに読み込む</button>}
+      {!documents.error && !documents.loading && (documents.items.length > visibleCount || documents.more) &&
+        <button className={`${PROJECT_CONTROL} w-full`} onClick={() => {
+          if (documents.items.length <= visibleCount) documents.more?.()
+          setVisibleCount(n => n + 20)
+        }}>さらに読み込む</button>}
+      {documents.error !== "access" && tasks.error && <ProjectCollectionNotice collection={tasks} kind="tasks" />}
       {links.length > 0 && <section className="space-y-2 pt-4"><h2 className="text-base font-semibold text-text-primary">参照リンク</h2>{links.map((link) => <a key={link.href} className="flex min-h-11 items-center gap-2 rounded-lg border border-border-default bg-card p-4 text-sm text-text-primary [overflow-wrap:anywhere]" href={link.href} target="_blank" rel="noopener noreferrer"><ExternalLink aria-hidden className="h-4 w-4 shrink-0 text-brand" /><span>{link.title}</span></a>)}</section>}
+      {tasks.loading ? <LoadingRows label="参照リンクを読み込み中…" rows={1} /> : !tasks.error && tasks.more &&
+        <button type="button" className={`${PROJECT_CONTROL} w-full`} onClick={tasks.more}>参照リンクをさらに表示する</button>}
     </section>
     <section aria-label="ドキュメント本文" className={`${!selected ? "hidden md:block" : ""} min-w-0`}>
       {selected ? <>

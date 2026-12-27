@@ -17,7 +17,7 @@ import { CalendarDays } from "lucide-react"
 import { ProjectQuickMemoScope } from "@/components/memos/QuickMemoProvider"
 import { useOptionalProjectDetail } from "./ProjectDetailProvider"
 import { formatOverviewDate, projectOverviewProgress, projectOverviewStatusLabel, isProjectOverviewComplete, summarizeProjectTaskCounts } from "@/lib/projects/overview-summary"
-import { nearestProjectDeadline } from "@/lib/projects/mobile-detail"
+import { nearestProjectDeadline, projectDeadline } from "@/lib/projects/mobile-detail"
 import type { ProjectStatusOption } from "@/types/task"
 
 const EMPTY_STATUS_OPTIONS: ProjectStatusOption[] = []
@@ -35,6 +35,9 @@ export function ProjectShell({ activeView, children, metadataLoading = false, on
   outcome: string; projectId: string; projectName: string; canManageInvite?: boolean; metadataLoading?: boolean; statusOptions?: ProjectStatusOption[]
 }) {
   const detail = useOptionalProjectDetail()
+  const documentCount = detail?.project?.document_count
+  const documentBadge = !detail || detail.documents.error || documentCount === null ? "—"
+    : documentCount ?? (detail.documents.loading ? (detail.collectionsEnabled ? "…" : "—") : detail.documents.items.length)
   const pathname = usePathname()
   const searchParams = useSearchParams()
   const activeTab = resolveActiveTab(pathname, searchParams)
@@ -97,7 +100,7 @@ export function ProjectShell({ activeView, children, metadataLoading = false, on
         <nav aria-label="プロジェクトビュー" className="grid grid-cols-[1fr_1fr_1.5fr] gap-1 md:flex">
           {primaryTabs.map((tab) => {
             const isActive = tab.id === activeTab
-            return <Link aria-current={isActive ? "page" : undefined} className={`inline-flex min-h-11 min-w-0 items-center justify-center gap-1 rounded-lg px-2 text-sm font-medium transition-colors md:px-3 ${isActive ? "bg-sidebar-active text-text-primary" : "text-text-secondary hover:bg-hover hover:text-text-primary"}`} href={tab.href} key={tab.id}>{tab.label}{detail && tab.id === "work" ? <span className="whitespace-nowrap text-xs tabular-nums">({detail.project ? projectOverviewProgress(summarizeProjectTaskCounts(detail.project.task_counts_by_status)).total : "…"})</span> : detail && tab.id === "outputs" ? <span className="whitespace-nowrap text-xs tabular-nums">({detail.documents.error || (!detail.collectionsEnabled && detail.documents.loading) ? "—" : detail.documents.loading ? `${detail.documents.items.length || ""}…` : detail.documents.items.length})</span> : null}</Link>
+            return <Link aria-current={isActive ? "page" : undefined} className={`inline-flex min-h-11 min-w-0 items-center justify-center gap-1 rounded-lg px-2 text-sm font-medium transition-colors md:px-3 ${isActive ? "bg-sidebar-active text-text-primary" : "text-text-secondary hover:bg-hover hover:text-text-primary"}`} href={tab.href} key={tab.id}>{tab.label}{detail && tab.id === "work" ? <span className="whitespace-nowrap text-xs tabular-nums">({detail.project ? projectOverviewProgress(summarizeProjectTaskCounts(detail.project.task_counts_by_status)).total : "…"})</span> : detail && tab.id === "outputs" ? <span className="whitespace-nowrap text-xs tabular-nums">({documentBadge})</span> : null}</Link>
           })}
         </nav>
         {activeTab === "work" && !isCreatingTask ? (
@@ -201,7 +204,10 @@ function ProjectHeaderSummary() {
   if (!detail?.project) return <LoadingRows label="プロジェクト情報を読み込み中…" rows={1} className="mt-3" />
   const progress = summarizeProjectTaskCounts(detail.project.task_counts_by_status)
   const summary = projectOverviewProgress(progress)
-  const deadline = detail.collectionsEnabled && !detail.tasks.loading && !detail.tasks.error ? nearestProjectDeadline(detail.tasks.items) : null
+  const nearest = detail.project.nearest_scheduled_at
+  const deadline = nearest !== undefined
+    ? projectDeadline(nearest)
+    : detail.collectionsEnabled && !detail.tasks.loading && !detail.tasks.error ? nearestProjectDeadline(detail.tasks.items) : null
   return <div className="mt-3 space-y-3">
     <div className="flex flex-wrap items-center gap-2 text-xs">
       <span className="inline-flex items-center gap-1 rounded-md bg-brand-muted px-2 py-1 font-medium text-brand"><span aria-hidden>●</span>{projectOverviewStatusLabel(progress, detail.project.completed_at) ?? "状態未確認"}</span>

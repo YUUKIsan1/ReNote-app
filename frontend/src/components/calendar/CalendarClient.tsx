@@ -406,6 +406,11 @@ function useMobileCalendarViewport() {
   return matches
 }
 
+// A different day can resolve to the same window. Keep the effect key stable across taps.
+function useStableRange({ start_at, end_at }: { start_at: string; end_at: string }) {
+  return useMemo(() => ({ start_at, end_at }), [start_at, end_at])
+}
+
 export function CalendarClient({ initialDate, projectId }: { initialDate?: string; projectId?: string }) {
   const googleCalendarVisible = useGoogleCalendarVisibility()
   const holidaysVisible = useJapaneseHolidaysVisibility()
@@ -430,28 +435,16 @@ export function CalendarClient({ initialDate, projectId }: { initialDate?: strin
   const [createError, setCreateError] = useState<string | null>(null)
   const [selectedLabelId, setSelectedLabelId] = useState<string | null>(null)
 
-  const calendarRange = useMemo(() => {
-    if (view === "year") {
-      const start = startOfYear(focusedDate)
-      return {
-        start_at: start.toISOString(),
-        end_at: addYears(start, 1).toISOString(),
-      }
-    }
-
-    const start = addMonths(startOfMonth(focusedDate), -1)
-    return {
-      start_at: start.toISOString(),
-      end_at: addMonths(start, 3).toISOString(),
-    }
-  }, [focusedDate, view])
+  const yearView = view === "year"
+  const start = yearView ? startOfYear(focusedDate) : addMonths(startOfMonth(focusedDate), -1)
+  const calendarRange = useStableRange({
+    start_at: start.toISOString(),
+    end_at: (yearView ? addYears(start, 1) : addMonths(start, 3)).toISOString(),
+  })
   // Mobile shows a week strip whose `view` stays "month", so widen the Google range to the
   // selected day's week (month ∪ week). PC keeps the existing range unchanged.
   const isMobileViewport = useMobileCalendarViewport()
-  const googleCalendarRange = useMemo(
-    () => googleCalendarRangeForViewport(dayKey(focusedDate), view, isMobileViewport),
-    [focusedDate, isMobileViewport, view],
-  )
+  const googleCalendarRange = useStableRange(googleCalendarRangeForViewport(dayKey(focusedDate), view, isMobileViewport))
   const holidayItems = useMemo(
     () =>
       holidaysVisible && !projectId
@@ -520,46 +513,57 @@ export function CalendarClient({ initialDate, projectId }: { initialDate?: strin
     return googleEvents.map(googleEventToCalendarItem)
   }
 
+  const calendarRequest = useRef<AbortController | null>(null)
+  function startCalendarRequest() {
+    calendarRequest.current?.abort()
+    const controller = new AbortController()
+    calendarRequest.current = controller
+    return controller.signal
+  }
+
   async function loadCalendar() {
+    const signal = startCalendarRequest()
     setLoading(true)
     setError(null)
     try {
-      const data = await fetchCalendar({ ...calendarRange, ...(projectId ? { project_id: projectId } : {}) })
+      const data = await fetchCalendar({ ...calendarRange, ...(projectId ? { project_id: projectId } : {}) }, signal)
+      if (signal.aborted) return
       setCalendarData(data)
       setEvents(sortCalendarEvents(mergeGoogleCalendarItems(data.events, googleItemsRef.current)))
       ensureSelectedLabel(data.lists)
       setError(null)
     } catch (fetchError: unknown) {
+      if (signal.aborted) return
       setError(userFacingApiError(fetchError, "カレンダーを読み込めませんでした"))
       return
     } finally {
-      setLoading(false)
+      if (!signal.aborted) setLoading(false)
     }
 
-    applyGoogleItems(await loadGoogleEvents())
+    const google = await loadGoogleEvents(signal)
+    if (!signal.aborted) applyGoogleItems(google)
   }
 
   useEffect(() => {
-    let active = true
-
-    fetchCalendar({ ...calendarRange, ...(projectId ? { project_id: projectId } : {}) })
+    const signal = startCalendarRequest()
+    fetchCalendar({ ...calendarRange, ...(projectId ? { project_id: projectId } : {}) }, signal)
       .then((data) => {
-        if (!active) return
+        if (signal.aborted) return
         setCalendarData(data)
         setEvents(sortCalendarEvents(mergeGoogleCalendarItems(data.events, googleItemsRef.current)))
         ensureSelectedLabel(data.lists)
         setError(null)
       })
       .catch((fetchError: unknown) => {
-        if (!active) return
+        if (signal.aborted) return
         setError(userFacingApiError(fetchError, "カレンダーを読み込めませんでした"))
       })
       .finally(() => {
-        if (active) setLoading(false)
+        if (!signal.aborted) setLoading(false)
       })
 
     return () => {
-      active = false
+      calendarRequest.current?.abort()
     }
   }, [calendarRange, projectId])
 

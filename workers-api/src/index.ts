@@ -1233,7 +1233,14 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
         ? callback(await readerFactory(env, session))
         : withProjectReader(env, session, callback);
       if (memoRead[1]) return contentDetail(await run((reader) => reader.getMemo(memoRead[1]!)));
+      const rawCursor = url.searchParams.get("cursor");
+      const cursor = rawCursor && rawCursor.length <= 256 ? decodeCursor(rawCursor) : undefined;
+      if (rawCursor !== null && (!cursor || BigInt(cursor.id) > 9223372036854775807n)) {
+        return errorResponse("bad_request", "Invalid cursor", 400);
+      }
       return json(await run((reader) => reader.listMemos({
+        ...(cursor && { cursor }),
+        ...(url.searchParams.get("scope") === "quick" && { quick: true }),
         q: textParam(url.searchParams.get("q")), limit: integer(url.searchParams.get("limit"), 50),
       })));
     } catch (error) {
@@ -1489,7 +1496,10 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
       const cursorValue = url.searchParams.get("cursor") || undefined;
       const cursor = cursorValue ? decodeCursor(cursorValue) : undefined;
       if (cursorValue && !cursor) return errorResponse("bad_request", "Invalid cursor", 400);
+      const scope = url.searchParams.get("scope");
+      if (scope === "next" && cursor) return errorResponse("bad_request", "Invalid cursor", 400);
       return json(await run((reader) => reader.tasks(match[1]!, {
+        ...((scope === "next" || scope === "active" || scope === "references") && { scope }),
         status: textParam(url.searchParams.get("status")),
         statusOptionId: textParam(url.searchParams.get("status_option_id")),
         delegationType: textParam(url.searchParams.get("delegation_type")),
