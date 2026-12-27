@@ -100,7 +100,7 @@ export function ensureTaskDraftEpoch(storage = draftStorage()): string | null {
   try {
     // Preserve an already owned draft on first use, even if it belongs
     // to another project. Never migrate it across a logout.
-    const existing = storage && currentDraft(storage)
+    const existing = storage && parseCurrentDraft(storage.getItem(TASK_CREATE_DRAFT_KEY))
     const initial = crypto.randomUUID()
     if (taskDraftEpoch() !== "") return null
     window.localStorage.setItem(TASK_DRAFT_EPOCH_KEY, initial)
@@ -122,14 +122,14 @@ export function invalidateTaskCreateDrafts(): void {
 
 type StoredDraft = Partial<TaskCreateDraft> & {
   ownerId?: unknown
+  revision?: unknown
   epoch?: unknown
   endAt?: unknown
   objective?: unknown
   expectedOutput?: unknown
 }
 
-function currentDraft(storage: DraftStorage): StoredDraft | null {
-  const raw = storage.getItem(TASK_CREATE_DRAFT_KEY)
+function parseCurrentDraft(raw: string | null): StoredDraft | null {
   if (!raw) return null
   try {
     const value = JSON.parse(raw) as StoredDraft
@@ -142,10 +142,32 @@ function currentDraft(storage: DraftStorage): StoredDraft | null {
   return null
 }
 
+export type TaskDraftVersion = { key: string; clear: () => void }
+
+function draftVersion(storage: DraftStorage, raw: string, value: StoredDraft): TaskDraftVersion | undefined {
+  if (typeof value.revision !== "string" || !value.revision) return
+  return {
+    key: JSON.stringify([value.ownerId, value.epoch, value.projectId, value.revision]),
+    clear() {
+      try {
+        if (storage.getItem(TASK_CREATE_DRAFT_KEY) === raw) removeDraft(storage)
+      } catch {
+        // A completed save must not be retried just because storage is unavailable.
+      }
+    },
+  }
+}
+
 export function readTaskCreateDraft(ownerId: string | null, storage = draftStorage()): TaskCreateDraft | null {
+  return readTaskDraftSnapshot(ownerId, storage)?.draft ?? null
+}
+
+export function readTaskDraftSnapshot(ownerId: string | null, storage = draftStorage()) {
   if (!ownerId || !storage) return null
   try {
-    const value = currentDraft(storage)
+    const raw = storage.getItem(TASK_CREATE_DRAFT_KEY)
+    if (!raw) return null
+    const value = parseCurrentDraft(raw)
     if (value?.ownerId !== ownerId) return null
     const draft: TaskCreateDraft = {
       ...emptyTaskCreateDraft(
@@ -180,7 +202,8 @@ export function readTaskCreateDraft(ownerId: string | null, storage = draftStora
       externalUrl: typeof value.externalUrl === "string" ? value.externalUrl : "",
       labelDraft: typeof value.labelDraft === "string" ? value.labelDraft : "",
     }
-    return isTaskCreateDraftDirty(draft) ? draft : null
+    if (!isTaskCreateDraftDirty(draft)) return null
+    return { draft, version: draftVersion(storage, raw, value) }
   } catch {
     return null
   }
@@ -199,7 +222,7 @@ export function writeTaskCreateDraft(
   ownerId: string | null,
   storage = draftStorage(),
   expectedEpoch?: string | null,
-): (() => void) | undefined {
+): TaskDraftVersion | undefined {
   if (!ownerId || !storage) return
   const epoch = expectedEpoch === undefined ? ensureTaskDraftEpoch(storage) : expectedEpoch
   if (epoch === null) return
@@ -212,16 +235,11 @@ export function writeTaskCreateDraft(
       if (readTaskCreateDraft(ownerId, storage)?.projectId === draft.projectId) removeDraft(storage)
       return
     }
-    const saved = JSON.stringify({ ...draft, ownerId, epoch, revision: crypto.randomUUID() })
+    const value = { ...draft, ownerId, epoch, revision: crypto.randomUUID() }
+    const saved = JSON.stringify(value)
     storage.setItem(TASK_CREATE_DRAFT_KEY, saved)
     notifyDraftChanged()
-    return () => {
-      try {
-        if (storage.getItem(TASK_CREATE_DRAFT_KEY) === saved) removeDraft(storage)
-      } catch {
-        // A completed save must not be retried just because storage is unavailable.
-      }
-    }
+    return draftVersion(storage, saved, value)
   } catch {
     // Keep the in-progress form even if sessionStorage is unavailable.
   }
@@ -244,8 +262,9 @@ export function clearTaskCreateDraft(ownerId: string | null, storage = draftStor
 function pruneExpiredTaskCreateDraft(storage = draftStorage()): boolean {
   if (!storage) return false
   try {
-    if (currentDraft(storage)) return true
-    if (storage.getItem(TASK_CREATE_DRAFT_KEY)) removeDraft(storage)
+    const raw = storage.getItem(TASK_CREATE_DRAFT_KEY)
+    if (parseCurrentDraft(raw)) return true
+    if (raw) removeDraft(storage)
   } catch {
     // Storage access is optional on public pages.
   }

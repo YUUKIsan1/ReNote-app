@@ -6,6 +6,7 @@ import {
   invalidateTaskCreateDrafts,
   isTaskCreateDraftDirty,
   readTaskCreateDraft,
+  readTaskDraftSnapshot,
   shouldShowTaskCreateDock,
   taskCreateDraftHref,
   writeTaskCreateDraft,
@@ -126,4 +127,21 @@ it("cannot resurrect a task draft if shared storage fills up before logout", t =
   const another = memoryStorage()
   writeTaskCreateDraft(draft, "first", another)
   assert.equal(another.getItem("renote.task.create-draft"), null)
+})
+
+it("keeps the version on resume and gives an edited draft its own completion guard", () => {
+  const storage = memoryStorage()
+  const draft = { ...emptyTaskCreateDraft("42"), title: "確認" }
+  const sent = writeTaskCreateDraft(draft, "first", storage)
+  const restored = readTaskDraftSnapshot("first", storage)
+  assert.ok(sent && restored?.version)
+  assert.equal(restored.version.key, sent.key)
+  assert.equal(readTaskDraftSnapshot("second", storage), null)
+  const edit = writeTaskCreateDraft({ ...draft, sourceMemoText: "追記" }, "first", storage)
+  assert.ok(edit)
+  assert.notEqual(edit.key, sent.key)
+  restored.version.clear()
+  assert.equal(readTaskCreateDraft("first", storage)?.sourceMemoText, "追記")
+  edit.clear()
+  assert.equal(readTaskCreateDraft("first", storage), null)
 })

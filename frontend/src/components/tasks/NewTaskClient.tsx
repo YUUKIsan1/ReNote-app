@@ -2,7 +2,7 @@
 
 import { ActionLabel } from "@/components/common/ActionFeedback"
 import { ActionGlass } from "@/components/glass/Glass"
-import { FormEvent, useEffect, useId, useLayoutEffect, useRef, useState } from "react"
+import { FormEvent, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react"
 import { useRouter, useSearchParams } from "next/navigation"
 import {
   CalendarDays,
@@ -22,13 +22,23 @@ import {
   emptyTaskCreateDraft,
   ensureTaskDraftEpoch,
   isTaskCreateDraftDirty,
-  readTaskCreateDraft,
+  readTaskDraftSnapshot,
+  type TaskCreateDraft,
+  type TaskDraftVersion,
   taskDraftEpoch,
   writeTaskCreateDraft,
 } from "@/lib/tasks/create-draft"
 import { parseProjectView, projectViewPath } from "@/lib/projects/project-view"
 import { TaskCreateStatus, taskCreateStatusMismatch, useTaskCreateStatus } from "@/components/tasks/TaskCreateStatus"
 import type { ProjectStatusOption, Task } from "@/types/task"
+
+// Only live requests survive client-side navigation. Reloading cannot
+// leave an orphaned "submitting" flag in sessionStorage.
+const pendingSaves = new Map<string, Promise<Task>>()
+
+function taskSaveError(error: unknown) {
+  return error instanceof Error && error.message ? error.message : "作業を作成できませんでした"
+}
 
 export function NewTaskClient({
   owner,
@@ -56,12 +66,15 @@ export function NewTaskClient({
   const [externalUrl, setExternalUrl] = useState("")
   const [labelDraft, setLabelDraft] = useState("")
   const [submitting, setSubmitting] = useState(false)
+  const [resumingSave, setResumingSave] = useState(false)
+  const saving = submitting || resumingSave
   const [error, setError] = useState<string | null>(null)
   const [draftEpoch, setDraftEpoch] = useState<string | null>()
   const draftHydrated = draftEpoch !== undefined
   const formId = useId()
   const saveInFlight = useRef(false)
-  const clearSavedDraft = useRef<(() => void) | undefined>(undefined)
+  const version = useRef<TaskDraftVersion | undefined>(undefined)
+  const skipWrite = useRef(false)
   const nextChecklistId = useRef(0)
   const errorRef = useRef<HTMLParagraphElement>(null)
 
@@ -77,31 +90,68 @@ export function NewTaskClient({
   }, [error])
 
   useEffect(() => {
+    let active = true
+    function populate(draft: TaskCreateDraft) {
+      setTitle(draft.title)
+      setSourceMemoText(draft.sourceMemoText)
+      setTimeBudgetMinutes(draft.timeBudgetMinutes)
+      setStatusValue(draft.statusValue)
+      setScheduledAt(draft.scheduledAt)
+      setLabels(draft.labels)
+      setChecklistRows(draft.checklist.map(text => ({ id: nextChecklistId.current++, text })))
+      setExternalUrl(draft.externalUrl)
+      setLabelDraft(draft.labelDraft)
+    }
+
     const frame = window.requestAnimationFrame(() => {
       const epoch = ensureTaskDraftEpoch()
-      const draft = epoch === null ? null : readTaskCreateDraft(owner)
-      if (draft && draft.projectId === fixedProjectId) {
-        setTitle(draft.title)
-        setSourceMemoText(draft.sourceMemoText)
-        setTimeBudgetMinutes(draft.timeBudgetMinutes)
-        setStatusValue(draft.statusValue)
-        setScheduledAt(draft.scheduledAt)
-        setLabels(draft.labels)
-        setChecklistRows(draft.checklist.map(text => ({ id: nextChecklistId.current++, text })))
-        setExternalUrl(draft.externalUrl)
-        setLabelDraft(draft.labelDraft)
-      }
+      const saved = epoch === null ? null : readTaskDraftSnapshot(owner)
       setDraftEpoch(epoch)
+      if (!saved || saved.draft.projectId !== fixedProjectId) return
+
+      populate(saved.draft)
+      const restored = saved.version
+      version.current = restored
+      // Only legacy drafts need their first version assigned on hydration.
+      skipWrite.current = !!restored
+      const pending = restored && pendingSaves.get(restored.key)
+      if (!pending) return
+
+      setResumingSave(true)
+      function finish(message: string | null) {
+        if (!active || version.current !== restored || taskDraftEpoch() !== epoch) return
+        setResumingSave(false)
+        if (message !== null) {
+          setError(message)
+          return
+        }
+        version.current = undefined
+        skipWrite.current = true
+        populate(emptyTaskCreateDraft(fixedProjectId))
+      }
+      void pending.then(
+        () => finish(null),
+        error => finish(error instanceof QueuedOfflineError ? null : taskSaveError(error)),
+      )
     })
 
-    return () => window.cancelAnimationFrame(frame)
+    return () => {
+      active = false
+      window.cancelAnimationFrame(frame)
+    }
   }, [fixedProjectId, owner, setStatusValue])
 
-  useEffect(() => {
+  // Changing the return destination alone is not an edit.
+  const draftView = useEffectEvent(() => returnView)
+  useLayoutEffect(() => {
     if (draftEpoch === undefined) return
-    clearSavedDraft.current = writeTaskCreateDraft(
+    if (skipWrite.current) {
+      skipWrite.current = false
+      return
+    }
+    version.current = writeTaskCreateDraft(
       {
-        ...emptyTaskCreateDraft(fixedProjectId, returnView),
+        ...emptyTaskCreateDraft(fixedProjectId, draftView()),
         title,
         sourceMemoText,
         timeBudgetMinutes,
@@ -116,6 +166,7 @@ export function NewTaskClient({
       undefined,
       draftEpoch,
     )
+    setResumingSave(false)
   }, [
     draftEpoch,
     checklistRows,
@@ -124,7 +175,6 @@ export function NewTaskClient({
     owner,
     labelDraft,
     labels,
-    returnView,
     scheduledAt,
     statusValue,
     sourceMemoText,
@@ -156,13 +206,14 @@ export function NewTaskClient({
     // A storage-disabled form has no restored data and still allows online creation.
     const isCurrent = () => draftEpoch === null || draftEpoch === taskDraftEpoch()
     if (!isCurrent()) return
-    const clearSubmittedDraft = clearSavedDraft.current
+    const submitted = version.current
+    if (resumingSave || (submitted && pendingSaves.has(submitted.key))) return
     saveInFlight.current = true
     setSubmitting(true)
     setError(null)
 
     try {
-      const task = await createTask({
+      const request = createTask({
         ...fields,
         ...simpleTaskCreatePayload({
           title,
@@ -175,7 +226,9 @@ export function NewTaskClient({
           checklist: checklistRows.map(row => row.text),
         }),
       }, owner)
-      clearSubmittedDraft?.()
+      if (submitted) pendingSaves.set(submitted.key, request)
+      const task = await request
+      submitted?.clear()
       if (!saveInFlight.current || !isCurrent()) return
       if (onCreated) {
         onCreated(task)
@@ -189,14 +242,16 @@ export function NewTaskClient({
       }
     } catch (submitError) {
       if (submitError instanceof QueuedOfflineError) {
-        clearSubmittedDraft?.()
+        submitted?.clear()
         if (saveInFlight.current && isCurrent()) router.push(cancelHref)
         return
       }
       if (!saveInFlight.current || !isCurrent()) return
       saveInFlight.current = false
       setSubmitting(false)
-      setError(submitError instanceof Error ? submitError.message : "作業を作成できませんでした")
+      setError(taskSaveError(submitError))
+    } finally {
+      if (submitted) pendingSaves.delete(submitted.key)
     }
   }
 
@@ -226,7 +281,7 @@ export function NewTaskClient({
               <button className="action-secondary absolute left-4 max-[360px]:left-1" disabled={submitting} onClick={close} type="button">キャンセル</button>
               <Drawer.Heading className="text-base font-semibold">新規タスク</Drawer.Heading>
             </Drawer.Header>
-            <form aria-busy={submitting} className="flex min-h-0 flex-1 flex-col" id={formId} onKeyDown={(event) => {
+            <form aria-busy={saving} className="flex min-h-0 flex-1 flex-col" id={formId} onKeyDown={(event) => {
               if (event.key === "Enter" && event.target instanceof HTMLInputElement && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) event.preventDefault()
             }} onSubmit={handleSubmit}>
               <Drawer.Body className="min-h-0 space-y-4 overflow-y-auto p-4">
@@ -258,13 +313,13 @@ export function NewTaskClient({
               </Drawer.Body>
               <Drawer.Footer className="shrink-0 border-t border-border-default bg-card p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
                 <button
-                  aria-busy={submitting}
+                  aria-busy={saving}
                   data-glass-host=""
                   className="action-primary glass-action w-full"
-                  disabled={submitting || !draftHydrated || !valid || !title.trim()}
+                  disabled={saving || !draftHydrated || !valid || !title.trim()}
                   type="submit"
                 >
-                  <ActionGlass /><ActionLabel busy={submitting} pendingText="追加中…" icon={<Save aria-hidden className="h-4 w-4" />}>タスクを追加する</ActionLabel>
+                  <ActionGlass /><ActionLabel busy={saving} pendingText="追加中…" icon={<Save aria-hidden className="h-4 w-4" />}>タスクを追加する</ActionLabel>
                 </button>
               </Drawer.Footer>
             </form>

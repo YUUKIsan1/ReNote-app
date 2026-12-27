@@ -14,14 +14,14 @@ const dir = mkdtempSync(join(tmpdir(), "renote-create-save-"))
 const mocks = {
   "@heroui/react/drawer": `import React from 'react';const wrap=tag=>({children,...props})=>React.createElement(tag,props,children);export const Drawer=Object.assign(({children,onOpenChange})=>{globalThis.__createSave.closeDrawer=()=>onOpenChange(false);return React.createElement('div',null,children)},{Backdrop:({children,...props})=>{globalThis.__createSave.backdrop=props;return children},Content:wrap('div'),Dialog:wrap('section'),Header:wrap('header'),Heading:wrap('h2'),Body:wrap('div'),Footer:wrap('footer'),Handle:()=>null});`,
   "next/link": `import React from 'react';export default function Link({children,...props}){return React.createElement('a',props,children)}`,
-  "next/navigation": `export const useRouter=()=>globalThis.__createSave.router;export const useSearchParams=()=>new URLSearchParams(globalThis.__createSave.search);`,
+  "next/navigation": `export const useRouter=()=>globalThis.__createSave.router;export const usePathname=()=>window.location.pathname;export const useSearchParams=()=>new URLSearchParams(globalThis.__createSave.search);`,
   "@/lib/api/projects": `export const fetchProjects=()=>globalThis.__createSave.list();export const fetchProject=(id,owner)=>globalThis.__createSave.detail(id,owner);`,
   "@/components/projects/ProjectShell": `import React from 'react';export const ProjectShell=({children,projectName})=>React.createElement('section',null,projectName,children);`,
   "@/lib/api/tasks": `export const createTask=(input,owner)=>globalThis.__createSave.create(input,owner);`,
 }
 await build({
   absWorkingDir: frontend, outfile: join(dir, "fixture.cjs"), platform: "node", format: "cjs", bundle: true, logLevel: "silent",
-  stdin: { contents: `export{act,createElement}from'react';export{createRoot}from'react-dom/client';export{GuestGateProvider}from'./src/lib/auth/guest-gate';export{NewTaskClient}from'./src/components/tasks/NewTaskClient';export{ProjectNewTaskClient}from'./src/components/projects/ProjectNewTaskClient';export{TaskCreatedNotice}from'./src/components/tasks/TaskCreatedNotice';export{QueuedOfflineError}from'./src/lib/pwa/outbox';`, resolveDir: frontend, loader: "tsx" },
+  stdin: { contents: `export{act,createElement}from'react';export{createRoot}from'react-dom/client';export{GuestGateProvider}from'./src/lib/auth/guest-gate';export{NewTaskClient}from'./src/components/tasks/NewTaskClient';export{ProjectNewTaskClient}from'./src/components/projects/ProjectNewTaskClient';export{TaskCreateDock}from'./src/components/tasks/TaskCreateDock';export{TaskCreatedNotice}from'./src/components/tasks/TaskCreatedNotice';export{QueuedOfflineError}from'./src/lib/pwa/outbox';`, resolveDir: frontend, loader: "tsx" },
   plugins: [{ name: "create-save-boundaries", setup(b) {
     b.onResolve({ filter: /^(?:react|react-dom)(?:\/.*)?$/ }, a => ({ path: req.resolve(a.path), external: true }))
     b.onResolve({ filter: /.*/ }, a => Object.hasOwn(mocks, a.path) ? { path: a.path, namespace: "mock" } : undefined)
@@ -34,7 +34,7 @@ for (const name of ["document", "navigator", "HTMLElement", "HTMLInputElement", 
 Object.defineProperty(globalThis, "window", { configurable: true, value: win })
 globalThis.getComputedStyle = win.getComputedStyle.bind(win)
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
-const { act, createElement, createRoot, GuestGateProvider, NewTaskClient, ProjectNewTaskClient, TaskCreatedNotice, QueuedOfflineError } = req(join(dir, "fixture.cjs"))
+const { act, createElement, createRoot, GuestGateProvider, NewTaskClient, ProjectNewTaskClient, TaskCreateDock, TaskCreatedNotice, QueuedOfflineError } = req(join(dir, "fixture.cjs"))
 after(() => { stop(); win.happyDOM.close(); rmSync(dir, { recursive: true, force: true }) })
 
 async function fixture(t, component = NewTaskClient, props = { fixedProjectId: "12", initialStatusLabel: "着手前" }, setup = () => {}) {
@@ -51,7 +51,7 @@ async function fixture(t, component = NewTaskClient, props = { fixedProjectId: "
       state.writes++; state.inputs.push(input)
       if (state.pending) await state.pending
       if (state.offline) throw new QueuedOfflineError()
-      if (state.fail) throw Error("作業を保存できませんでした")
+      if (state.fail) throw state.fail === "empty" ? undefined : Error("作業を保存できませんでした")
       return { id: "91", project_id: "12", status: "pending", status_option: null, ...state.created }
     },
   }
@@ -79,7 +79,8 @@ async function fixture(t, component = NewTaskClient, props = { fixedProjectId: "
     })
   }
   const leave = () => act(async () => { root.render(null) })
-  return { container, state, title, renderOwner, leave, buttons: () => [...container.querySelectorAll('button[type="submit"]')],
+  const showDock = () => act(async () => { root.render(createElement(TaskCreateDock, { owner: state.owner })) })
+  return { container, state, title, renderOwner, leave, showDock, buttons: () => [...container.querySelectorAll('button[type="submit"]')],
     submit: () => container.querySelector("form").dispatchEvent(new win.Event("submit", { bubbles: true, cancelable: true })) }
 }
 
@@ -131,12 +132,115 @@ for (const offline of [false, true]) {
     await act(async () => f.submit())
     assert.deepEqual(f.state.taskOwners, ["first"])
     await f.renderOwner("second")
-    if (offline) await f.renderOwner("first")
+    if (offline) {
+      // AppShell drops the first owner's draft on a switch. Entering the
+      // same text on return must create a new draft, not resume the old one.
+      win.sessionStorage.removeItem("renote.task.create-draft")
+      await f.renderOwner("first")
+      assert.equal(f.container.querySelector('input[name="title"]').value, "")
+    }
     const title = offline ? "前の作業" : "新しい作業"
     await f.title(title)
     await act(async () => finish())
     assert.deepEqual(f.state.paths, [])
     assert.equal(JSON.parse(win.sessionStorage.getItem("renote.task.create-draft")).title, title)
+  })
+}
+
+const draftKey = "renote.task.create-draft"
+
+async function resumePendingTask(t, via) {
+  const pending = Promise.withResolvers()
+  const f = await fixture(t, ProjectNewTaskClient, { projectId: "12" }, state => {
+    state.pending = pending.promise
+    win.history.replaceState(null, "", "/projects/12")
+    win.history.pushState(null, "", "/projects/12/new")
+    win.sessionStorage.setItem(draftKey, JSON.stringify({
+      ownerId: state.owner, projectId: "12", sourceMemoText: "説明", checklist: ["確認"],
+    }))
+  })
+  await f.title("送信中の作業")
+  await act(async () => f.submit())
+  assert.equal(f.state.writes, 1)
+  const revision = JSON.parse(win.sessionStorage.getItem(draftKey)).revision
+  assert.ok(revision)
+  win.history.back()
+  assert.equal(win.location.pathname, "/projects/12")
+  await f.showDock()
+  if (via === "続けて追加") {
+    const resume = f.container.querySelector(".task-create-dock button")
+    assert.match(resume.textContent, /続けて追加/)
+    await act(async () => resume.click())
+    assert.deepEqual(f.state.paths, ["/projects/12/new?view=inbox"])
+    win.history.pushState(null, "", f.state.paths.pop())
+  } else {
+    win.history.forward()
+  }
+  assert.equal(win.location.pathname, "/projects/12/new")
+  await f.renderOwner(f.state.owner)
+  const input = name => f.container.querySelector(`[name="${name}"]`)?.value
+  assert.equal(input("title"), "送信中の作業")
+  const finish = async () => {
+    await act(async () => { pending.resolve() })
+    await act(async () => { await new Promise(resolve => win.requestAnimationFrame(resolve)) })
+    assert.deepEqual(f.state.paths, [])
+    assert.deepEqual(f.state.replacements, [])
+  }
+  return { f, input, finish, revision }
+}
+
+for (const via of ["続けて追加", "進む"]) {
+  for (const offline of [false, true]) {
+    const result = offline ? "オフライン待機" : "保存成功"
+    test(`${via}で再開した未編集の作業は二重送信できず、${result}で表示と下書きが消える`, async t => {
+      const { f, input, finish, revision } = await resumePendingTask(t, via)
+      f.state.offline = offline
+      assert.equal(JSON.parse(win.sessionStorage.getItem(draftKey)).revision, revision)
+      assert.equal(input("source_memo"), "説明")
+      assert.equal(input("checklist-0"), "確認")
+      assert.equal(f.buttons()[0].disabled, true)
+      await act(async () => { f.buttons()[0].click(); f.submit() })
+      assert.equal(f.state.writes, 1)
+      await finish()
+      assert.equal(win.sessionStorage.getItem(draftKey), null)
+      assert.equal(input("title"), "")
+      assert.equal(input("source_memo"), "")
+      assert.equal(input("checklist-0"), undefined)
+      assert.equal(f.buttons()[0].disabled, true)
+      await act(async () => f.submit())
+      assert.equal(f.state.writes, 1)
+    })
+
+    test(`${via}で再開して編集した作業は、前の${result}後も残る`, async t => {
+      const { f, input, finish, revision } = await resumePendingTask(t, via)
+      f.state.offline = offline
+      assert.equal(f.container.querySelector("fieldset").disabled, false)
+      await f.title("次の作業")
+      const edited = JSON.parse(win.sessionStorage.getItem(draftKey))
+      assert.notEqual(edited.revision, revision)
+      await finish()
+      assert.equal(input("title"), "次の作業")
+      assert.equal(input("source_memo"), "説明")
+      assert.equal(input("checklist-0"), "確認")
+      assert.deepEqual(JSON.parse(win.sessionStorage.getItem(draftKey)), edited)
+      assert.equal(f.buttons()[0].disabled, false)
+      assert.equal(f.state.writes, 1)
+    })
+  }
+
+  test(`${via}で再開した作業は保存失敗後に再試行できる`, async t => {
+    const { f, input, finish } = await resumePendingTask(t, via)
+    f.state.fail = via === "進む" ? "empty" : true
+    assert.equal(f.buttons()[0].disabled, true)
+    await finish()
+    assert.match(f.container.querySelector('[role="alert"]')?.textContent ?? "", /作業を.*できませんでした/)
+    assert.equal(input("title"), "送信中の作業")
+    assert.equal(JSON.parse(win.sessionStorage.getItem(draftKey)).title, "送信中の作業")
+    assert.equal(f.buttons()[0].disabled, false)
+    f.state.fail = false
+    await act(async () => f.submit())
+    assert.equal(f.state.writes, 2)
+    assert.equal(win.sessionStorage.getItem(draftKey), null)
   })
 }
 
