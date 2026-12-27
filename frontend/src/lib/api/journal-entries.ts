@@ -44,9 +44,9 @@ export async function fetchJournalEntries(params?: {
   return data.journal_entries
 }
 
-export async function fetchJournalEntryCounts(range: { from: string; to: string }, signal: AbortSignal) {
+export async function fetchJournalEntryCounts(range: { from: string; to: string }, signal: AbortSignal, request: typeof apiFetch) {
   const params = new URLSearchParams({ ...range, summary: "counts" })
-  const data = await apiFetch<{ journal_entry_counts: Record<string, number> }>(
+  const data = await request<{ journal_entry_counts: Record<string, number> }>(
     `/api/v1/journal_entries?${params}`, { cache: "no-store", signal },
   )
   return data.journal_entry_counts

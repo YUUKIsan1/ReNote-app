@@ -18,8 +18,7 @@ export default function MemosPage() {
   const confirmDelete = useConfirmDialog()
   const [deleting, setDeleting] = useState(false)
   const [draft, setDraft] = useState("")
-  const [query, setQuery] = useState("")
-  const { memos, owner, loading, adding, more, error: loadError, reload: loadMemos, commitMutation, offline } = useMemoPages(query)
+  const { query, setQuery, setComposing, memos, owner, loading, adding, more, error: loadError, reload: loadMemos, commitMutation, offline } = useMemoPages()
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [readingId, setReadingId] = useState<string | null>(null)
@@ -136,6 +135,9 @@ export default function MemosPage() {
           <Search aria-hidden className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted" />
           <input
             className="h-11 w-full rounded-lg border border-border-default bg-primary pl-9 pr-3 md:h-10 text-sm text-text-primary outline-none placeholder:text-text-muted focus:border-brand/60"
+            maxLength={4096}
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={(event) => { setQuery(event.currentTarget.value); setComposing(false) }}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="メモを検索"
             type="search"

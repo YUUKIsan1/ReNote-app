@@ -37,7 +37,7 @@ function ProjectTasksContent() {
       ] as const).map(([value, label]) => <button key={value} aria-label={label + " " + (tasks.error ? "件数未確認" : tasks.loading ? "読み込み中" : counts[value] + "件")} aria-pressed={filter === value} className={`${PROJECT_CONTROL} action-compact ${filter === value ? "border-brand bg-sidebar-active text-brand" : ""}`} onClick={() => { setFilter(value); setVisibleCount(20) }}>{label}<span aria-hidden className="text-xs tabular-nums">{tasks.error ? "—" : tasks.loading ? "…" : counts[value]}</span></button>)}</div><Link className="action-primary" href={projectNewPath(projectId)}>＋ タスク追加</Link></div>
       <ProjectCollectionNotice collection={tasks} kind="tasks" />
       {shown.slice(0, visibleCount).map((task) => <ProjectTaskRow key={task.id} task={task} />)}
-      {!tasks.error && !tasks.loading && (shown.length > visibleCount || tasks.more) &&
+      {(!tasks.error || tasks.error === "created") && !tasks.loading && (shown.length > visibleCount || tasks.more) &&
         <button className={`${PROJECT_CONTROL} w-full`} onClick={() => {
           if (shown.length <= visibleCount) tasks.more?.()
           setVisibleCount(n => n + 20)

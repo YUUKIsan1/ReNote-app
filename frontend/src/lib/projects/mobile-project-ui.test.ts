@@ -459,10 +459,14 @@ test("the project quick memo appends a cursor page, deduplicates and searches be
   const recent = { id: "9", status: "stored", memo_text: "先頭のメモ", created_at: "2026-12-27T03:00:00Z" }
   const old = { ...recent, id: "8", memo_text: "過去のメモ" }
   const calls = []
-  f.state.beforeRequest = async url => {
+  const searches = []
+  f.state.beforeRequest = async (url, init) => {
+    if (url.pathname === "/api/v1/memos/search") {
+      searches.push({ url, init })
+      return jsonResponse({ memos: [{ ...old, id: "1", memo_text: "検索結果" }] })
+    }
     if (url.pathname !== "/api/v1/memos") return
     calls.push(url.searchParams)
-    if (url.searchParams.get("q")) return jsonResponse({ memos: [{ ...old, id: "1", memo_text: "検索結果" }] })
     if (url.searchParams.get("cursor")) return jsonResponse({ memos: [recent, old] })
     return jsonResponse({ memos: [recent], next_cursor: "page2" })
   }
@@ -475,13 +479,23 @@ test("the project quick memo appends a cursor page, deduplicates and searches be
   assert.equal(f.container.textContent.split("先頭のメモ").length, 2)
   assert.match(f.container.textContent, /過去のメモ/)
   const input = f.container.querySelector('input[type="search"]')
+  await act(async () => input.dispatchEvent(new win.Event("compositionstart", { bubbles: true })))
   await act(async () => {
     Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "value").set.call(input, "検索")
     input.dispatchEvent(new win.Event("input", { bubbles: true }))
   })
   await act(async () => new Promise(r => setTimeout(r, 300)))
-  assert.equal(calls.at(-1).get("q"), "検索")
-  assert.equal(calls.at(-1).has("cursor"), false)
+  assert.equal(calls.length, 2)
+  assert.equal(searches.length, 0)
+  await act(async () => input.dispatchEvent(new win.Event("compositionend", { bubbles: true })))
+  await act(async () => new Promise(r => setTimeout(r, 300)))
+  assert.equal(searches.length, 1)
+  assert.equal(searches[0].url.search, "")
+  assert.equal(searches[0].init.method, "POST")
+  assert.match(new Headers(searches[0].init.headers).get("Authorization"), /^Bearer /)
+  assert.equal(JSON.parse(searches[0].init.body).q, "検索")
+  assert.ok(f.state.calls.every(c => !decodeURIComponent(c.search).includes("検索")))
+  assert.ok(Object.keys(localStorage).every(k => !k.includes("検索")))
   assert.match(f.container.textContent, /検索結果/)
 })
 
@@ -531,4 +545,65 @@ test("a late Quick Memo page cannot add an old owner's rows after switching acco
   await act(async () => pending.resolve(jsonResponse({ memos: [{ ...recent, id: "3", memo_text: "古い応答" }] })))
   await f.flush()
   assert.doesNotMatch(f.container.textContent, /切替前の記録|古い応答/)
+})
+
+function pagedProject(s) {
+  s.params = new URLSearchParams()
+  s.project.document_count = 21
+  s.project.nearest_scheduled_at = null
+  s.taskPages = {
+    first: { project: { id: "41" }, tasks: [s.tasks[0]], next_cursor: "second" },
+    second: { project: { id: "41" }, tasks: [s.tasks[1]] },
+  }
+}
+
+for (const status of [403, 404]) test(`task page ${status} revokes the whole project even with a pending metadata refresh`, async t => {
+  const f = await fixture(t, pagedProject)
+  const pending = pendingResponse()
+  f.state.beforeRequest = async url => {
+    if (url.pathname === "/api/v1/projects/41") return pending.promise
+    if (url.searchParams.has("cursor")) return new Response("{}", { status })
+  }
+  await act(async () => window.dispatchEvent(new Event(PROJECTS_CHANGED_EVENT)))
+  await f.flush()
+  assert.match(f.container.textContent, /運用Project/)
+  await f.click("さらに表示する")
+  assert.doesNotMatch(f.container.textContent, /運用Project|未着手の確認/)
+  await act(async () => pending.resolve(jsonResponse({ project: f.state.project })))
+  await f.navigate("overview")
+  assert.doesNotMatch(f.container.textContent, /運用Project|毎日の投稿|資料11|未着手の確認/)
+  assert.match(f.container.textContent, /プロジェクト一覧/)
+})
+
+test("document denial does not hide a reference page failure and same-cursor retry", async t => {
+  const f = await fixture(t, pagedProject)
+  const cursors = []
+  f.state.beforeRequest = async url => {
+    if (url.pathname === "/api/v1/documents") return new Response("{}", { status: 404 })
+    if (!url.searchParams.has("cursor")) return
+    cursors.push(url.searchParams.get("cursor"))
+    if (cursors.length === 1) return new Response("{}", { status: 503 })
+    return jsonResponse({ project: { id: "41" }, tasks: [task("5", "pending", "参照先", { external_url: "https://example.invalid/later" })] })
+  }
+  await f.navigate("documents")
+  await f.click("参照リンクをさらに表示する")
+  assert.match(f.container.textContent, /オーナーのみ/)
+  assert.match(f.container.textContent, /参照リンクを取得できません/)
+  await f.click("参照リンクを再取得する")
+  assert.deepEqual(cursors, ["second", "second"])
+  assert.ok(f.container.querySelector('a[href="https://example.invalid/later"]'))
+})
+
+for (const status of [404, 503]) test(`created task lookup ${status} does not strand the first page`, async t => {
+  const f = await fixture(t, s => {
+    pagedProject(s)
+    s.params.set("created", "88")
+    s.beforeRequest = async url => {
+      if (url.pathname === "/api/v1/tasks/88") return new Response("{}", { status })
+    }
+  })
+  assert.match(f.container.textContent, /未着手の確認/)
+  await f.click("さらに表示する")
+  assert.match(f.container.textContent, /進行中の調査/)
+  assert.equal(f.state.calls.filter(c => c.path === "/api/v1/tasks/88").length, 1)
 })

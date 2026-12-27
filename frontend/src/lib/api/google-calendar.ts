@@ -20,9 +20,10 @@ function withSignal(init: RequestInit, signal?: AbortSignal): RequestInit {
 
 export async function fetchGoogleCalendarConnection(
   signal?: AbortSignal,
+  send = apiFetch,
 ): Promise<GoogleCalendarConnection> {
   const request = googleCalendarConnectionRequest()
-  const data = await apiFetch<{ google_calendar_connection: GoogleCalendarConnection }>(
+  const data = await send<{ google_calendar_connection: GoogleCalendarConnection }>(
     request.path,
     withSignal(request.init, signal),
   )
@@ -54,9 +55,10 @@ export async function fetchGoogleCalendarEvents(
   startAt: string,
   endAt: string,
   signal?: AbortSignal,
+  send = apiFetch,
 ): Promise<GoogleCalendarEvent[]> {
   const request = googleCalendarEventsRequest(startAt, endAt)
-  const data = await apiFetch<{ events: GoogleCalendarEvent[] }>(
+  const data = await send<{ events: GoogleCalendarEvent[] }>(
     request.path,
     withSignal(request.init, signal),
   )

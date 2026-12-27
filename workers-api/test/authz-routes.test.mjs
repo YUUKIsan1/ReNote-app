@@ -118,6 +118,7 @@ const ROUTE_CLASSES = new Map([
   ["/api/v1/documents/import", "owner"],
   ["/api/v1/documents/import/quota", "owner"],
   ["/api/v1/documents(?:/:id(/(?:publish|markdown))?)?", "owner"],
+  ["/api/v1/memos/search", "owner"],
   ["/api/v1/memos(?:/:id)?", "member"],
   ["/api/v1/memos/:id/channels(?:/:id)?", "owner"],
   ["/api/v1/memos/:id/comments", "member"],
@@ -514,6 +515,10 @@ const ROUTE_CONTRACTS = new Map([
     "documents.test.mjs: document markdown is owner-scoped and includes knowledge frontmatter",
     "document-writes.test.mjs: document publishing cannot expose another user's draft",
     "authz-http.test.mjs: router: outsider and nonexistent id return the same 404 response",
+  ]],
+  ["/api/v1/memos/search", [
+    "worker.test.mjs: memo search authenticates before reading private terms and returns owner-scoped pages",
+    "authz-http.test.mjs: memo search only returns the caller's stored memos even when shared",
   ]],
   ["/api/v1/memos(?:/:id)?", [
     "authz-contract.test.mjs: memo: owner/sharee/channel-member can read; outsider gets not-found",

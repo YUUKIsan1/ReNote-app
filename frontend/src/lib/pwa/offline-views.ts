@@ -236,7 +236,7 @@ export async function readViews(owner: string, kind: Kind, path?: string) {
   })
 }
 
-export async function readCachedResponse(owner: string, path: string) {
+export async function readCachedResponse(owner: string, path: string, memoQuery?: string) {
   const target = matchView(path)
   if (!target) return
   const { kind, id } = target
@@ -253,7 +253,7 @@ export async function readCachedResponse(owner: string, path: string) {
     return r
   })
   if (quick) {
-    const needle = params.get("q")?.trim().toLowerCase()
+    const needle = memoQuery?.trim().toLowerCase()
     const memos = data.filter((r: RecordData) => r.status === "stored" && !r.is_shared &&
       (!needle || String(r.memo_text ?? "").toLowerCase().includes(needle)))
       .sort((a: RecordData, b: RecordData) => Date.parse(String(b.created_at)) - Date.parse(String(a.created_at)))

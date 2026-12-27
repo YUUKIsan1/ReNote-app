@@ -5,6 +5,7 @@ import Link from "next/link"
 import { useEffect, useState } from "react"
 import { ChevronLeft, ChevronRight } from "lucide-react"
 import { MonthCalendar } from "@/components/calendar/MonthCalendar"
+import type { apiFetch } from "@/lib/api/client"
 import { fetchJournalEntryCounts } from "@/lib/api/journal-entries"
 import { WEEKDAY_LABELS, addDays, addMonths, clampDayToMonth, dateFromKey, dayKey } from "@/lib/calendar/dates"
 import {
@@ -249,6 +250,7 @@ function useMobileViewport() {
 }
 
 export function MobileCalendarSection({
+  request: send,
   focusedDate,
   selectedDay,
   todayKey,
@@ -268,6 +270,7 @@ export function MobileCalendarSection({
   onSelectDay: (date: Date) => void
   onOpenEvent: (event: CalendarEventItem) => void
   showJournal: boolean
+  request: typeof apiFetch
 }) {
   const isMobile = useMobileViewport()
   const [mode, setMode] = useState<MobileCalendarMode>("week")
@@ -283,7 +286,7 @@ export function MobileCalendarSection({
       request?.abort()
       request = new AbortController()
       const { signal } = request
-      void fetchJournalEntryCounts({ from, to }, signal).then(counts => {
+      void fetchJournalEntryCounts({ from, to }, signal, send).then(counts => {
         if (!signal.aborted) setSnapshot({ from, counts })
       }).catch(() => {
         if (!signal.aborted) setSnapshot({ from, counts: null })
@@ -295,7 +298,7 @@ export function MobileCalendarSection({
       request?.abort()
       window.removeEventListener("renote-outbox-flushed", refresh)
     }
-  }, [isMobile, from, showJournal])
+  }, [isMobile, from, showJournal, send])
 
   return (
     <MobileCalendarAgenda

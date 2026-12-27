@@ -92,7 +92,9 @@ export const memoListReadableSql = `(m.user_id = $1::bigint OR EXISTS (
 export type MemoListOptions = { q?: string; limit?: number; cursor?: Cursor; quick?: boolean };
 
 export async function queryMemos(client: PoolClient, userId: string, options: MemoListOptions) {
-  const limit = Math.min(50, options.limit ?? 50);
+  // Pre-pagination clients filter the full result locally. LIMIT NULL retains that contract.
+  const paged = options.quick || options.cursor || options.limit !== undefined;
+  const limit = paged ? Math.min(50, options.limit ?? 50) : null;
   const visibility = options.quick ? "m.user_id = $1::bigint AND m.status = 'stored'" : memoListReadableSql;
   const q = options.q?.trim().replace(/[\\%_]/g, "\\$&") || null;
   const values = [userId, q, limit];
@@ -104,6 +106,7 @@ export async function queryMemos(client: PoolClient, userId: string, options: Me
       ${options.quick ? "" : "OR NOT m.protection_enabled AND p.name ILIKE '%' || $2 || '%' ESCAPE '\\'"})
       ${options.cursor ? "AND (m.created_at, m.id) < ($4::timestamp, $5::bigint)" : ""}
     ORDER BY m.created_at DESC, m.id DESC LIMIT ($3::integer + 1)`, values);
+  if (limit === null) return { memos: result.rows.map(row => payload(row, userId)) };
   const rows = result.rows.slice(0, limit);
   const last = rows.at(-1);
   return {

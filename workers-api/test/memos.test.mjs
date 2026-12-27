@@ -202,3 +202,15 @@ test("personal memo pages keep microseconds and use ID to resolve ties", async (
   assert.doesNotMatch(text, /p[.]name ILIKE/);
   assert.deepEqual(values.slice(-2), [stamp, "9"]);
 });
+
+test("legacy unpaged memo clients can still filter the 51st row locally", async () => {
+  const rows = Array.from({ length: 51 }, (_, i) => ({ ...row, id: 100 - i,
+    memo_text: i === 50 ? "旧画面の検索結果" : "recent", cursor_created_at: "2026-12-27T01:02:03.123456Z" }));
+  const client = clientWith([rows, rows]);
+  const legacy = await queryMemos(client, "7", {});
+  assert.equal(legacy.memos.filter(m => m.memo_text.includes("検索結果")).length, 1);
+  assert.equal(client.calls[0].values[2], null);
+  const quick = await queryMemos(client, "7", { quick: true });
+  assert.equal(quick.memos.length, 50);
+  assert.ok(quick.next_cursor);
+});

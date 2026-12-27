@@ -15,7 +15,9 @@ type MemoList = {
 
 const empty: MemoList = { owner: null, query: "", items: [], cursor: null, offline: false }
 
-export function useMemoPages(search: string, expectedOwner?: string) {
+export function useMemoPages(expectedOwner?: string) {
+  const [search, setSearch] = useState("")
+  const [composing, setComposing] = useState(false)
   const query = search.trim()
   const [list, setList] = useState(empty)
   const [loading, setLoading] = useState(true)
@@ -78,6 +80,7 @@ export function useMemoPages(search: string, expectedOwner?: string) {
   }, [query, expectedOwner])
 
   useEffect(() => {
+    if (composing) return
     latestRead.current = read
     const timer = window.setTimeout(() => void read(), query ? 220 : 0)
     return () => {
@@ -86,7 +89,7 @@ export function useMemoPages(search: string, expectedOwner?: string) {
       inFlight.current?.abort()
       inFlight.current = null
     }
-  }, [query, read])
+  }, [query, read, composing])
 
   useEffect(() => {
     const { data } = createSupabaseBrowserClient().auth.onAuthStateChange((_event, session) => {
@@ -114,6 +117,6 @@ export function useMemoPages(search: string, expectedOwner?: string) {
   return {
     memos: current ? list.items : [], owner: list.owner, offline: current && list.offline,
     loading: loading || (!current && !error), adding, error, more,
-    reload, commitMutation,
+    reload, commitMutation, query: search, setQuery: setSearch, setComposing,
   }
 }

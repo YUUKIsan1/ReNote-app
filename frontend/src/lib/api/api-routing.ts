@@ -142,6 +142,7 @@ export const WORKERS_WRITE_ROUTES: readonly WorkersRoute[] = [
   { method: "POST", path: /^\/api\/v1\/calendar\/events\/\d+\/choose_slot$/, samplePath: "/api/v1/calendar/events/9/choose_slot" },
   { method: "POST", path: /^\/api\/v1\/calendar\/events$/, samplePath: "/api/v1/calendar/events" },
   { method: "PATCH", path: /^\/api\/v1\/calendar\/events\/\d+$/, samplePath: "/api/v1/calendar/events/9" },
+  { method: "POST", path: /^\/api\/v1\/memos\/search$/, samplePath: "/api/v1/memos/search" },
   { method: "POST", path: /^\/api\/v1\/memos$/, samplePath: "/api/v1/memos" },
   { method: "PATCH", path: /^\/api\/v1\/memos\/\d+$/, samplePath: "/api/v1/memos/9" },
   { method: "DELETE", path: /^\/api\/v1\/memos\/\d+$/, samplePath: "/api/v1/memos/9" },

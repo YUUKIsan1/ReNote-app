@@ -6,7 +6,7 @@ import Link from "next/link"
 import { useSearchParams } from "next/navigation"
 import { useTaskCreationKey } from "@/lib/tasks/use-task-creation-key"
 import { useIsDesktop } from "@/lib/use-is-desktop"
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode, type Dispatch, type SetStateAction } from "react"
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode, type Dispatch, type SetStateAction } from "react"
 import { ApiException, readFreshBrowserSessionUserId } from "@/lib/api/client"
 import { fetchDocumentPage } from "@/lib/api/documents"
 import { fetchProject, fetchProjectTasks, updateProject } from "@/lib/api/projects"
@@ -67,6 +67,10 @@ function ProjectOwner({ projectId, children, requireCollections }: { projectId: 
   return <OwnedProject key={`${owner}:${projectId}`} owner={owner} projectId={projectId} requireCollections={requireCollections}>{children}</OwnedProject>
 }
 
+function isDenied(error: unknown): error is ApiException {
+  return error instanceof ApiException && (error.status === 403 || error.status === 404)
+}
+
 // One request chain per view and filter. A refresh replaces the displayed page
 // atomically. Unmount, owner change and access denial invalidate even a late append.
 function collectProjectItems<T extends { id: string }>(
@@ -74,6 +78,7 @@ function collectProjectItems<T extends { id: string }>(
   fetchPage: (cursor?: string) => Promise<{ items: T[]; next_cursor?: string | null }>,
   active: () => boolean,
   set: Dispatch<SetStateAction<ProjectCollection<T>>>,
+  onDenied?: (error: ApiException) => void,
   complete?: (items: T[]) => Promise<T[]>,
 ) {
   const seen = new Set<string>()
@@ -106,14 +111,15 @@ function collectProjectItems<T extends { id: string }>(
           items.clear()
           for (const item of ordered) items.set(item.id, item)
         } catch {
-          if (active()) set({ source, items: [...items.values()], loading: false, error: "created" })
+          if (active()) set({ source, items: [...items.values()], loading: false, error: "created", more: cursor ? read : undefined })
           return
         }
       }
       set({ source, items: [...items.values()], loading: false, error: null, more: cursor ? read : undefined })
     } catch (error) {
       if (!active()) return
-      const denied = error instanceof ApiException && (error.status === 403 || error.status === 404)
+      const denied = isDenied(error)
+      if (denied && onDenied) return onDenied(error)
       set(previous => ({
         source, items: denied ? [] : previous.items, loading: false,
         error: denied ? "access" : "temporary", more: append && !denied ? read : undefined,
@@ -135,6 +141,13 @@ function OwnedProject({ owner, projectId, children, requireCollections }: { owne
   const tracked = useRef(false)
   const accessVersion = useRef(0)
   const completedCreation = useRef<string | null>(null)
+  const revokeAccess = useCallback((error: ApiException) => {
+    accessVersion.current += 1
+    completedCreation.current = null
+    setTasks({ items: [], loading: true, error: null })
+    setDocuments({ items: [], loading: true, error: null })
+    setMetadata({ project: null, error: projectLoadErrorMessage(error) })
+  }, [])
   const isDesktop = useIsDesktop()
   const searchParams = useSearchParams()
   const view = searchParams.get("view")
@@ -157,23 +170,19 @@ function OwnedProject({ owner, projectId, children, requireCollections }: { owne
   }, [])
   useEffect(() => {
     let active = true
+    const version = accessVersion.current
     void fetchProject(projectId, owner).then(project => {
-      if (!active) return
+      if (!active || accessVersion.current !== version) return
       if (project.id !== projectId) throw new Error("Project mismatch")
       setMetadata({ project, error: null })
       if (!tracked.current) { tracked.current = true; trackProjectRevisited(projectId) }
     }).catch((error: unknown) => {
-      if (!active) return
-      const denied = error instanceof ApiException && (error.status === 403 || error.status === 404)
-      if (denied) {
-        accessVersion.current += 1
-        setTasks({ items: [], loading: true, error: null })
-        setDocuments({ items: [], loading: true, error: null })
-      }
-      setMetadata(previous => ({ project: denied ? null : previous.project, error: projectLoadErrorMessage(error) }))
+      if (!active || accessVersion.current !== version) return
+      if (isDenied(error)) return revokeAccess(error)
+      setMetadata(previous => ({ ...previous, error: projectLoadErrorMessage(error) }))
     })
     return () => { active = false }
-  }, [owner, projectId, revision, attempt, creationKey, documentRevision])
+  }, [owner, projectId, revision, attempt, creationKey, documentRevision, revokeAccess])
   useEffect(() => {
     if (!collectionsEnabled) return
     let active = true
@@ -187,17 +196,22 @@ function OwnedProject({ owner, projectId, children, requireCollections }: { owne
       }, owner)
       if (page.project.id !== projectId) throw new Error("Project mismatch")
       return { items: page.tasks, next_cursor: page.next_cursor }
-    }, () => active && accessVersion.current === version, setTasks, async items => {
+    }, () => active && accessVersion.current === version, setTasks, revokeAccess, async items => {
       if ((pane !== "legacy" && taskSource !== "all") || !creationKey || !/^[1-9][0-9]{0,18}$/.test(creationKey) || BigInt(creationKey) > BigInt("9223372036854775807") || completedCreation.current === creationKey) return items
       if (items.some(task => task.id === creationKey)) { completedCreation.current = creationKey; return items }
-      const created = await fetchTask(creationKey, owner)
+      // A saved link may outlive the task. Its absence says nothing about membership.
+      const created = await fetchTask(creationKey, owner).catch(error => {
+        if (isDenied(error)) return null
+        throw error
+      })
       if (!active || accessVersion.current !== version) return items
+      if (!created) { completedCreation.current = creationKey; return items }
       if (created.id !== creationKey || created.project_id !== projectId) throw new Error("Created Task mismatch")
       completedCreation.current = creationKey
       return [created, ...items]
     })
     return () => { active = false }
-  }, [owner, projectId, revision, attempt, collectionsEnabled, creationKey, pane, taskSource])
+  }, [owner, projectId, revision, attempt, collectionsEnabled, creationKey, pane, taskSource, revokeAccess])
   useEffect(() => {
     if (!collectionsEnabled || pane === "inbox") return
     let active = true
@@ -211,7 +225,9 @@ function OwnedProject({ owner, projectId, children, requireCollections }: { owne
   }, [owner, projectId, attempt, documentRevision, collectionsEnabled, pane])
   const retry = () => { setMetadata((previous) => ({ ...previous, error: null })); setAttempt((n) => n + 1) }
   async function saveProject(patch: Parameters<typeof updateProject>[1]) {
+    const version = accessVersion.current
     const project = await updateProject(projectId, patch, owner)
+    if (accessVersion.current !== version) return
     if (project.id !== projectId) throw new Error("Project mismatch")
     setMetadata({ project, error: null })
   }

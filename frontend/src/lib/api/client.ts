@@ -145,6 +145,10 @@ type PersistedAuthStorage = {
   storage?: { getItem(key: string): Promise<string | null> | string | null }
 }
 
+export function browserSessionStorageKey() {
+  return (createSupabaseBrowserClient().auth as unknown as PersistedAuthStorage).storageKey
+}
+
 // auth.getSession() resolves to session=null when the stored session is
 // expired and its token refresh fails offline (a retryable error keeps the
 // session instead of wiping it). Reading the same persisted session the

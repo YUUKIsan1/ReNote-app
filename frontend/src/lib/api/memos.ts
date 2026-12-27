@@ -2,6 +2,8 @@ import type { ChannelMini } from "@/types/channel"
 import type { DashboardMemo, DashboardTask } from "@/types/dashboard"
 import type { Person } from "@/types/people"
 import { apiFetch, apiFetchForOwner, ApiException, readFreshBrowserSessionUserId, readPersistedBrowserSessionUserId } from "@/lib/api/client"
+import { readCachedResponse } from "@/lib/pwa/offline-views"
+import { isQueueableSendFailure } from "@/lib/pwa/outbox"
 import { createWithOfflineQueue } from "@/lib/pwa/outbox-sync"
 
 export type CreateMemoMode = "delegate" | "quick"
@@ -20,48 +22,32 @@ export interface MemoPage {
   offline?: boolean
 }
 
-export function fetchQuickMemoPage(owner: string, q: string, cursor: string | null, signal: AbortSignal) {
+export async function fetchQuickMemoPage(owner: string, q: string, cursor: string | null, signal: AbortSignal): Promise<MemoPage> {
   const params = new URLSearchParams({ scope: "quick", limit: "50" })
-  if (q) params.set("q", q)
   if (cursor) params.set("cursor", cursor)
-  return apiFetchForOwner<MemoPage>(`/api/v1/memos?${params}`, owner, { cache: "no-store", signal })
-}
+  const path = `/api/v1/memos?${params}`
+  if (!q) return apiFetchForOwner<MemoPage>(path, owner, { cache: "no-store", signal })
 
-export interface MemoFilters {
-  q?: string
-  limit?: number
-}
-
-function memosListPath(filters: MemoFilters): string {
-  const params = new URLSearchParams()
-  if (filters.q?.trim()) params.set("q", filters.q.trim())
-  if (filters.limit) params.set("limit", String(filters.limit))
-  const query = params.toString()
-  return `/api/v1/memos${query ? `?${query}` : ""}`
-}
-
-export async function fetchMemos(filters: MemoFilters = {}): Promise<MemoRecord[]> {
-  const data = await apiFetch<{ memos: MemoRecord[] }>(memosListPath(filters), {
-    cache: "no-store",
-  })
-
-  return data.memos
-}
-
-// Fetch the list authenticated as the pinned owner: owner check and bearer
-// selection happen in one fresh session read, so a response can never carry
-// another account's rows.
-export async function fetchMemosForOwner(
-  ownerUserId: string,
-  filters: MemoFilters = {},
-): Promise<MemoRecord[]> {
-  const data = await apiFetchForOwner<{ memos: MemoRecord[] }>(
-    memosListPath(filters),
-    ownerUserId,
-    { cache: "no-store" },
-  )
-
-  return data.memos
+  // Search is a private read. Never send the term through URL, cache or outbox keys.
+  try {
+    return await apiFetchForOwner<MemoPage>("/api/v1/memos/search", owner, {
+      method: "POST", cache: "no-store", signal, body: JSON.stringify({ q, ...(cursor && { cursor }) }),
+    })
+  } catch (error) {
+    if (signal.aborted || cursor || !isQueueableSendFailure(error)) throw error
+    const cached = await readCachedResponse(owner, path, q).catch(() => null)
+    if (!cached?.data.offline || !Array.isArray(cached.data.memos)) throw error
+    const memos = cached.data.memos.flatMap(row => {
+      if (typeof row.memo_text !== "string") return []
+      return [{
+        ...row, memo_text: row.memo_text, status: "stored" as const,
+        created_at: typeof row.created_at === "string" ? row.created_at : "",
+        project_name: typeof row.project_name === "string" ? row.project_name : null,
+        ai_suggestion: null,
+      }]
+    })
+    return { memos, offline: true, next_cursor: null }
+  }
 }
 
 export async function fetchMemo(id: string, owner?: string): Promise<MemoRecord> {

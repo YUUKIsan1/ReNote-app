@@ -32,7 +32,7 @@ function ProjectDocumentsContent() {
 
 const DOCUMENT_LABEL = { research: "調査", draft: "下書き", code: "コード", review: "レビュー" } as const
 function DocumentLibrary() {
-  const { documents, tasks, owner, projectId } = useProjectDetail()
+  const { documents, tasks, owner, projectId, retry } = useProjectDetail()
   const rawId = useSearchParams().get("document")
   const documentId = rawId && /^[1-9][0-9]*$/.test(rawId) ? rawId : null
   const [visibleCount, setVisibleCount] = useState(20)
@@ -59,7 +59,10 @@ function DocumentLibrary() {
           if (documents.items.length <= visibleCount) documents.more?.()
           setVisibleCount(n => n + 20)
         }}>さらに読み込む</button>}
-      {documents.error !== "access" && tasks.error && <ProjectCollectionNotice collection={tasks} kind="tasks" />}
+      {tasks.error && <div role="alert" className="space-y-3 text-sm text-text-secondary">
+        <p>参照リンクを取得できませんでした。</p>
+        <button type="button" className={PROJECT_CONTROL} onClick={tasks.more ?? retry}>参照リンクを再取得する</button>
+      </div>}
       {links.length > 0 && <section className="space-y-2 pt-4"><h2 className="text-base font-semibold text-text-primary">参照リンク</h2>{links.map((link) => <a key={link.href} className="flex min-h-11 items-center gap-2 rounded-lg border border-border-default bg-card p-4 text-sm text-text-primary [overflow-wrap:anywhere]" href={link.href} target="_blank" rel="noopener noreferrer"><ExternalLink aria-hidden className="h-4 w-4 shrink-0 text-brand" /><span>{link.title}</span></a>)}</section>}
       {tasks.loading ? <LoadingRows label="参照リンクを読み込み中…" rows={1} /> : !tasks.error && tasks.more &&
         <button type="button" className={`${PROJECT_CONTROL} w-full`} onClick={tasks.more}>参照リンクをさらに表示する</button>}

@@ -233,7 +233,7 @@ test("quick memo search works on saved pages without storing terms, cursors or a
   await remember(other, base, { memos: [{...item, id: "3"}] })
   await remember(owner, "/api/v1/memos/4", { memo: {...item, id: "4", is_shared: true} })
   await remember(owner, base + "&q=private-term", { memos: [] })
-  const result = await readCachedResponse(owner, base + "&q=特別")
+  const result = await readCachedResponse(owner, base, "特別")
   assert.equal(result.data.offline, true)
   assert.deepEqual(result.data.memos.map(m => m.id), ["2"])
   assert.equal(await readCachedResponse(owner, base + "&cursor=cursor-secret"), undefined)
