@@ -9,7 +9,6 @@ import { createMemo, deleteMemo } from "@/lib/api/memos"
 import { listOutbox, QueuedOfflineError } from "@/lib/pwa/outbox"
 import { OUTBOX_FLUSHED_EVENT } from "@/lib/pwa/outbox-sync"
 import { useSessionOwner } from "@/lib/auth/use-session-owner"
-import { isSessionMismatchError, readFreshBrowserSessionUserId } from "@/lib/api/client"
 import { filterQuickMemos, formatMemoTimestamp, groupQuickMemos } from "@/lib/memos/quick-memos"
 import {
   matchesQuickMemoShortcut,
@@ -110,7 +109,7 @@ function QuickMemoDialog({ ownerId, onClose, ...props }: DialogProps) {
 
 function OwnedQuickMemoDialog({ onClose, projectId, projectName, owner }: DialogProps & { owner: string }) {
   const [text, setText] = useState("")
-  const { query, setQuery, setComposing, memos, loading, adding, more, error: loadError, reload: loadMemos, commitMutation, offline } = useMemoPages(owner, onClose)
+  const { query, setQuery, setComposing, memos, loading, adding, more, error: loadError, reload: loadMemos, commitMutation, verifyOwner, offline } = useMemoPages(owner)
   const [submitting, setSubmitting] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [queuedNotice, setQueuedNotice] = useState<string | null>(null)
@@ -127,9 +126,9 @@ function OwnedQuickMemoDialog({ onClose, projectId, projectName, owner }: Dialog
   useEffect(() => {
     const onFlushed = () => {
       void (async () => {
-        const userId = await readFreshBrowserSessionUserId()
-        if (userId !== owner) return onClose()
-        const pendingMemos = (await listOutbox(userId)).filter((item) => item.path.includes("/memos"))
+        if (!await verifyOwner()) return
+        const pendingMemos = (await listOutbox(owner)).filter((item) => item.path.includes("/memos"))
+        if (!await verifyOwner()) return
         // Show whatever actually landed on the server; the input text being
         // typed next is untouched either way.
         void loadMemos()
@@ -142,7 +141,7 @@ function OwnedQuickMemoDialog({ onClose, projectId, projectName, owner }: Dialog
     }
     window.addEventListener(OUTBOX_FLUSHED_EVENT, onFlushed)
     return () => window.removeEventListener(OUTBOX_FLUSHED_EVENT, onFlushed)
-  }, [loadMemos, owner, onClose])
+  }, [loadMemos, owner, verifyOwner])
 
   useEffect(() => {
     textareaRef.current?.focus()
@@ -211,7 +210,7 @@ function OwnedQuickMemoDialog({ onClose, projectId, projectName, owner }: Dialog
       setQueuedNotice(null)
       textareaRef.current?.focus()
     } catch (error) {
-      if (isSessionMismatchError(error)) return onClose()
+      if (!await verifyOwner(error)) return
       if (error instanceof QueuedOfflineError) {
         clearSentText()
         setQueuedNotice("オフラインのため送信待ちにしました。オンライン復帰時に送信します")
@@ -235,7 +234,7 @@ function OwnedQuickMemoDialog({ onClose, projectId, projectName, owner }: Dialog
       setConfirmDelete(false)
       setReadingId(null)
     } catch (error) {
-      if (isSessionMismatchError(error)) return onClose()
+      if (!await verifyOwner(error)) return
       console.error("[quick-memo] failed to delete")
       setSaveError("削除できませんでした。ネットワークを確認して、もう一度お試しください。")
     } finally {

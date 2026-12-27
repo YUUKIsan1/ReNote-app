@@ -257,3 +257,35 @@ test("memo POST search updates protection without replacing or extending existin
   assert.equal(await readCachedResponse(owner, search), undefined)
   assert.deepEqual(await listOutbox(owner), [])
 })
+
+test("a concurrent page preserves the protected label, and a later unlocked read is owner-scoped", async () => {
+  const path = "/api/v1/memos?scope=quick"
+  const old = { id: "7", memo_text: "old private text", status: "stored" }
+  await remember(owner, path, { memos: [old] })
+  await remember(other, path, { memos: [old] })
+  const [, late] = await Promise.all([
+    remember(owner, path, { memos: [{ id: "7", locked: true, protection_label: "label" }] }),
+    remember(owner, path, { memos: [old] }, "GET", 1),
+  ])
+  assert.deepEqual(late, [])
+  assert.equal((await readViews(owner, "memos")).results[0]?.protection_label, "label")
+  assert.equal((await readViews(other, "memos")).results[0]?.memo_text, "old private text")
+  await remember(owner, path, { memos: [{ ...old, memo_text: "confirmed" }] }, "GET", Date.now() + 1)
+  assert.equal((await readViews(owner, "memos")).results[0]?.memo_text, "confirmed")
+  await clearOutboxForUser(owner)
+  assert.doesNotMatch(await rawCache(), /fixture-a/)
+})
+
+test("a persistent quota error still removes the old body before a safe re-fetch", async t => {
+  const path = "/api/v1/memos?scope=quick"
+  const old = { id: "8", memo_text: "old private text", status: "stored" }
+  await remember(owner, path, { memos: [old] })
+  const put = t.mock.method(IDBObjectStore.prototype, "put", () => { throw new DOMException("quota", "QuotaExceededError") })
+  await assert.rejects(remember(owner, path, { memos: [{ id: "8", locked: true, protection_label: "label" }] }),
+    { name: "QuotaExceededError" })
+  assert.doesNotMatch(await rawCache(), /old private text/)
+  assert.equal(await readCachedResponse(owner, path), undefined)
+  put.mock.restore()
+  assert.deepEqual(await remember(owner, path, { memos: [old] }, "GET", 1), [])
+  assert.doesNotMatch(await rawCache(), /old private text/)
+})

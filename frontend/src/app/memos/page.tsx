@@ -10,7 +10,6 @@ import { ActionLabel, RetryLabel } from "@/components/common/ActionFeedback"
 import { useEffect, useMemo, useState } from "react"
 import { Search, StickyNote } from "lucide-react"
 import { createMemo, deleteMemo } from "@/lib/api/memos"
-import { isSessionMismatchError } from "@/lib/api/client"
 import { useSessionOwner } from "@/lib/auth/use-session-owner"
 import { useMemoPages } from "@/lib/memos/use-memo-pages"
 import { useConfirmDialog } from "@/components/common/ConfirmDialogProvider"
@@ -23,14 +22,14 @@ export default function MemosPage() {
     <p>ログイン状態を確認できませんでした。</p>
     <button type="button" className="action-secondary" onClick={refresh}><RetryLabel /></button>
   </div>
-  return <OwnedMemos key={owner} owner={owner} refresh={refresh} />
+  return <OwnedMemos key={owner} owner={owner} />
 }
 
-function OwnedMemos({ owner, refresh }: { owner: string; refresh: () => void }) {
+function OwnedMemos({ owner }: { owner: string }) {
   const confirmDelete = useConfirmDialog()
   const [deleting, setDeleting] = useState(false)
   const [draft, setDraft] = useState("")
-  const { query, setQuery, setComposing, memos, loading, adding, more, error: loadError, reload: loadMemos, commitMutation, offline } = useMemoPages(owner, refresh)
+  const { query, setQuery, setComposing, memos, loading, adding, more, error: loadError, reload: loadMemos, commitMutation, verifyOwner, offline } = useMemoPages(owner)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [readingId, setReadingId] = useState<string | null>(null)
@@ -50,7 +49,7 @@ function OwnedMemos({ owner, refresh }: { owner: string; refresh: () => void }) 
       setDraft("")
       setReadingId(null)
     } catch (error) {
-      if (isSessionMismatchError(error)) return refresh()
+      if (!await verifyOwner(error)) return
       if (error instanceof QueuedOfflineError) {
         setDraft("")
         setReadingId(null)
@@ -80,7 +79,7 @@ function OwnedMemos({ owner, refresh }: { owner: string; refresh: () => void }) 
       await commitMutation((items) => items.filter((item) => item.id !== reading.id))
       setReadingId(null)
     } catch (error) {
-      if (isSessionMismatchError(error)) return refresh()
+      if (!await verifyOwner(error)) return
       console.error("[memos] failed to delete quick memo")
       setSaveError("削除できませんでした。ネットワークを確認して、もう一度お試しください。")
     } finally {

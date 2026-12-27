@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import { ApiException, isSessionMismatchError, readFreshBrowserSessionUserId } from "@/lib/api/client"
+import { invalidateSessionOwner } from "@/lib/auth/use-session-owner"
+import { invalidateMemos, subscribeMemoInvalidations } from "./memo-invalidation"
 import { fetchQuickMemoPage, type MemoRecord } from "@/lib/api/memos"
 
 type MemoList = {
@@ -14,7 +16,7 @@ type MemoList = {
 
 const empty: MemoList = { owner: null, query: "", items: [], cursor: null, offline: false }
 
-export function useMemoPages(owner: string, onOwnerChange: () => void) {
+export function useMemoPages(owner: string) {
   const [search, setSearch] = useState("")
   const [composing, setComposing] = useState(false)
   const query = search.trim()
@@ -26,50 +28,59 @@ export function useMemoPages(owner: string, onOwnerChange: () => void) {
   const seen = useRef(new Set<string>())
   const latestRead = useRef<(() => Promise<void>) | null>(null)
 
+  const invalidated = useRef(new Set<string>())
+
+  useEffect(() => subscribeMemoInvalidations(change => {
+    if (change.owner !== owner) return
+    const ids = new Set(change.ids)
+    if (inFlight.current) for (const id of ids) invalidated.current.add(id)
+    setList(old => old.owner === owner ? {
+      ...old, items: old.items.filter(item => !ids.has(item.id) || item.protection_enabled || item.locked),
+    } : old)
+  }), [owner])
+
+  const verifyOwner = useCallback(async (error?: unknown) => {
+    if (!isSessionMismatchError(error) && await readFreshBrowserSessionUserId().catch(() => null) === owner) return true
+    invalidateSessionOwner(owner)
+    return false
+  }, [owner])
+
   const read = useCallback(async (previous?: MemoList) => {
     if (previous && (inFlight.current || !previous.cursor || previous.query !== query)) return
     inFlight.current?.abort()
     const request = new AbortController()
     const { signal } = request
     inFlight.current = request
+    const blocked = new Set<string>()
+    invalidated.current = blocked
     setLoading(!previous)
     setAdding(Boolean(previous))
     setError(null)
     try {
-      const current = await readFreshBrowserSessionUserId()
-      if (signal.aborted) return
-      if (current !== owner) {
-        setList(empty)
-        onOwnerChange()
-        return
-      }
+      if (!await verifyOwner() || signal.aborted) return
       const page = await fetchQuickMemoPage(owner, query, previous?.cursor ?? null, signal)
       if (signal.aborted) return
       const cursor = page.next_cursor ?? null
       if (cursor !== null && (typeof cursor !== "string" || !cursor || (previous && seen.current.has(cursor)))) {
         throw new Error("Invalid memo cursor")
       }
-      const currentOwner = await readFreshBrowserSessionUserId()
-      if (signal.aborted) return
-      if (currentOwner !== owner) {
-        setList(empty)
-        onOwnerChange()
-        return
+      if (!await verifyOwner() || signal.aborted) return
+      if (typeof indexedDB === "undefined") {
+        invalidateMemos(owner, page.memos.filter(m => m.protection_enabled || m.locked).map(m => m.id))
       }
-      const items = new Map(previous?.items.map(item => [item.id, item]))
-      for (const item of page.memos) items.set(item.id, item)
       if (!previous) seen.current.clear()
       if (cursor) seen.current.add(cursor)
-      setList({ owner, query, items: [...items.values()], cursor, offline: Boolean(page.offline) })
+      // Merge into the live list, never the pre-request snapshot of earlier pages.
+      setList(old => {
+        const items = new Map(previous ? old.items.map(item => [item.id, item]) : [])
+        for (const item of page.memos) {
+          if (!blocked.has(item.id) || item.protection_enabled || item.locked) items.set(item.id, item)
+        }
+        return { owner, query, items: [...items.values()], cursor, offline: Boolean(page.offline) }
+      })
     } catch (reason) {
       if (signal.aborted) return
-      const currentOwner = await readFreshBrowserSessionUserId()
-      if (signal.aborted) return
-      if (isSessionMismatchError(reason) || currentOwner !== owner) {
-        setList(empty)
-        onOwnerChange()
-        return
-      }
+      if (!await verifyOwner(reason) || signal.aborted) return
       const denied = reason instanceof ApiException && [401, 403, 404].includes(reason.status)
       setList(old => !denied && old.query === query ? old : empty)
       setError(previous ? "追加のメモを読み込めませんでした。" : "メモを読み込めませんでした。接続を確認してください。")
@@ -80,7 +91,7 @@ export function useMemoPages(owner: string, onOwnerChange: () => void) {
         setAdding(false)
       }
     }
-  }, [query, owner, onOwnerChange])
+  }, [query, owner, verifyOwner])
 
   useEffect(() => {
     if (composing) return
@@ -97,10 +108,7 @@ export function useMemoPages(owner: string, onOwnerChange: () => void) {
   // Preserve the cursor when editing an already loaded page. If a request
   // overlapped the mutation, replace it with a fresh read instead of reviving a deletion.
   const commitMutation = async (change: (items: MemoRecord[]) => MemoRecord[]) => {
-    if (await readFreshBrowserSessionUserId() !== owner) {
-      onOwnerChange()
-      return
-    }
+    if (!await verifyOwner()) return
     setList(old => old.owner === owner ? { ...old, items: change(old.items) } : old)
     if (!list.owner || inFlight.current) void latestRead.current?.()
   }
@@ -112,6 +120,6 @@ export function useMemoPages(owner: string, onOwnerChange: () => void) {
   return {
     memos: current ? list.items : [], offline: current && list.offline,
     loading: loading || (!current && !error), adding, error, more,
-    reload, commitMutation, query: search, setQuery: setSearch, setComposing,
+    reload, commitMutation, verifyOwner, query: search, setQuery: setSearch, setComposing,
   }
 }

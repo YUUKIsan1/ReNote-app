@@ -1,3 +1,4 @@
+import { invalidateMemos } from "../memos/memo-invalidation.ts"
 import { openDb, type OutboxItem } from "./outbox.ts"
 
 export const CACHE_NOTICE = "renote-offline-read"
@@ -18,6 +19,7 @@ type View = {
   userId: string
   kind: Kind
   savedAt: number
+  memoInvalidations?: [string, number][]
   record?: RecordData
   ids?: string[]
   detail?: boolean
@@ -112,6 +114,32 @@ function queryKey(owner: string, kind: Kind, path: string) {
   return rowKey(owner, kind, "list:" + filters)
 }
 
+// This owner-scoped metadata contains only IDs and observation times. It is
+// cleared with the owner's snapshots, but is independent of label/body eviction.
+const pendingInvalidations = new Map<string, Map<string, number>>()
+
+function memoGuards(owner: string, rows: View[]) {
+  const guards = new Map(rows.find(row => row.memoInvalidations)?.memoInvalidations)
+  for (const [id, at] of pendingInvalidations.get(owner) ?? []) {
+    guards.set(id, Math.max(guards.get(id) ?? 0, at))
+  }
+  return guards
+}
+
+function saveGuards(owner: string, views: IDBObjectStore, guards: Map<string, number>) {
+  // Bound metadata too. For older IDs, conservatively reject responses started
+  // before the newest discarded invalidation. Cached unrelated rows are untouched.
+  const entries = [...guards].sort((a, b) => b[1] - a[1])
+  const recent = entries.slice(0, MAX_VIEWS)
+  if (entries.length > MAX_VIEWS) recent.push(["*", entries[MAX_VIEWS][1]])
+  views.put({ key: rowKey(owner, "memos", "invalidations"), userId: owner,
+    kind: "memos", savedAt: Date.now(), memoInvalidations: recent } satisfies View)
+}
+
+function invalidated(guards: Map<string, number>, id: string, started: number) {
+  return Math.max(guards.get(id) ?? -1, guards.get("*") ?? -1) >= started
+}
+
 export async function remember(owner: string, path: string, data: unknown, method = "GET", started = Date.now()) {
   const target = matchView(path)
   if (!target || stopped) return
@@ -125,7 +153,33 @@ export async function remember(owner: string, path: string, data: unknown, metho
   const records = (Array.isArray(list) ? list : one ? [one] : []) as RecordData[]
   const remove = method === "DELETE" || action === "protection"
   if (!remove && !Array.isArray(list) && !one) return
-  return transaction(owner, "readwrite", ({ views, queue, rows, items }) => {
+  const revoked = kind === "memos" ? records.filter(r => r.locked || r.protection_enabled).map(r => String(r.id)) : []
+  if (kind === "memos" && remove && id) revoked.push(id)
+  if (revoked.length) {
+    const pending = new Map(pendingInvalidations.get(owner))
+    for (const key of revoked) pending.set(key, Date.now())
+    pendingInvalidations.set(owner, pending)
+    invalidateMemos(owner, revoked)
+  }
+  const pending = kind === "memos" ? pendingInvalidations.get(owner) : undefined
+  const purgePlaintext = ({ views, rows }: Pick<Stores, "views" | "rows">) => {
+    if (!pending || stopped) return
+    for (const row of rows) {
+      if (row.kind === "memos" && row.record && !row.record.locked && pending.has(row.record.id)) {
+        views.delete(row.key)
+      }
+    }
+  }
+  const persistInvalidations = (stores: Pick<Stores, "views" | "rows">) => {
+    const guards = memoGuards(owner, stores.rows)
+    if (pending) {
+      purgePlaintext(stores)
+      saveGuards(owner, stores.views, guards)
+    }
+    return guards
+  }
+  const staleMemos = new Set<string>()
+  await transaction(owner, "readwrite", ({ views, queue, rows, items }) => {
     if (stopped) return
     const now = Date.now()
     const map = new Map(rows.map(v => [v.key, v]))
@@ -146,7 +200,7 @@ export async function remember(owner: string, path: string, data: unknown, metho
       save({ key: rowKey(owner, kind, id), kind, userId: owner, savedAt: now })
     }
     const ids: string[] = []
-    const staleMemos = new Set<string>()
+    const guards = kind === "memos" ? persistInvalidations({ views, rows }) : undefined
     for (const raw of records) {
       const record = safeRecord(kind, raw)
       const key = rowKey(owner, kind, String(raw.id))
@@ -163,10 +217,10 @@ export async function remember(owner: string, path: string, data: unknown, metho
       }
       // A slower GET may carry a pre-protection body. Keep the newer label
       // and also omit the stale row from the response delivered to the UI.
-      if (kind === "memos" && Array.isArray(list) && old && old.savedAt >= started &&
-          (!old.record || old.record.locked) && read && !record?.locked) {
+      if (guards && read && !record?.locked && (invalidated(guards, String(raw.id), started) ||
+          (old && old.savedAt >= started && (!old.record || old.record.locked)))) {
         staleMemos.add(String(raw.id))
-        if (old.record) ids.push(old.record.id)
+        if (old?.record) ids.push(old.record.id)
         continue
       }
       if (old && old.savedAt > started && read && record && !record.locked) {
@@ -201,12 +255,32 @@ export async function remember(owner: string, path: string, data: unknown, metho
     let size = 0
     let count = 0
     for (const view of [...map.values()].sort((a,b) => b.savedAt - a.savedAt)) {
+      if (view.memoInvalidations) continue
       const bytes = new TextEncoder().encode(JSON.stringify(view)).length
       if (!view.kind || count >= MAX_VIEWS || size + bytes > MAX_BYTES) forget(view.key)
       else { size += bytes; count++ }
     }
-    if (staleMemos.size) return records.filter(row => !staleMemos.has(String(row.id)))
+  }).catch(async error => {
+    if (kind !== "memos") throw error
+    // A failed label put rolls back its delete. Retry only the invalidation,
+    // retaining the in-memory guard if even that transaction cannot commit.
+    await transaction(owner, pending ? "readwrite" : "readonly", stores => {
+      if (stopped) return
+      const guards = persistInvalidations(stores)
+      for (const row of records) {
+        if (!row.locked && !row.protection_enabled && invalidated(guards, String(row.id), started)) {
+          staleMemos.add(String(row.id))
+        }
+      }
+    }).catch(async retryError => {
+      // Even the small guard may exceed quota. A delete-only transaction can
+      // still remove old bodies. Keep pending IDs until a later write succeeds.
+      if (pending) await transaction(owner, "readwrite", purgePlaintext)
+      throw retryError
+    })
   })
+  if (pending && pendingInvalidations.get(owner) === pending) pendingInvalidations.delete(owner)
+  if (staleMemos.size && Array.isArray(list)) return records.filter(row => !staleMemos.has(String(row.id)))
 }
 
 function overlay(record: RecordData, kind: Kind, items: OutboxItem[]): RecordData {
@@ -228,7 +302,9 @@ export function queuedCreation(item: Pick<OutboxItem, "idempotencyKey" | "create
 export async function readViews(owner: string, kind: Kind, path?: string) {
   return transaction(owner, "readonly", ({ rows, items }) => {
     const target = path && matchView(path)
-    const all = rows.filter(r => r.kind === kind && r.record).sort((a,b) => b.savedAt - a.savedAt)
+    const guards = kind === "memos" ? memoGuards(owner, rows) : undefined
+    const all = rows.filter(r => r.kind === kind && r.record &&
+      (r.record.locked || (guards?.get(r.record.id) ?? -1) < r.savedAt)).sort((a,b) => b.savedAt - a.savedAt)
     const index = path ? rows.find(r => r.key === queryKey(owner, kind, path)) : undefined
     const id = target && target.id
     const query = new URLSearchParams(path?.split("?")[1])

@@ -299,7 +299,13 @@ export async function apiFetchForOwner<T>(path: string, owner: string, init?: Re
     if (navigator.onLine === false) throw networkApiException()
     const data = await apiFetchLiveForOwner<T>(path, owner, init)
     await assertOwner()
-    const filtered = await remember(owner, path, data, method, started).catch(() => undefined)
+    const filtered = await remember(owner, path, data, method, started).catch(() => {
+      // When even the protection metadata is unreadable, never pass a possibly
+      // stale body through the cache error path. Mutations still acknowledge success.
+      if (data && typeof data === "object" && "memos" in data && Array.isArray(data.memos)) {
+        return data.memos.filter(row => row.locked || row.protection_enabled)
+      }
+    })
     await assertOwner()
     if (method === "GET" && !networkOnly) notifyViewRead(path, null)
     return filtered ? { ...data, memos: filtered } : data

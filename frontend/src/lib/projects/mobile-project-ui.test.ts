@@ -26,7 +26,7 @@ const mocks = {
 await build({
   define: { "process.env.NEXT_PUBLIC_MASCOT_ENABLED": JSON.stringify("true") },
   absWorkingDir: frontend, outfile, platform: "node", format: "cjs", bundle: true, logLevel: "silent",
-  stdin: { resolveDir: frontend, loader: "tsx", contents: "import React from'react';import MemosPage from './src/app/memos/page';import {ConfirmDialogProvider} from './src/components/common/ConfirmDialogProvider';export {openDb,listOutbox} from './src/lib/pwa/outbox';export {fetchQuickMemoPage} from './src/lib/api/memos';import{CreateFab}from'./src/components/dashboard/CreateFab';import{QuickMemoProvider,useQuickMemo}from'./src/components/memos/QuickMemoProvider';import{ProjectWorkClient}from'./src/components/projects/ProjectWorkClient';export{act,createElement}from'react';export{createRoot}from'react-dom/client';export{createMemo}from'./src/lib/api/memos';export{TASKS_CHANGED_EVENT,createTaskDocument}from'./src/lib/api/tasks';export{PROJECTS_CHANGED_EVENT}from'./src/lib/projects/events';export function TestApp(){if(globalThis.__mobileProject.memosPage)return <ConfirmDialogProvider><MemosPage/></ConfirmDialogProvider>;return <QuickMemoProvider><Entries/>{globalThis.__mobileProject.showFab&&<CreateFab/>}<ProjectWorkClient projectId='41'/></QuickMemoProvider>}function Entries(){const{openQuickMemo}=useQuickMemo();return <button onClick={openQuickMemo}>共通メモ入口</button>}" },
+  stdin: { resolveDir: frontend, loader: "tsx", contents: "import React from'react';import MemosPage from './src/app/memos/page';import {ConfirmDialogProvider} from './src/components/common/ConfirmDialogProvider';export {openDb,listOutbox} from './src/lib/pwa/outbox';export {fetchQuickMemoPage} from './src/lib/api/memos';import{CreateFab}from'./src/components/dashboard/CreateFab';import{QuickMemoProvider,useQuickMemo}from'./src/components/memos/QuickMemoProvider';import{ProjectWorkClient}from'./src/components/projects/ProjectWorkClient';export{act,createElement}from'react';export{createRoot}from'react-dom/client';export{createMemo}from'./src/lib/api/memos';export{TASKS_CHANGED_EVENT,createTaskDocument}from'./src/lib/api/tasks';export{PROJECTS_CHANGED_EVENT}from'./src/lib/projects/events';export function TestApp(){if(globalThis.__mobileProject.memosPage)return <ConfirmDialogProvider><QuickMemoProvider><MemosPage/><Entries/></QuickMemoProvider></ConfirmDialogProvider>;return <QuickMemoProvider><Entries/>{globalThis.__mobileProject.showFab&&<CreateFab/>}<ProjectWorkClient projectId='41'/></QuickMemoProvider>}function Entries(){const{openQuickMemo}=useQuickMemo();return <button onClick={openQuickMemo}>共通メモ入口</button>}" },
   plugins: [{ name: "project-ui", setup(b) {
     b.onResolve({ filter: /^(?:react|react-dom)(?:\/.*)?$/ }, a => ({ path: req.resolve(a.path), external: true }))
     b.onResolve({ filter: /.*/ }, a => Object.hasOwn(mocks, a.path) ? { path: a.path, namespace: "mock" } : undefined)
@@ -690,7 +690,12 @@ async function savedViews() {
   } finally { db.close() }
 }
 
-test("a protected search hit removes old text from IndexedDB and late pages before offline search", async t => {
+for (const scenario of ["normal", "eviction", "write failure"]) {
+  test(`protected search excludes old text from IndexedDB, late pages and offline search after ${scenario}`,
+    t => checkProtectedSearch(t, scenario))
+}
+
+async function checkProtectedSearch(t, scenario) {
   const old = { id: "78", status: "stored", created_at: "2026-12-27T01:00:00Z", memo_text: "旧本文の秘密" }
   const locked = { ...old, memo_text: "施錠後の名前", protection_label: "施錠後の名前", protection_enabled: true, locked: true }
   const pending = pendingResponse()
@@ -702,24 +707,46 @@ test("a protected search hit removes old text from IndexedDB and late pages befo
     s.beforeRequest = async url => {
       if (offline) throw new TypeError("Failed to fetch")
       if (url.pathname.endsWith("/search")) return jsonResponse({ memos: [locked], next_cursor: "private-cursor" })
-      return delayed ? pending.promise : jsonResponse({ memos: [old] })
+      const cursor = url.searchParams.get("cursor")
+      if (cursor?.startsWith("bulk-")) return jsonResponse({ memos: Array.from({ length: 50 }, (_, n) =>
+        ({ ...old, id: String(1000 + Number(cursor.slice(5)) * 50 + n), memo_text: "別のメモ" })) })
+      return delayed ? pending.promise : jsonResponse({ memos: [old, { ...old, id: "79", memo_text: "他の記録" }] })
     }
   })
   await f.flush()
   assert.match(f.container.textContent, /旧本文の秘密/)
   assert.match(JSON.stringify(await savedViews()), /旧本文の秘密/)
+  let failed = false
+  if (scenario === "write failure") {
+    const store = req("fake-indexeddb").IDBObjectStore.prototype
+    const put = store.put
+    store.put = function(value, ...args) {
+      if (value.record?.locked && !failed) {
+        failed = true
+        throw new DOMException("quota", "QuotaExceededError")
+      }
+      return put.call(this, value, ...args)
+    }
+    t.after(() => { store.put = put })
+  }
   delayed = true
   const page = fetchQuickMemoPage("owner-a", "", "old-cursor", new AbortController().signal)
   await f.flush()
   await typeSearch(f, "施錠後")
   await waitForSearch()
   assert.match(f.container.textContent, /施錠後の名前/)
+  if (scenario === "write failure") assert.equal(failed, true)
+  if (scenario === "eviction") {
+    for (let i = 0; i < 4; i++) await fetchQuickMemoPage("owner-a", "", `bulk-${i}`, new AbortController().signal)
+    assert.equal((await savedViews()).filter(row => row.record).length, 200)
+  }
   const before = await savedViews()
   pending.resolve(jsonResponse({ memos: [old] }))
   const late = await page
   for (const views of [before, await savedViews()]) {
     assert.doesNotMatch(JSON.stringify(views), /旧本文|private-cursor|old-cursor/)
     assert.ok(views.every(row => !row.key.includes("施錠後")))
+    if (scenario !== "normal") continue
     assert.deepEqual(views.find(row => row.record?.id === "78")?.record, {
       id: "78", locked: true, protection_enabled: true, protection_label: "施錠後の名前",
     })
@@ -730,7 +757,97 @@ test("a protected search hit removes old text from IndexedDB and late pages befo
   await waitForSearch()
   assert.doesNotMatch(f.container.textContent, /旧本文の秘密/)
   assert.match(f.container.textContent, /オフライン/)
+  if (scenario !== "normal") return
   await typeSearch(f, "施錠後")
   await waitForSearch()
   assert.match(f.container.textContent, /施錠後の名前/)
+}
+
+const originalMemo = { id: "501", memo_text: "一覧の旧本文", status: "stored", created_at: "2026-12-27T01:00:00Z" }
+
+test("opening a dialog after a silent session switch invalidates the older page", async t => {
+  const f = await fixture(t, s => {
+    s.memosPage = true
+    s.beforeRequest = async () => jsonResponse({ memos: s.owner === "owner-a" ? [originalMemo] : [] })
+  })
+  await f.fill("Aの下書き")
+  f.state.owner = "owner-b"
+  await f.click("共通メモ入口")
+  await f.flush()
+  assert.doesNotMatch(f.container.textContent, /一覧の旧本文|Aの下書き/)
+  for (const input of f.container.querySelectorAll("textarea")) assert.equal(input.value, "")
 })
+
+async function fillDialog(dialog, text) {
+  const input = dialog.querySelector("textarea")
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype, "value").set.call(input, text)
+    input.dispatchEvent(new win.Event("input", { bubbles: true }))
+  })
+}
+
+for (const action of ["search", "save", "offline", "queued"]) {
+  test(`a late account notification clears both open memo surfaces on ${action}`, async t => {
+    const pending = pendingResponse()
+    const sent = []
+    const f = await fixture(t, s => {
+      s.memosPage = true
+      s.indexed = true
+      s.beforeRequest = async (url, init) => {
+        if (!init.body) return jsonResponse({ memos: s.owner === "owner-a" ? [originalMemo] : [] })
+        sent.push(s.owner)
+        if (action === "queued") {
+          await pending.promise
+          throw new TypeError("Failed to fetch")
+        }
+      }
+    })
+    await f.fill("Aの下書き")
+    await f.click("共通メモ入口")
+    const dialog = f.container.querySelector('[role="dialog"]')
+    await fillDialog(dialog, "Aの共通メモ")
+    if (action !== "queued") f.state.owner = "owner-b"
+    if (action === "offline") {
+      Object.defineProperty(navigator, "onLine", { configurable: true, value: false })
+      t.after(() => { delete navigator.onLine })
+    }
+    if (action === "search") await typeSearch({ container: dialog }, "Aの検索")
+    else await act(async () => [...dialog.querySelectorAll("button")].find(b => b.textContent.trim() === "保存する").click())
+    if (action === "queued") {
+      await f.flush()
+      await fillDialog(dialog, "Aの次の入力")
+      f.state.owner = "owner-b"
+      await act(async () => pending.resolve())
+    }
+    await waitForSearch()
+    assert.deepEqual(sent, action === "queued" ? ["owner-a"] : [])
+    assert.equal((await listOutbox("owner-a")).length, action === "queued" ? 1 : 0)
+    assert.deepEqual(await listOutbox("owner-b"), [])
+    assert.doesNotMatch(f.container.textContent, /一覧の旧本文|送信待ち/)
+    for (const input of f.container.querySelectorAll("textarea,input")) assert.doesNotMatch(input.value, /Aの/)
+    assert.equal(f.container.querySelector('[role="dialog"]'), null)
+  })
+}
+
+for (const reading of [false, true]) {
+  test(`quick memo protection also removes the underlying ${reading ? "open body" : "list button"}`, async t => {
+    const f = await fixture(t, s => {
+      s.memosPage = true
+      s.indexed = true
+      s.beforeRequest = async url => jsonResponse({ memos: [url.pathname.endsWith("/search") ?
+        { ...originalMemo, protection_enabled: true, locked: true, protection_label: "施錠済み", memo_text: "施錠済み" } : originalMemo] })
+    })
+    const open = () => [...f.container.querySelectorAll("button")].find(b => b.textContent.includes("一覧の旧本文"))
+    assert.ok(open())
+    if (reading) await act(async () => open().click())
+    await f.click("共通メモ入口")
+    const dialog = f.container.querySelector('[role="dialog"]')
+    await typeSearch({ container: dialog }, "施錠")
+    await waitForSearch()
+    assert.match(dialog.textContent, /施錠済み/)
+    await act(async () => dialog.querySelector('button[aria-label="閉じる"]').click())
+    assert.doesNotMatch(f.container.textContent, /一覧の旧本文/)
+    assert.equal(open(), undefined)
+    assert.doesNotMatch(JSON.stringify(await savedViews()), /一覧の旧本文/)
+  })
+}
