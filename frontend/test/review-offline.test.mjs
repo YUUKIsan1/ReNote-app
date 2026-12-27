@@ -7,6 +7,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 import { build } from "esbuild"
+import { checkMemoRaces, serveMemoTabs } from "./memo-races.mjs"
 
 // Keep the controller page open so it can inspect even a script-free fallback.
 async function checkNavigations() {
@@ -99,6 +100,9 @@ async function checkInChrome(t, checkPage, setup) {
   })
   assert.equal(await result.promise, "ok")
 }
+
+test("two tabs exclude pre-protection memo responses from editors and offline search", { timeout: 45000 },
+  t => checkInChrome(t, checkMemoRaces, serveMemoTabs))
 
 test("review links under Service Worker control never open the private offline library", { timeout: 45000 }, async t => {
   // Bundle the real worker and Serwist. Stand in for the private app with a

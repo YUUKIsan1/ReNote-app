@@ -263,3 +263,20 @@ test("calendar memos hide both targets from anonymous and unrelated callers", { 
     assert.equal((await response.json()).memos.length, 1);
   }
 });
+
+test("memo search only returns the caller's stored memos even when shared", { skip: !DB_READY }, async t => {
+  const { client, ids, subs, call, get } = await seededRouter(t);
+  const id = await seedMemo(client, ids.owner, { text: "private search fixture", sharedWith: [ids.member] });
+  const path = "/api/v1/memos/search";
+  const body = { q: "search fixture" };
+  assert.equal((await call("POST", path, null, body)).status, 401);
+  const recipient = await tokenFor(subs.member);
+  const legacy = await get("/api/v1/memos", recipient);
+  assert.ok((await legacy.json()).memos.some(memo => memo.id === id));
+  for (const who of ["owner", "member", "outsider"]) {
+    const response = await call("POST", path, await tokenFor(subs[who]), body);
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get("cache-control"), /private.*no-store/);
+    assert.deepEqual((await response.json()).memos.map(memo => memo.id), who === "owner" ? [id] : []);
+  }
+});

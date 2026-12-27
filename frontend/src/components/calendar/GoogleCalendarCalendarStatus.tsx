@@ -3,8 +3,8 @@
 import { RetryLabel } from "@/components/common/ActionFeedback"
 import { GoogleCalendarNotice } from "@/components/calendar/GoogleCalendarPanel"
 import Link from "next/link"
-import { useEffect, useState } from "react"
-import * as api from "@/lib/api/google-calendar"
+import { useContext, useEffect, useState } from "react"
+import { GoogleConnectionContext } from "@/lib/google-calendar/connection-context"
 import { GOOGLE_CALENDAR_CHANGED_EVENT, GOOGLE_CALENDAR_CONNECTION_WAIT_MS } from "@/lib/google-calendar/events"
 import { googleCalendarCalendarNotices } from "@/lib/google-calendar/contracts"
 import type { GoogleCalendarConnection } from "@/types/google-calendar"
@@ -13,6 +13,7 @@ const linkClass =
   "inline-flex min-h-11 items-center text-sm text-text-secondary outline-none hover:text-text-primary focus-visible:ring-2 focus-visible:ring-brand/40"
 
 export function GoogleCalendarCalendarStatus({ notice }: { notice: string | null }) {
+  const loadConnection = useContext(GoogleConnectionContext)
   const [connection, setConnection] = useState<GoogleCalendarConnection>()
   const [failed, setFailed] = useState(false)
   const [reloadToken, setReloadToken] = useState(0)
@@ -24,8 +25,7 @@ export function GoogleCalendarCalendarStatus({ notice }: { notice: string | null
       setFailed(true)
     }, GOOGLE_CALENDAR_CONNECTION_WAIT_MS)
 
-    api
-      .fetchGoogleCalendarConnectionShared()
+    loadConnection()
       .then((nextConnection) => {
         if (!active) return
         window.clearTimeout(timer)
@@ -42,7 +42,7 @@ export function GoogleCalendarCalendarStatus({ notice }: { notice: string | null
       active = false
       window.clearTimeout(timer)
     }
-  }, [reloadToken])
+  }, [loadConnection, reloadToken])
 
   useEffect(() => {
     const reload = () => {

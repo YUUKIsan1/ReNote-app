@@ -1,13 +1,12 @@
 "use client"
 
 import { SheetOwner as PrivateOwner } from "@/components/sheets/SheetOwner"
-import { useReducer } from "react"
 import { ContentProtection, useProtectionExpiry } from "@/components/security/ContentProtection"
 
-import { ActionLabel } from "@/components/common/ActionFeedback"
+import { ActionLabel, RetryLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useParams, useRouter } from "next/navigation"
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useEffectEvent, useMemo, useReducer, useRef, useState, type RefObject } from "react"
 import {
   ArrowLeft,
   Clock,
@@ -26,6 +25,7 @@ import {
   updateMemo,
   type MemoRecord,
 } from "@/lib/api/memos"
+import { subscribeMemoInvalidations } from "@/lib/memos/memo-invalidation"
 import { formatMemoTimestamp } from "@/lib/memos/quick-memos"
 import { ApiException } from "@/lib/api/client"
 import { dropVisitedEntity, recordEntityVisit } from "@/lib/last-visited"
@@ -58,13 +58,25 @@ const DELEGATION_TYPE_LABEL: Record<string, string> = {
   other: "その他",
 }
 
+type PendingDraft = { original: string; text: string; editing: boolean }
+
 export default function MemoDetailPage() {
-  const [revision, refresh] = useReducer(n => n + 1, 0)
   const { id } = useParams<{ id: string }>()
-  return <PrivateOwner>{owner => <MemoDetail key={`${owner}:${id}:${revision}`} owner={owner} refresh={refresh} />}</PrivateOwner>
+  return <PrivateOwner>{owner => <OwnedMemo key={`${owner}:${id}`} owner={owner} />}</PrivateOwner>
 }
 
-function MemoDetail({ refresh, owner }: { refresh: () => void; owner: string }) {
+// The draft can survive a protection recheck, never an account or route change.
+function OwnedMemo({ owner }: { owner: string }) {
+  const [revision, refresh] = useReducer(n => n + 1, 0)
+  const pendingDraftRef = useRef<PendingDraft | null>(null)
+  return <MemoDetail key={revision} owner={owner} refresh={refresh} pendingDraftRef={pendingDraftRef} />
+}
+
+function MemoDetail({ refresh, owner, pendingDraftRef }: {
+  refresh: () => void
+  owner: string
+  pendingDraftRef: RefObject<PendingDraft | null>
+}) {
   const confirmDelete = useConfirmDialog()
   const params = useParams<{ id: string }>()
   const router = useRouter()
@@ -109,11 +121,17 @@ function MemoDetail({ refresh, owner }: { refresh: () => void; owner: string }) 
   useEffect(() => {
     let active = true
 
-    fetchMemo(id, owner)
+    // Offline copies cannot confirm current editing rights.
+    fetchMemo(id, owner, pendingDraftRef.current !== null)
       .then((data) => {
         if (!active) return
+        const draft = pendingDraftRef.current
+        pendingDraftRef.current = null
+        const restore = draft && data.id === id && !data.is_shared && !data.protection_enabled &&
+          !data.locked && !data.offline_pending && data.memo_text === draft.original
         setMemo(data)
-        setDraftText(data.memo_text)
+        setDraftText(restore ? draft.text : data.memo_text)
+        setEditing(restore ? draft.editing : false)
         setSelectedChannelIds((data.channels ?? []).map((channel) => channel.id))
         setError(null)
         if (data.project_id) {
@@ -123,6 +141,7 @@ function MemoDetail({ refresh, owner }: { refresh: () => void; owner: string }) 
       })
       .catch((fetchError: unknown) => {
         if (!active) return
+        pendingDraftRef.current = null
         if (fetchError instanceof ApiException && fetchError.status === 404) {
           dropVisitedEntity("memo", id)
         }
@@ -137,7 +156,19 @@ function MemoDetail({ refresh, owner }: { refresh: () => void; owner: string }) 
     return () => {
       active = false
     }
-  }, [id, owner])
+  }, [id, owner, pendingDraftRef])
+
+  const recheckProtection = useEffectEvent(() => {
+    if (!memo || memo.protection_enabled || memo.locked) return
+    pendingDraftRef.current = !memo.is_shared && draftText !== memo.memo_text
+      ? { original: memo.memo_text, text: draftText, editing }
+      : null
+    refresh()
+  })
+
+  useEffect(() => subscribeMemoInvalidations(owner, ids => {
+    if (ids.includes(id)) recheckProtection()
+  }), [id, owner])
 
   async function handleDelegate() {
     if (!memo || delegating) return
@@ -165,6 +196,7 @@ function MemoDetail({ refresh, owner }: { refresh: () => void; owner: string }) 
 
     try {
       const updated = await updateMemo(memo.id, { memo_text: draftText.trim() }, owner)
+      if (!updated) return refresh()
       setMemo(updated)
       setDraftText(updated.memo_text)
       setEditing(false)
@@ -246,7 +278,8 @@ function MemoDetail({ refresh, owner }: { refresh: () => void; owner: string }) 
           {backLabel}
         </Link>
         <div className="mt-8 rounded-xl border border-border-default bg-card p-10 text-center text-sm text-text-muted">
-          {error ?? "メモが見つかりません"}
+          <p role="alert">{error ?? "メモが見つかりません"}</p>
+          <button className="action-secondary mt-4" type="button" onClick={refresh}><RetryLabel /></button>
         </div>
       </div>
     )

@@ -1,3 +1,4 @@
+import { watchMemoInvalidations } from "@/lib/memos/memo-invalidation"
 import { matchView, notifyViewRead, readCachedResponse, remember } from "@/lib/pwa/offline-views"
 import { isQueueableSendFailure } from "@/lib/pwa/outbox"
 import { createSupabaseBrowserClient } from "@/lib/supabase/client"
@@ -145,6 +146,10 @@ type PersistedAuthStorage = {
   storage?: { getItem(key: string): Promise<string | null> | string | null }
 }
 
+export function browserSessionStorageKey() {
+  return (createSupabaseBrowserClient().auth as unknown as PersistedAuthStorage).storageKey
+}
+
 // auth.getSession() resolves to session=null when the stored session is
 // expired and its token refresh fails offline (a retryable error keeps the
 // session instead of wiping it). Reading the same persisted session the
@@ -284,21 +289,44 @@ export function isSessionMismatchError(error: unknown): boolean {
 // never diverge across a cache-expiry or account-switch boundary. A mismatch
 // throws session_mismatch before any fetch: callers must keep their data.
 export async function apiFetchForOwner<T>(path: string, owner: string, init?: RequestInit, networkOnly = false): Promise<T> {
-  if (typeof indexedDB === "undefined" || !matchView(path)) return apiFetchLiveForOwner(path, owner, init)
+  const target = matchView(path)
+  if (!target) return apiFetchLiveForOwner(path, owner, init)
+  const changes = target.kind === "memos" ? watchMemoInvalidations(owner) : undefined
   const method = init?.method ?? "GET"
+  // The final owner lookup can itself span a protection notification.
+  const finish = (result: T, staleSingle = false): T => {
+    if (!changes || !result || typeof result !== "object") return result
+    if (staleSingle || ("memo" in result && changes.stale(result.memo))) {
+      if (method === "GET") throw new ApiException(409, { code: "memo_invalidated", message: "メモの保護状態が変わりました。" })
+      return { ...result, memo: null }
+    }
+    if ("memos" in result && Array.isArray(result.memos) && result.memos.some(changes.stale)) {
+      return { ...result, memos: result.memos.filter(row => !changes.stale(row)) }
+    }
+    return result
+  }
   const started = Date.now()
   const assertOwner = async () => {
     if (await readFreshBrowserSessionUserId() !== owner)
       throw new ApiException(0, { code: SESSION_MISMATCH_CODE, message: "アカウントが変わりました" })
   }
   try {
+    if (typeof indexedDB === "undefined") return finish(await apiFetchLiveForOwner<T>(path, owner, init))
     if (navigator.onLine === false) throw networkApiException()
     const data = await apiFetchLiveForOwner<T>(path, owner, init)
     await assertOwner()
-    await remember(owner, path, data, method, started).catch(() => {})
+    const filtered = await remember(owner, path, data, method, started).catch(() => {
+      if (target.kind !== "memos" || !data || typeof data !== "object") return
+      const rows = "memos" in data && Array.isArray(data.memos) ? data.memos : "memo" in data ? [data.memo] : []
+      if (!rows.some(row => row && !row.locked)) return
+      if (method !== "GET" && target.action !== "search") return null
+      // Never turn a storage failure into a legitimate zero or an offline hit.
+      throw new ApiException(0, { code: "memo_cache_unavailable", message: "メモの保護状態を確認できませんでした。" })
+    })
     await assertOwner()
+    const result = finish(filtered ? { ...data, memos: filtered } : data, filtered === null)
     if (method === "GET" && !networkOnly) notifyViewRead(path, null)
-    return data
+    return result
   } catch (error) {
     if (method === "GET" && error instanceof ApiException && [403, 404].includes(error.status)) {
       await remember(owner, path, undefined, "DELETE").catch(() => {})
@@ -308,7 +336,9 @@ export async function apiFetchForOwner<T>(path: string, owner: string, init?: Re
     if (!cached) throw error
     await assertOwner()
     notifyViewRead(path, cached.savedAt)
-    return cached.data as T
+    return finish(cached.data as T)
+  } finally {
+    changes?.close()
   }
 }
 

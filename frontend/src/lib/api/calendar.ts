@@ -5,10 +5,10 @@ export async function fetchCalendar(params: {
   start_at: string
   end_at: string
   project_id?: string
-}): Promise<CalendarData> {
+}, signal?: AbortSignal, request = apiFetch): Promise<CalendarData> {
   const query = new URLSearchParams(params)
-  return apiFetch<CalendarData>(`/api/v1/calendar?${query.toString()}`, {
-    cache: "no-store",
+  return request<CalendarData>(`/api/v1/calendar?${query.toString()}`, {
+    cache: "no-store", signal,
   })
 }
 
@@ -61,22 +61,23 @@ export async function createCalendarEvent(input: CreateCalendarEventInput): Prom
 export async function updateCalendarEvent(
   id: string,
   input: CreateCalendarEventInput,
+  request = apiFetch,
 ): Promise<CalendarEventWriteResult> {
-  return apiFetch<CalendarEventWriteResult>(`/api/v1/calendar/events/${id}`, {
+  return request<CalendarEventWriteResult>(`/api/v1/calendar/events/${id}`, {
     method: "PATCH",
     body: JSON.stringify({ calendar_event: input }),
   })
 }
 
-export async function respondToCalendarEvent(id: string, response_status: "accepted" | "declined") {
-  return apiFetch<{ event: Pick<CalendarEventItem, "id">; response_status: string }>(
+export async function respondToCalendarEvent(id: string, response_status: "accepted" | "declined", request = apiFetch) {
+  return request<{ event: Pick<CalendarEventItem, "id">; response_status: string }>(
     `/api/v1/calendar/events/${id}/respond`,
     { method: "PATCH", body: JSON.stringify({ calendar_event: { response_status } }) },
   )
 }
 
-export function chooseCalendarEventSlot(id: string, start_at: string) {
-  return apiFetch<{ event: Pick<CalendarEventItem, "id">; google_sync_error?: string }>(
+export function chooseCalendarEventSlot(id: string, start_at: string, request = apiFetch) {
+  return request<{ event: Pick<CalendarEventItem, "id">; google_sync_error?: string }>(
     `/api/v1/calendar/events/${id}/choose_slot`,
     { method: "POST", body: JSON.stringify({ calendar_event: { start_at } }) },
   )

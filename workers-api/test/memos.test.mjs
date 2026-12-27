@@ -182,3 +182,35 @@ test("memo delegate rejects missing or foreign memos before locking task usage",
   assert.equal(client.calls.some((call) => call.text.includes("FROM users")), false);
   assert.equal(client.calls.at(-1).text, "ROLLBACK");
 });
+
+test("personal memo pages keep microseconds and use ID to resolve ties", async () => {
+  const stamp = "2026-09-18T00:00:00.123456Z";
+  const client = clientWith([[{ ...row, cursor_created_at: stamp }, { ...row, id: 8 }], [{ ...row, id: 8 }]]);
+  const first = await queryMemos(client, "7", { limit: 1, quick: true, q: "50%" });
+  assert.equal(first.memos.length, 1);
+  const { decodeCursor } = await import("../src/cursor.ts");
+  const cursor = decodeCursor(first.next_cursor);
+  assert.deepEqual(cursor, { timestamp: stamp, id: "9" });
+  const last = await queryMemos(client, "7", { limit: 1, quick: true, cursor, q: "50%" });
+  assert.equal(last.memos[0].id, "8");
+  assert.equal(last.next_cursor, null);
+  const { text, values } = client.calls[1];
+  assert.match(text, /m[.]user_id = [$]1::bigint AND m[.]status = 'stored'/);
+  assert.match(text, /ORDER BY m[.]created_at DESC, m[.]id DESC/);
+  assert.match(text, /[(]m[.]created_at, m[.]id[)] </);
+  assert.match(text, /protection_label/);
+  assert.doesNotMatch(text, /p[.]name ILIKE/);
+  assert.deepEqual(values.slice(-2), [stamp, "9"]);
+});
+
+test("legacy unpaged memo clients can still filter the 51st row locally", async () => {
+  const rows = Array.from({ length: 51 }, (_, i) => ({ ...row, id: 100 - i,
+    memo_text: i === 50 ? "旧画面の検索結果" : "recent", cursor_created_at: "2026-12-27T01:02:03.123456Z" }));
+  const client = clientWith([rows, rows]);
+  const legacy = await queryMemos(client, "7", {});
+  assert.equal(legacy.memos.filter(m => m.memo_text.includes("検索結果")).length, 1);
+  assert.equal(client.calls[0].values[2], null);
+  const quick = await queryMemos(client, "7", { quick: true });
+  assert.equal(quick.memos.length, 50);
+  assert.ok(quick.next_cursor);
+});

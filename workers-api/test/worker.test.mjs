@@ -2291,3 +2291,51 @@ test("project timeline authenticates and dispatches only its dedicated GET route
   for(const method of ["POST","PATCH","DELETE"]) assert.equal((await timelineWorker.fetch(new Request(url,{method,headers:{authorization:`Bearer ${await token()}`}}),env)).status,404);
   assert.equal(calls,1);
 });
+
+test("bounded mobile reads pass typed scopes, reject invalid cursors, and preserve the weekly range", async () => {
+  const seen = [];
+  const mobile = createWorker(() => ({
+    async tasks(id, params) { seen.push({ id, ...params }); return { tasks: [] }; },
+    async listMemos(params) { seen.push(params); return { memos: [] }; },
+    async listJournalEntries(params) { seen.push(params); return { journal_entry_counts: {} }; },
+  }));
+  const headers = { authorization: `Bearer ${await token()}` };
+  const read = path => mobile.fetch(new Request("https://worker.example/api/v1/" + path, { headers }), env);
+  const timestamp = "2026-12-21T01:02:03.123456Z";
+  const cursor = btoa(JSON.stringify([timestamp, "42"])).replace(/=+$/, "");
+  assert.equal((await read("memos?cursor=bad")).status, 400);
+  assert.equal((await read("projects/1/tasks?scope=next&cursor=" + cursor)).status, 400);
+  assert.equal(seen.length, 0);
+  assert.equal((await read("memos?scope=quick&q=test&limit=90&cursor=" + cursor)).status, 200);
+  assert.deepEqual(seen.pop(), { quick: true, q: "test", limit: 50, cursor: { timestamp, id: "42" } });
+  for (const scope of ["active", "next", "references"]) {
+    assert.equal((await read("projects/1/tasks?limit=20&scope=" + scope)).status, 200);
+    assert.equal(seen.pop().scope, scope);
+  }
+  assert.equal((await read("journal_entries?summary=counts&from=2026-12-27&to=2027-01-02")).status, 200);
+  assert.deepEqual(seen.pop(), { summary: "counts", from: "2026-12-27", to: "2027-01-02" });
+});
+
+test("memo search authenticates before reading private terms and returns owner-scoped pages", async () => {
+  const seen = [];
+  const worker = createWorker(() => ({
+    async listMemos(options) { seen.push(options); return { memos: [] }; },
+  }));
+  const headers = { authorization: `Bearer ${await token()}`, "content-type": "application/json" };
+  const search = (body, auth = headers) => worker.fetch(new Request("https://worker.example/api/v1/memos/search",
+    { method: "POST", headers: auth, body: JSON.stringify(body) }), env);
+  assert.equal((await search({}, {})).status, 401);
+  for (const body of [{}, { q: " " }, { q: 42 }, { q: "x", cursor: "bad" }, { q: "x".repeat(4097) }]) {
+    assert.equal((await search(body)).status, 400);
+  }
+  assert.equal(seen.length, 0);
+  const timestamp = "2026-12-21T01:02:03.123456Z";
+  const cursor = btoa(JSON.stringify([timestamp, "42"])).replace(/=+$/, "");
+  const result = await search({ q: " 非公開語 ", cursor });
+  assert.equal(result.status, 200);
+  assert.match(result.headers.get("cache-control"), /private.*no-store/);
+  assert.deepEqual(seen.pop(), { quick: true, q: "非公開語", limit: 50, cursor: { timestamp, id: "42" } });
+  assert.ok(!(await result.text()).includes("非公開語"));
+  await worker.fetch(new Request("https://worker.example/api/v1/memos", { headers }), env);
+  assert.equal(seen.pop().limit, undefined);
+});

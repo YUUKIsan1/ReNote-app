@@ -1,3 +1,4 @@
+import { confirmMemoInvalidations, invalidateMemos, pendingMemoInvalidations } from "../memos/memo-invalidation.ts"
 import { openDb, type OutboxItem } from "./outbox.ts"
 
 export const CACHE_NOTICE = "renote-offline-read"
@@ -18,6 +19,7 @@ type View = {
   userId: string
   kind: Kind
   savedAt: number
+  memoInvalidations?: [string, number][]
   record?: RecordData
   ids?: string[]
   detail?: boolean
@@ -58,8 +60,9 @@ export function safeRecord(kind: Kind, input: RecordData): RecordData | null {
 }
 
 export function matchView(path: string) {
+  if (path === "/api/v1/memos/search") return { kind: "memos" as const, id: undefined, action: "search" }
   const match = /^\/api\/v1\/(memos|tasks|journal_entries|documents)(?:\/(\d+)(?:\/(transition|protection))?)?(?:\?.*)?$/.exec(path)
-  if (!match || path.includes("summary=dates")) return null
+  if (!match || path.includes("summary=dates") || path.includes("summary=counts")) return null
   return { kind: match[1] as Kind, id: match[2], action: match[3] }
 }
 
@@ -111,16 +114,64 @@ function queryKey(owner: string, kind: Kind, path: string) {
   return rowKey(owner, kind, "list:" + filters)
 }
 
+// This owner-scoped metadata contains only IDs and observation times. It is
+// cleared with the owner's snapshots, but is independent of label/body eviction.
+function memoGuards(owner: string, rows: View[]) {
+  const guards = new Map(rows.find(row => row.memoInvalidations)?.memoInvalidations)
+  for (const [id, at] of pendingMemoInvalidations(owner) ?? []) {
+    guards.set(id, Math.max(guards.get(id) ?? 0, at))
+  }
+  return guards
+}
+
+function saveGuards(owner: string, views: IDBObjectStore, guards: Map<string, number>) {
+  // Bound metadata too. For older IDs, conservatively reject responses started
+  // before the newest discarded invalidation. Cached unrelated rows are untouched.
+  const entries = [...guards].sort((a, b) => b[1] - a[1])
+  const recent = entries.slice(0, MAX_VIEWS)
+  if (entries.length > MAX_VIEWS) recent.push(["*", entries[MAX_VIEWS][1]])
+  views.put({ key: rowKey(owner, "memos", "invalidations"), userId: owner,
+    kind: "memos", savedAt: Date.now(), memoInvalidations: recent } satisfies View)
+}
+
+function invalidated(guards: Map<string, number>, id: string, started: number) {
+  return Math.max(guards.get(id) ?? -1, guards.get("*") ?? -1) >= started
+}
+
 export async function remember(owner: string, path: string, data: unknown, method = "GET", started = Date.now()) {
   const target = matchView(path)
   if (!target || stopped) return
   const { kind, id, action } = target
+  // Search uses POST for privacy. It reads existing rows and must never create
+  // an index for the query or prepend its results to another cached list.
+  const read = method === "GET" || action === "search"
   const payload = data as Record<string, unknown> | undefined
   const list = payload?.[kind]
   const one = payload?.[singular[kind]]
   const records = (Array.isArray(list) ? list : one ? [one] : []) as RecordData[]
   const remove = method === "DELETE" || action === "protection"
   if (!remove && !Array.isArray(list) && !one) return
+  const revoked = kind === "memos" ? records.filter(r => r.locked || r.protection_enabled).map(r => String(r.id)) : []
+  if (kind === "memos" && remove && id) revoked.push(id)
+  invalidateMemos(owner, revoked)
+  const pending = kind === "memos" ? pendingMemoInvalidations(owner) : undefined
+  const purgePlaintext = ({ views, rows }: Pick<Stores, "views" | "rows">) => {
+    if (!pending || stopped) return
+    for (const row of rows) {
+      if (row.kind === "memos" && row.record && !row.record.locked && pending.has(row.record.id)) {
+        views.delete(row.key)
+      }
+    }
+  }
+  const persistInvalidations = (stores: Pick<Stores, "views" | "rows">) => {
+    const guards = memoGuards(owner, stores.rows)
+    if (pending) {
+      purgePlaintext(stores)
+      saveGuards(owner, stores.views, guards)
+    }
+    return guards
+  }
+  const staleMemos = new Set<string>()
   await transaction(owner, "readwrite", ({ views, queue, rows, items }) => {
     if (stopped) return
     const now = Date.now()
@@ -142,6 +193,7 @@ export async function remember(owner: string, path: string, data: unknown, metho
       save({ key: rowKey(owner, kind, id), kind, userId: owner, savedAt: now })
     }
     const ids: string[] = []
+    const guards = kind === "memos" ? persistInvalidations({ views, rows }) : undefined
     for (const raw of records) {
       const record = safeRecord(kind, raw)
       const key = rowKey(owner, kind, String(raw.id))
@@ -156,7 +208,15 @@ export async function remember(owner: string, path: string, data: unknown, metho
         }
         continue
       }
-      if (old && old.savedAt > started && method === "GET" && record && !record.locked) {
+      // A write can succeed before protection and return afterwards. Its body
+      // is just as stale as a delayed read, even though the write succeeded.
+      if (guards && !record?.locked && (invalidated(guards, String(raw.id), started) ||
+          (old && old.savedAt >= started && (!old.record || old.record.locked)))) {
+        staleMemos.add(String(raw.id))
+        if (old?.record) ids.push(old.record.id)
+        continue
+      }
+      if (old && old.savedAt > started && read && record && !record.locked) {
         if (old.record) ids.push(old.record.id)
         continue
       }
@@ -172,11 +232,11 @@ export async function remember(owner: string, path: string, data: unknown, metho
         ? { ...old.record, ...record } : record
       save({ key, userId: owner, kind, record: value, savedAt: now, detail })
     }
-    if (Array.isArray(list)) {
+    if (Array.isArray(list) && action !== "search") {
       const key = queryKey(owner, kind, path)
       if (key && (map.get(key)?.savedAt ?? 0) <= started) save({ key, userId: owner, kind, savedAt: now, ids: ids.slice(0, MAX_VIEWS) })
     }
-    if (method === "POST" && !id && ids.length) {
+    if (method === "POST" && !id && !action && ids.length) {
       for (const view of rows) {
         if (view.kind !== kind || !view.ids) continue
         const params = new URLSearchParams(view.key.split("list:")[1])
@@ -188,11 +248,34 @@ export async function remember(owner: string, path: string, data: unknown, metho
     let size = 0
     let count = 0
     for (const view of [...map.values()].sort((a,b) => b.savedAt - a.savedAt)) {
+      if (view.memoInvalidations) continue
       const bytes = new TextEncoder().encode(JSON.stringify(view)).length
       if (!view.kind || count >= MAX_VIEWS || size + bytes > MAX_BYTES) forget(view.key)
       else { size += bytes; count++ }
     }
+  }).catch(async error => {
+    if (kind !== "memos") throw error
+    // A failed label put rolls back its delete. Retry only the invalidation,
+    // retaining the in-memory guard if even that transaction cannot commit.
+    await transaction(owner, pending ? "readwrite" : "readonly", stores => {
+      if (stopped) return
+      const guards = persistInvalidations(stores)
+      for (const row of records) {
+        if (!row.locked && !row.protection_enabled && invalidated(guards, String(row.id), started)) {
+          staleMemos.add(String(row.id))
+        }
+      }
+    }).catch(async retryError => {
+      // Even the small guard may exceed quota. A delete-only transaction can
+      // still remove old bodies. Keep pending IDs until a later write succeeds.
+      if (pending) await transaction(owner, "readwrite", purgePlaintext)
+      throw retryError
+    })
   })
+  if (pending) confirmMemoInvalidations(owner, pending)
+  // undefined preserves the original response. A null single memo explicitly
+  // withholds the body without turning a successful mutation into a retry.
+  if (staleMemos.size) return Array.isArray(list) ? records.filter(row => !staleMemos.has(String(row.id))) : null
 }
 
 function overlay(record: RecordData, kind: Kind, items: OutboxItem[]): RecordData {
@@ -214,7 +297,9 @@ export function queuedCreation(item: Pick<OutboxItem, "idempotencyKey" | "create
 export async function readViews(owner: string, kind: Kind, path?: string) {
   return transaction(owner, "readonly", ({ rows, items }) => {
     const target = path && matchView(path)
-    const all = rows.filter(r => r.kind === kind && r.record).sort((a,b) => b.savedAt - a.savedAt)
+    const guards = kind === "memos" ? memoGuards(owner, rows) : undefined
+    const all = rows.filter(r => r.kind === kind && r.record &&
+      (r.record.locked || (guards?.get(r.record.id) ?? -1) < r.savedAt)).sort((a,b) => b.savedAt - a.savedAt)
     const index = path ? rows.find(r => r.key === queryKey(owner, kind, path)) : undefined
     const id = target && target.id
     const query = new URLSearchParams(path?.split("?")[1])
@@ -236,17 +321,29 @@ export async function readViews(owner: string, kind: Kind, path?: string) {
   })
 }
 
-export async function readCachedResponse(owner: string, path: string) {
+export async function readCachedResponse(owner: string, path: string, memoQuery?: string) {
   const target = matchView(path)
-  if (!target) return
+  if (!target || target.action === "search") return
   const { kind, id } = target
-  const { results, savedAt } = await readViews(owner, kind, path)
+  const params = new URLSearchParams(path.split("?")[1])
+  const quick = kind === "memos" && !id && params.get("scope") === "quick"
+  // Cursor strings and free text are deliberately never persisted. Offline search
+  // spans all saved pages for this owner, not just the most recent list index.
+  if (quick && params.has("cursor")) return
+  const { results, savedAt } = await readViews(owner, kind, quick ? undefined : path)
   if (!results.length && (id || !savedAt)) return
   const data = results.map(r => {
     if (r.locked && kind === "memos") return { ...r, status: "stored", memo_text: r.protection_label, ai_suggestion: null }
     if (r.locked) return { ...r, body: "", excerpt: "" }
     return r
   })
+  if (quick) {
+    const needle = memoQuery?.trim().toLowerCase()
+    const memos = data.filter((r: RecordData) => r.status === "stored" && !r.is_shared &&
+      (!needle || String(r.memo_text ?? "").toLowerCase().includes(needle)))
+      .sort((a: RecordData, b: RecordData) => Date.parse(String(b.created_at)) - Date.parse(String(a.created_at)))
+    return { savedAt, data: { memos, offline: true, next_cursor: null } }
+  }
   return { savedAt, data: id ? { [singular[kind]]: data[0] } : { [kind]: data } }
 }
 

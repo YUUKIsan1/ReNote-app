@@ -81,13 +81,18 @@ export async function queryJournalEntries(
   const mode = input.mode?.trim() || undefined;
   if (mode && !MODES.has(mode)) throw new JournalEntryFilterError("mode");
   const summary = input.summary?.trim() || undefined;
-  if (summary && (summary !== "dates" || !rangeRequested)) throw new JournalEntryFilterError("summary");
+  if (summary && (!["dates", "counts"].includes(summary) || !rangeRequested)) throw new JournalEntryFilterError("summary");
 
   const conditions = ["user_id = $1::bigint"];
   const values: unknown[] = [userId];
   if (date) { values.push(date); conditions.push(`entry_date = $${values.length}::date`); }
   if (from && to) { values.push(from, to); conditions.push(`entry_date BETWEEN $${values.length - 1}::date AND $${values.length}::date`); }
   if (mode) { values.push(mode); conditions.push(`mode = $${values.length}`); }
+  if (summary === "counts") {
+    const result = await client.query(`SELECT entry_date::text, count(*)::int AS count FROM journal_entries
+      WHERE ${conditions.join(" AND ")} GROUP BY entry_date`, values);
+    return { journal_entry_counts: Object.fromEntries(result.rows.map(row => [row.entry_date, row.count])) };
+  }
   if (summary === "dates") {
     const result = await client.query(`SELECT DISTINCT entry_date::text FROM journal_entries
       WHERE ${conditions.join(" AND ")} ORDER BY entry_date DESC`, values);

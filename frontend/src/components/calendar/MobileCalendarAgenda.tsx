@@ -5,7 +5,8 @@ import Link from "next/link"
 import { useEffect, useState } from "react"
 import { ChevronLeft, ChevronRight } from "lucide-react"
 import { MonthCalendar } from "@/components/calendar/MonthCalendar"
-import { fetchJournalEntries, fetchJournalEntryDates, type JournalEntry } from "@/lib/api/journal-entries"
+import type { apiFetch } from "@/lib/api/client"
+import { fetchJournalEntryCounts } from "@/lib/api/journal-entries"
 import { WEEKDAY_LABELS, addDays, addMonths, clampDayToMonth, dateFromKey, dayKey } from "@/lib/calendar/dates"
 import {
   calendarEventKind,
@@ -81,7 +82,7 @@ export function MobileCalendarAgenda({
   onSelectDay,
   onOpenEvent,
   showJournal,
-  journalEntries,
+  journalCount,
   journalDates,
   journalState,
 }: {
@@ -96,7 +97,7 @@ export function MobileCalendarAgenda({
   onSelectDay: (date: Date) => void
   onOpenEvent: (event: CalendarEventItem) => void
   showJournal: boolean
-  journalEntries: JournalEntry[]
+  journalCount: number | null
   journalDates: string[]
   journalState: "idle" | "loading" | "ready" | "error"
 }) {
@@ -104,7 +105,6 @@ export function MobileCalendarAgenda({
   const events = eventsByDay.get(selectedDay) ?? []
   const heading = scheduleHeading(selectedDay, todayKey)
   const marked = new Set(journalDates)
-  const journalCount = journalState === "ready" && journalEntries.length > 0 ? journalEntries.length : null
 
   function shift(amount: number) {
     if (mode === "month") {
@@ -227,7 +227,7 @@ export function MobileCalendarAgenda({
                 className="inline-flex min-h-11 items-center text-sm text-text-secondary outline-none hover:text-text-primary focus-visible:ring-2 focus-visible:ring-brand/40"
                 href={`/journal?date=${selectedDay}`}
               >
-                {journalDayLinkLabel(journalCount)}
+                {journalDayLinkLabel(journalState === "ready" ? journalCount : null)}
               </Link>
             </p>
           ) : null}
@@ -250,6 +250,7 @@ function useMobileViewport() {
 }
 
 export function MobileCalendarSection({
+  request: send,
   focusedDate,
   selectedDay,
   todayKey,
@@ -269,52 +270,43 @@ export function MobileCalendarSection({
   onSelectDay: (date: Date) => void
   onOpenEvent: (event: CalendarEventItem) => void
   showJournal: boolean
+  request: typeof apiFetch
 }) {
   const isMobile = useMobileViewport()
   const [mode, setMode] = useState<MobileCalendarMode>("week")
-  const [journalSnapshot, setJournalSnapshot] = useState<{
-    day: string
-    entries: JournalEntry[]
-    dates: string[]
-    state: "ready" | "error"
-  } | null>(null)
-  const journal = journalSnapshot?.day === selectedDay ? journalSnapshot : null
+  const from = dayKey(startOfWeek(dateFromKey(selectedDay)))
+  const [snapshot, setSnapshot] = useState<{ from: string; counts: Record<string, number> | null } | null>(null)
+  const journal = showJournal && isMobile && snapshot?.from === from ? snapshot : null
 
   useEffect(() => {
     if (!showJournal || !isMobile) return
-    let ignore = false
-    const day = selectedDay
-    const weekStart = startOfWeek(dateFromKey(day))
-
-    void Promise.allSettled([
-      fetchJournalEntries({ date: day }),
-      fetchJournalEntryDates({ from: dayKey(weekStart), to: dayKey(addDays(weekStart, 6)) }),
-    ]).then(([entries, dates]) => {
-      if (ignore) return
-      if (entries.status === "rejected") {
-        setJournalSnapshot({ day, entries: [], dates: [], state: "error" })
-        return
-      }
-      setJournalSnapshot({
-        day,
-        entries: entries.value,
-        dates: dates.status === "fulfilled" ? dates.value : [],
-        state: "ready",
+    const to = dayKey(addDays(dateFromKey(from), 6))
+    let request: AbortController | undefined
+    const refresh = () => {
+      request?.abort()
+      request = new AbortController()
+      const { signal } = request
+      void fetchJournalEntryCounts({ from, to }, signal, send).then(counts => {
+        if (!signal.aborted) setSnapshot({ from, counts })
+      }).catch(() => {
+        if (!signal.aborted) setSnapshot({ from, counts: null })
       })
-    })
-
-    return () => {
-      ignore = true
     }
-  }, [isMobile, selectedDay, showJournal])
+    refresh()
+    window.addEventListener("renote-outbox-flushed", refresh)
+    return () => {
+      request?.abort()
+      window.removeEventListener("renote-outbox-flushed", refresh)
+    }
+  }, [isMobile, from, showJournal, send])
 
   return (
     <MobileCalendarAgenda
       eventsByDay={eventsByDay}
       focusedDate={focusedDate}
-      journalDates={journal?.dates ?? []}
-      journalEntries={journal?.entries ?? []}
-      journalState={showJournal ? journal?.state ?? "loading" : "ready"}
+      journalDates={Object.keys(journal?.counts ?? {})}
+      journalCount={journal?.counts?.[selectedDay] ?? null}
+      journalState={!journal ? "loading" : journal.counts ? "ready" : "error"}
       loading={loading}
       error={error}
       mode={mode}

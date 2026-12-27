@@ -29,9 +29,15 @@ export interface ProjectListItem extends Project {
 }
 export type ProjectInboxSectionKey = "needs_judgment" | "in_motion" | "archived"
 export interface ProjectBoardSettings { lane_labels?: Partial<Record<ProjectInboxSectionKey, string>> }
-export interface ProjectDetail extends Project { task_counts_by_status: Record<TaskStatus, number>; status_options: ProjectStatusOption[] }
+export interface ProjectDetail extends Project {
+  task_counts_by_status: Record<TaskStatus, number>
+  status_options: ProjectStatusOption[]
+  /** Missing on older Workers. A null count means no document access. */
+  document_count?: number | null
+  nearest_scheduled_at?: string | null
+}
 export interface ProjectTasks { project: Pick<Project, "id" | "name">; status_options?: ProjectStatusOption[]; tasks: Task[]; next_cursor?: string | null }
-export type ProjectTaskFilters = Pick<TaskFilters, "status" | "delegation_type"> & { status_option_id?: string; limit?: number; cursor?: string; view?: "story" }
+export type ProjectTaskFilters = Pick<TaskFilters, "status" | "delegation_type"> & { status_option_id?: string; limit?: number; cursor?: string; view?: "story"; scope?: "active" | "next" | "references" }
 export interface ProjectInboxSection { key: ProjectInboxSectionKey; label: string; tasks: Task[] }
 export interface ProjectTaskProgress {
   remaining: number

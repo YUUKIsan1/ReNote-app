@@ -1,3 +1,4 @@
+import { encodeCursor, type Cursor } from "./cursor.ts";
 import { protectionExpiry, requireProtectionAccess, type ProtectionAccess } from "./content-protection.ts";
 import { CONTENT_KEY_VERSION, decryptContent, encryptContent } from "./content-protection-codec.ts";
 import type { PoolClient, QueryResultRow } from "pg";
@@ -88,15 +89,30 @@ export const memoListReadableSql = `(m.user_id = $1::bigint OR EXISTS (
         AND NOT m.protection_enabled AND ${nonCalendarMemoSql("m")}
     ))`;
 
-export async function queryMemos(client: PoolClient, userId: string, options: { q?: string; limit?: number }) {
+export type MemoListOptions = { q?: string; limit?: number; cursor?: Cursor; quick?: boolean };
+
+export async function queryMemos(client: PoolClient, userId: string, options: MemoListOptions) {
+  // Pre-pagination clients filter the full result locally. LIMIT NULL retains that contract.
+  const paged = options.quick || options.cursor || options.limit !== undefined;
+  const limit = paged ? Math.min(50, options.limit ?? 50) : null;
+  const visibility = options.quick ? "m.user_id = $1::bigint AND m.status = 'stored'" : memoListReadableSql;
   const q = options.q?.trim().replace(/[\\%_]/g, "\\$&") || null;
-  const result = await client.query(`${BASE_SELECT} TRUE AS personally_visible, ${CHANNELS_SQL}
+  const values = [userId, q, limit];
+  if (options.cursor) values.push(options.cursor.timestamp, options.cursor.id);
+  const result = await client.query(`${BASE_SELECT} TRUE AS personally_visible, ${CHANNELS_SQL},
+      to_char(m.created_at, 'YYYY-MM-DD"T"HH24:MI:SS.US') || 'Z' AS cursor_created_at
     FROM memos m JOIN users u ON u.id = m.user_id LEFT JOIN projects p ON p.id = m.project_id
-    WHERE ${memoListReadableSql} AND ($2::text IS NULL OR (CASE WHEN m.protection_enabled THEN m.protection_label ELSE m.memo_text END) ILIKE '%' || $2 || '%' ESCAPE '\\'
-      OR NOT m.protection_enabled AND p.name ILIKE '%' || $2 || '%' ESCAPE '\\')
-    ORDER BY m.created_at DESC
-    LIMIT COALESCE($3::integer, 2147483647)`, [userId, q, options.limit ?? null]);
-  return { memos: result.rows.map((row) => payload(row, userId)) };
+    WHERE ${visibility} AND ($2::text IS NULL OR (CASE WHEN m.protection_enabled THEN m.protection_label ELSE m.memo_text END) ILIKE '%' || $2 || '%' ESCAPE '\\'
+      ${options.quick ? "" : "OR NOT m.protection_enabled AND p.name ILIKE '%' || $2 || '%' ESCAPE '\\'"})
+      ${options.cursor ? "AND (m.created_at, m.id) < ($4::timestamp, $5::bigint)" : ""}
+    ORDER BY m.created_at DESC, m.id DESC LIMIT ($3::integer + 1)`, values);
+  if (limit === null) return { memos: result.rows.map(row => payload(row, userId)) };
+  const rows = result.rows.slice(0, limit);
+  const last = rows.at(-1);
+  return {
+    memos: rows.map((row) => payload(row, userId)),
+    next_cursor: result.rows.length > limit && last ? encodeCursor(last.cursor_created_at, String(last.id)) : null,
+  };
 }
 
 export async function queryMemoShow(client: PoolClient, userId: string, id: string, access?: ProtectionAccess) {

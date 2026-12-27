@@ -224,3 +224,80 @@ test("online, foreground, service worker and manual sync use the same drain", as
   assert.match(bar, /loadConflict\(item\)/)
   assert.match(bar, /window.confirm[\s\S]*rebaseConflict\(item, latest\)/)
 })
+
+test("quick memo search works on saved pages without storing terms, cursors or another owner's rows", async () => {
+  const base = "/api/v1/memos?scope=quick&limit=50"
+  const item = { status: "stored", created_at: "2026-12-28T00:00:00Z", memo_text: "特別な記録" }
+  await remember(owner, base, { memos: [{...item, id: "1", memo_text: "最新"}] })
+  await remember(owner, base + "&cursor=cursor-secret", { memos: [{...item, id: "2"}] })
+  await remember(other, base, { memos: [{...item, id: "3"}] })
+  await remember(owner, "/api/v1/memos/4", { memo: {...item, id: "4", is_shared: true} })
+  await remember(owner, base + "&q=private-term", { memos: [] })
+  const result = await readCachedResponse(owner, base, "特別")
+  assert.equal(result.data.offline, true)
+  assert.deepEqual(result.data.memos.map(m => m.id), ["2"])
+  assert.equal(await readCachedResponse(owner, base + "&cursor=cursor-secret"), undefined)
+  assert.doesNotMatch(await rawCache(), /cursor-secret|private-term/)
+  assert.equal(await readCachedResponse(owner, "/api/v1/journal_entries?summary=counts"), undefined)
+})
+
+test("memo POST search updates protection without replacing or extending existing list indexes", async () => {
+  const list = "/api/v1/memos"
+  const search = list + "/search"
+  const first = { id: "1", memo_text: "old private text", status: "stored" }
+  await remember(owner, list, { memos: [first] })
+  await remember(owner, search, { memos: [
+    { id: "1", protection_enabled: true, locked: true, protection_label: "label" },
+    { id: "2", status: "stored", memo_text: "unrelated" },
+  ], next_cursor: "secret-cursor" }, "POST")
+  assert.doesNotMatch(await rawCache(), /old private text|secret-cursor/)
+  const cached = await readCachedResponse(owner, list)
+  assert.deepEqual(cached.data.memos.map(m => m.id), ["1"])
+  assert.equal(cached.data.memos[0].memo_text, "label")
+  assert.equal(await readCachedResponse(owner, search), undefined)
+  assert.deepEqual(await listOutbox(owner), [])
+})
+
+test("a concurrent page preserves the protected label, and a later unlocked read is owner-scoped", async () => {
+  const path = "/api/v1/memos?scope=quick"
+  const old = { id: "7", memo_text: "old private text", status: "stored" }
+  await remember(owner, path, { memos: [old] })
+  await remember(other, path, { memos: [old] })
+  const [, late] = await Promise.all([
+    remember(owner, path, { memos: [{ id: "7", locked: true, protection_label: "label" }] }),
+    remember(owner, path, { memos: [old] }, "GET", 1),
+  ])
+  assert.deepEqual(late, [])
+  assert.equal((await readViews(owner, "memos")).results[0]?.protection_label, "label")
+  assert.equal((await readViews(other, "memos")).results[0]?.memo_text, "old private text")
+  await remember(owner, path, { memos: [{ ...old, memo_text: "confirmed" }] }, "GET", Date.now() + 1)
+  assert.equal((await readViews(owner, "memos")).results[0]?.memo_text, "confirmed")
+  await clearOutboxForUser(owner)
+  assert.doesNotMatch(await rawCache(), /fixture-a/)
+})
+
+test("a persistent quota error still removes the old body before a safe re-fetch", async t => {
+  const path = "/api/v1/memos?scope=quick"
+  const old = { id: "8", memo_text: "old private text", status: "stored" }
+  await remember(owner, path, { memos: [old] })
+  const put = t.mock.method(IDBObjectStore.prototype, "put", () => { throw new DOMException("quota", "QuotaExceededError") })
+  await assert.rejects(remember(owner, path, { memos: [{ id: "8", locked: true, protection_label: "label" }] }),
+    { name: "QuotaExceededError" })
+  assert.doesNotMatch(await rawCache(), /old private text/)
+  assert.equal(await readCachedResponse(owner, path), undefined)
+  put.mock.restore()
+  assert.deepEqual(await remember(owner, path, { memos: [old] }, "GET", 1), [])
+  assert.doesNotMatch(await rawCache(), /old private text/)
+})
+
+for (const method of ["POST", "PATCH", "GET"]) {
+  test(`an older memo ${method} cannot restore a single protected body`, async () => {
+    const path = "/api/v1/memos"
+    const memo = { id: "71", memo_text: "pre-lock text", status: "stored" }
+    await remember(owner, path, { memos: [{ id: "71", locked: true, protection_label: "protected" }] })
+    const result = await remember(owner, method === "POST" ? path : path + "/71", { memo }, method, 1)
+    assert.doesNotMatch(await rawCache(), /pre-lock text/)
+    assert.equal((await readViews(owner, "memos")).results[0]?.protection_label, "protected")
+    assert.equal(result, null)
+  })
+}

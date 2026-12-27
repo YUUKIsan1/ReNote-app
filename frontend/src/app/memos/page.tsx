@@ -7,34 +7,28 @@ import Link from "next/link"
 
 import { LoadingRows } from "@/components/common/LoadingRows"
 import { ActionLabel, RetryLabel } from "@/components/common/ActionFeedback"
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { Search, StickyNote } from "lucide-react"
-import {
-  createMemo,
-  deleteMemo,
-  fetchMemos,
-  fetchMemosForOwner,
-  type MemoRecord,
-} from "@/lib/api/memos"
-import { isSessionMismatchError, readFreshBrowserSessionUserId } from "@/lib/api/client"
-import {
-  canKeepListOnFailure,
-  isStillCurrentOwner,
-  loadOwnedList,
-  runListMutation,
-  type SnapshotWriteCheck,
-} from "@/lib/pwa/owned-load"
+import { useSessionOwner } from "@/lib/auth/use-session-owner"
+import { useMemoPages } from "@/lib/memos/use-memo-pages"
 import { useConfirmDialog } from "@/components/common/ConfirmDialogProvider"
 import { filterQuickMemos, formatMemoTimestamp, groupQuickMemos } from "@/lib/memos/quick-memos"
 
 export default function MemosPage() {
+  const { owner, refresh } = useSessionOwner()
+  if (owner === undefined) return <LoadingRows label="ログイン状態を確認中…" className="p-4" />
+  if (!owner) return <div role="alert" className="space-y-3 p-4">
+    <p>ログイン状態を確認できませんでした。</p>
+    <button type="button" className="action-secondary" onClick={refresh}><RetryLabel /></button>
+  </div>
+  return <OwnedMemos key={owner} owner={owner} />
+}
+
+function OwnedMemos({ owner }: { owner: string }) {
   const confirmDelete = useConfirmDialog()
-  const [memos, setMemos] = useState<MemoRecord[]>([])
   const [deleting, setDeleting] = useState(false)
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState<string | null>(null)
   const [draft, setDraft] = useState("")
-  const [query, setQuery] = useState("")
+  const { query, setQuery, setComposing, memos, loading, adding, more, error: loadError, reload: loadMemos, saveQuickMemo, removeMemo, verifyOwner, offline } = useMemoPages(owner)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [readingId, setReadingId] = useState<string | null>(null)
@@ -42,74 +36,26 @@ export default function MemosPage() {
   const groups = useMemo(() => groupQuickMemos(visible), [visible])
   const reading = visible.find((memo) => memo.id === readingId) ?? null
 
-  // The displayed list's provenance: which owner it belongs to and which
-  // state version it is. An applied load or mutation bumps the version so
-  // any request started earlier is discarded on arrival.
-  const listStateRef = useRef({ owner: null as string | null, version: 0 })
-  // Mirror of `memos` that handlers can read synchronously — closures from
-  // older renders would otherwise mutate a stale array (e.g. a create
-  // landing after a delete could resurrect the deleted row).
-  const memosRef = useRef<MemoRecord[]>([])
-  const mountedRef = useRef(true)
-
-  const applyList = useCallback((next: MemoRecord[]) => {
-    memosRef.current = next
-    setMemos(next)
-  }, [])
-
-  // Identity + generation check run after every async IndexedDB wait,
-  // right before anything is displayed.
-  const stillCurrent = useCallback(
-    (owner: string | null, generation: number): Promise<boolean> => {
-      const check: SnapshotWriteCheck = {
-        readOwner: readFreshBrowserSessionUserId,
-        isCurrent: () =>
-          mountedRef.current && listStateRef.current.version === generation,
-      }
-      return isStillCurrentOwner(owner, check)
-    },
-    [],
-  )
-
-  // API writes update IndexedDB. Keep the in-memory mutation scoped to the same owner.
-  const commitMutation = useCallback(
-    (mutate: (items: MemoRecord[]) => MemoRecord[]) => {
-      const state = listStateRef.current
-      state.version += 1
-      const generation = state.version
-      const owner = state.owner
-      return runListMutation(mutate, {
-        owner,
-        readOwner: readFreshBrowserSessionUserId,
-        isCurrent: () =>
-          mountedRef.current && listStateRef.current.version === generation,
-        readMemory: () => memosRef.current,
-        apply: applyList,
-        persist: (_persistOwner, _diff, seed) => Promise.resolve(seed),
-      })
-    },
-    [applyList],
-  )
-
   async function handleQuickMemoSubmit() {
     const memoText = draft.trim()
     if (!memoText || saving) return
 
     setSaving(true)
     setSaveError(null)
+    const clearSentText = () => setDraft(current => current === draft ? "" : current)
     try {
-      const memo = await createMemo({ memo_text: memoText, mode: "quick" })
-      await commitMutation((items) => [memo, ...items.filter((item) => item.id !== memo.id)])
-      setDraft("")
+      await saveQuickMemo(memoText)
+      clearSentText()
       setReadingId(null)
     } catch (error) {
+      if (!await verifyOwner(error)) return
       if (error instanceof QueuedOfflineError) {
-        setDraft("")
+        clearSentText()
         setReadingId(null)
         await loadMemos()
         return
       }
-      console.error("[memos] failed to create quick memo", error)
+      console.error("[memos] failed to create quick memo")
       setSaveError("メモを保存できませんでした。少し時間を置いて再度お試しください。")
     } finally {
       setSaving(false)
@@ -128,97 +74,28 @@ export default function MemosPage() {
     setDeleting(true)
     setSaveError(null)
     try {
-      await deleteMemo(reading.id)
-      await commitMutation((items) => items.filter((item) => item.id !== reading.id))
+      await removeMemo(reading.id)
       setReadingId(null)
     } catch (error) {
-      console.error("[memos] failed to delete quick memo", error)
+      if (!await verifyOwner(error)) return
+      console.error("[memos] failed to delete quick memo")
       setSaveError("削除できませんでした。ネットワークを確認して、もう一度お試しください。")
     } finally {
       setDeleting(false)
     }
   }
 
-  const applyLoadFailure = useCallback(
-    (owner: string | null) => {
-      if (!mountedRef.current) return
-      const state = listStateRef.current
-      // A load outcome supersedes every in-flight apply: bump the version
-      // so a mutation whose owner check resolved before a switch cannot
-      // resurrect the old rows after the new owner's clear below.
-      state.version += 1
-      if (!canKeepListOnFailure(state.owner, owner)) {
-        applyList([])
-        setReadingId(null)
-      }
-      state.owner = owner
-      setLoadError("オフラインまたは通信エラーのため読み込めません。オンラインでメモを確認できます")
-    },
-    [applyList],
-  )
-
-  const loadMemos = useCallback(() => {
-    const startVersion = listStateRef.current.version
-    setLoading(true)
-    setLoadError(null)
-    return loadOwnedList(startVersion, {
-      readOwner: readFreshBrowserSessionUserId,
-      fetchForOwner: (owner) => fetchMemosForOwner(owner),
-      fetchDefault: () => fetchMemos(),
-      isCurrent: (version) => listStateRef.current.version === version,
-    })
-      .then(async (result) => {
-        if (result.status === "stale") return
-        if (result.status === "offline") {
-          return applyLoadFailure(result.owner)
-        }
-        if (result.status === "failed") {
-          if (!isSessionMismatchError(result.error)) {
-            console.error("[memos] failed to load", result.error)
-          }
-          return applyLoadFailure(result.owner)
-        }
-        const state = listStateRef.current
-        state.owner = result.owner
-        state.version += 1
-        const generation = state.version
-        const owner = result.owner
-        if (!owner) {
-          applyList(result.items)
-          setLoadError(null)
-          return
-        }
-        const now = await readFreshBrowserSessionUserId()
-        if (now !== owner) return
-        if (!(await stillCurrent(owner, generation))) return
-        applyList(result.items)
-        setLoadError(null)
-      })
-      .finally(() => {
-        setLoading(false)
-      })
-  }, [applyList, applyLoadFailure, stillCurrent])
-
   useEffect(() => {
-    mountedRef.current = true
-    let cancelled = false
-    void Promise.resolve().then(() => {
-      if (!cancelled) void loadMemos()
-    })
     const refresh = () => void loadMemos()
     window.addEventListener("renote-outbox-flushed", refresh)
-    return () => {
-      window.removeEventListener("renote-outbox-flushed", refresh)
-      cancelled = true
-      mountedRef.current = false
-    }
+    return () => window.removeEventListener("renote-outbox-flushed", refresh)
   }, [loadMemos])
 
   return (
     <div className="mx-auto w-full max-w-[720px] px-4 py-6 sm:px-6 sm:py-8">
-      {loadError && (
+      {loadError && !more && (
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-md border border-status-failed/30 bg-status-failed/10 p-3 text-sm text-status-failed">
-          <p>{loadError}</p>
+          <p role="alert">{loadError}</p>
           <button
             className="action-secondary"
             onClick={() => void loadMemos()}
@@ -269,6 +146,9 @@ export default function MemosPage() {
           <Search aria-hidden className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted" />
           <input
             className="h-11 w-full rounded-lg border border-border-default bg-primary pl-9 pr-3 md:h-10 text-sm text-text-primary outline-none placeholder:text-text-muted focus:border-brand/60"
+            maxLength={4096}
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={(event) => { setQuery(event.currentTarget.value); setComposing(false) }}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="メモを検索"
             type="search"
@@ -276,6 +156,7 @@ export default function MemosPage() {
           />
         </label>
 
+        {offline && <p role="status" className="mt-3 text-xs text-text-secondary">オフラインのため、この端末に保存済みのメモと送信待ちのメモだけを表示しています。</p>}
         {loading ? (
           <LoadingRows label="メモを読み込み中…" className="mt-6" />
         ) : reading ? (
@@ -307,7 +188,7 @@ export default function MemosPage() {
               </p>
             )}
           </article>
-        ) : visible.length === 0 ? (
+        ) : loadError && !visible.length ? null : visible.length === 0 ? (
           <div className="mt-8 text-center">
             <StickyNote className="mx-auto h-6 w-6 text-text-muted" />
             <p className="mt-3 text-sm text-text-muted">
@@ -345,6 +226,12 @@ export default function MemosPage() {
             ))}
           </div>
         )}
+        {!reading && !loading && more && <div className="mt-4">
+          {loadError && <p role="alert" className="mb-2 text-sm text-status-failed">{loadError}</p>}
+          <button type="button" className="action-secondary w-full" disabled={adding} onClick={more}>
+            {adding ? "読み込み中…" : loadError ? "もう一度試す" : "さらに読み込む"}
+          </button>
+        </div>}
       </section>
     </div>
   )

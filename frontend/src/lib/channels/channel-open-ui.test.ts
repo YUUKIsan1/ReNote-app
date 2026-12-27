@@ -20,7 +20,7 @@ const mocks = {
       constructor(status, error) { super(error.message); this.status = status; this.error = error }
     }
     export const apiFetch = (...args) => globalThis.__channelUI.fetch(...args)
-    export const apiFetchForOwner = (...args) => globalThis.__channelUI.fetch(...args)
+    export const apiFetchForOwner = (path, owner, init) => globalThis.__channelUI.fetch(path, init)
     export const readFreshBrowserSessionUserId = async () => "owner"
     export const readPersistedBrowserSessionUserId = readFreshBrowserSessionUserId
     export const isSessionMismatchError = () => false
@@ -452,3 +452,42 @@ test("the daily goal follows the timer without changing this session's duration"
   assert.equal(hasPopStateGuard(), false)
   assert.equal(ui.state.pushes.at(-1), "/channels/morning")
 })
+
+for (const retry of [false, true]) {
+  test(`a channel post without a returned body reloads only the list (retry=${retry})`, async t => {
+    let writes = 0
+    let reads = 0
+    const ui = fixture(t, state => {
+      const fetch = state.fetch
+      state.fetch = async (path, init) => {
+        if (path === "/api/v1/memos" && init?.method === "POST") {
+          writes++
+          return { memo: null }
+        }
+        if (path === "/api/v1/channels/morning/memos" && ++reads > 1) {
+          if (retry && reads === 2) throw new Error("list unavailable")
+          return { data: [{ id: "42", memo_text: "送った投稿", created_at: owned.created_at }] }
+        }
+        return fetch(path, init)
+      }
+    })
+    await ui.render(ChannelDetailClient)
+    assert.match(ui.text(), /最初の一言/)
+    const input = ui.container.querySelector("textarea#channel-note")!
+    await act(() => {
+      Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype, "value")!.set!.call(input, "送った投稿")
+      input.dispatchEvent(new win.Event("input", { bubbles: true }))
+    })
+    await ui.click("一言を送る")
+    assert.equal(writes, 1)
+    assert.doesNotMatch(ui.text(), /最初の一言|一言を送れません/)
+    if (retry) {
+      assert.match(ui.text(), /送信済み/)
+      await ui.click("一覧を再読み込み")
+    }
+    assert.match(ui.text(), /送った投稿/)
+    assert.doesNotMatch(ui.text(), /一覧を再読み込み/)
+    assert.equal(reads, retry ? 3 : 2)
+    assert.equal(writes, 1)
+  })
+}
