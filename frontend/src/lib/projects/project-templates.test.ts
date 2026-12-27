@@ -128,3 +128,53 @@ test("owner selection excludes protected documents, sheets and posts and require
   assert.ok(document.body.textContent.includes(path))
   await act(async () => root.unmount())
 })
+
+test("republication restores only previously selected candidates in saved document order", async () => {
+  const root = createRoot(document.body)
+  const previews = []
+  win.api = async (_url, init) => {
+    if (init.method === "POST") {
+      previews.push(JSON.parse(init.body))
+      return { ...template, version: "current" }
+    }
+    return {
+      template: {
+        ...template, public_slug: slug, is_published: true,
+        snapshot: { ...template.snapshot, documents: [template.snapshot.documents[0], template.snapshot.documents[0]] },
+      },
+      tasks: [
+        { id: "1", title: "準備", selected: false },
+        { id: "2", title: "改名済み", selected: true },
+        { id: "3", title: "新規", selected: false },
+      ],
+      documents: [
+        { id: "4", title: "台本", eligible: true, selected_position: null },
+        { id: "5", title: "台本", eligible: true, selected_position: 1 },
+        { id: "6", title: "改名済み", eligible: true, selected_position: 0 },
+        { id: "7", title: "保護中", eligible: false, ineligible_reason: "protected", selected_position: null },
+      ],
+    }
+  }
+  await act(async () => root.render(createElement(TemplateEditor, { projectId: "42", name: "動画", close() {} })))
+  await act(async () => document.querySelector(".action-primary").click())
+  const checked = Array.from(document.querySelectorAll("fieldset input"), el => el.checked)
+  assert.deepEqual(checked, [false, true, false, false, true, true, false])
+  await act(async () => document.querySelector(".action-primary").click())
+  assert.deepEqual(previews[0].task_ids, ["2"])
+  assert.deepEqual(previews[0].document_ids, ["6", "5"])
+  assert.ok(document.querySelector(".action-primary").disabled)
+  await act(async () => root.unmount())
+})
+
+test("older or removed selections require manual review and never fall back to selecting all", async () => {
+  const root = createRoot(document.body)
+  win.api = async () => ({
+    template: { ...template, public_slug: slug, is_published: false },
+    tasks: [{ id: "1", title: "準備" }], documents: [],
+  })
+  await act(async () => root.render(createElement(TemplateEditor, { projectId: "42", name: "動画", close() {} })))
+  await act(async () => document.querySelector(".action-primary").click())
+  assert.equal(document.querySelector("input[type=checkbox]").checked, false)
+  assert.match(document.body.textContent, /前回の選択を一部復元できませんでした/)
+  await act(async () => root.unmount())
+})

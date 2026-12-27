@@ -30,6 +30,9 @@ BEGIN
       AND (NOT is_published OR jsonb_array_length(snapshot->'tasks') + cardinality(source_document_ids)
            + jsonb_array_length(snapshot->'ai_prompts') > 0))
   );
+  -- Older snapshots have no task identities. Never infer them from titles or descriptions.
+  ALTER TABLE public.project_templates ADD COLUMN IF NOT EXISTS source_task_ids bigint[] NOT NULL DEFAULT '{}'
+    CONSTRAINT project_templates_task_ids_check CHECK (cardinality(source_task_ids) <= 50);
   IF previous_state='O' THEN ALTER EVENT TRIGGER renote_rls_on_create_table ENABLE;
   ELSIF previous_state='A' THEN ALTER EVENT TRIGGER renote_rls_on_create_table ENABLE ALWAYS;
   ELSIF previous_state='R' THEN ALTER EVENT TRIGGER renote_rls_on_create_table ENABLE REPLICA;
@@ -70,15 +73,15 @@ BEGIN
     IF r <> 'PUBLIC' AND to_regrole(r) IS NULL THEN CONTINUE; END IF;
     grantee := CASE WHEN r='PUBLIC' THEN 'PUBLIC' ELSE quote_ident(r) END;
     EXECUTE format('REVOKE ALL ON public.project_templates FROM %s',grantee);
-    EXECUTE format('REVOKE ALL(id,user_id,source_project_id,public_slug,is_published,clone_count,title,description,category,tags,snapshot,source_document_ids,published_at,created_at,updated_at) ON public.project_templates FROM %s',grantee);
+    EXECUTE format('REVOKE ALL(id,user_id,source_project_id,public_slug,is_published,clone_count,title,description,category,tags,snapshot,source_document_ids,source_task_ids,published_at,created_at,updated_at) ON public.project_templates FROM %s',grantee);
     EXECUTE format('REVOKE ALL ON SEQUENCE public.project_templates_id_seq FROM %s',grantee);
     EXECUTE format('REVOKE ALL ON FUNCTION public.remove_protected_template_document() FROM %s',grantee);
     IF r IN ('PUBLIC','anon','authenticated','service_role') THEN CONTINUE; END IF;
     EXECUTE format('GRANT SELECT ON public.project_templates TO %I',r);
     EXECUTE format('CREATE POLICY %I ON public.project_templates FOR SELECT TO %I USING (is_published OR %s)',r||'_read',r,own);
     IF r IN ('renote_workers_writer','renote_prod_workers_writer') THEN
-      EXECUTE format('GRANT DELETE, INSERT(user_id,source_project_id,public_slug,title,description,category,tags,snapshot,source_document_ids,is_published,published_at),
-        UPDATE(title,description,category,tags,snapshot,source_document_ids,is_published,published_at,updated_at,clone_count)
+      EXECUTE format('GRANT DELETE, INSERT(user_id,source_project_id,public_slug,title,description,category,tags,snapshot,source_document_ids,source_task_ids,is_published,published_at),
+        UPDATE(title,description,category,tags,snapshot,source_document_ids,source_task_ids,is_published,published_at,updated_at,clone_count)
         ON public.project_templates TO %I',r);
       EXECUTE format('CREATE POLICY %I ON public.project_templates FOR INSERT TO %I WITH CHECK (%s)',r||'_insert',r,own);
       EXECUTE format('CREATE POLICY %I ON public.project_templates FOR DELETE TO %I USING (%s)',r||'_delete',r,own);

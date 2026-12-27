@@ -64,8 +64,21 @@ async function candidates(client: PoolClient, scope: string[]) {
   const documents = await client.query(`SELECT id::text,title,content_format,protection_enabled,document_kind,
     publication_status,(${reason}) IS NULL AS eligible,${reason} AS ineligible_reason
     FROM documents WHERE user_id=$1 AND project_id=$2 ORDER BY generated_at DESC,documents.id DESC`, scope);
-  const current = await client.query(`SELECT ${fields} FROM project_templates WHERE user_id=$1 AND source_project_id=$2`, scope);
-  return { tasks: tasks.rows, documents: documents.rows, template: current.rows[0] ?? null };
+  const current = await client.query(`SELECT ${fields},source_task_ids::text[],source_document_ids::text[]
+    FROM project_templates WHERE user_id=$1 AND source_project_id=$2`, scope);
+  if (!current.rowCount) return { tasks: tasks.rows, documents: documents.rows, template: null };
+
+  // Only mark current owner candidates. Never expose the stored ID arrays or match by title.
+  const { source_task_ids, source_document_ids, ...template } = current.rows[0];
+  const selectedTasks = new Set<string>(source_task_ids);
+  const docOrder = new Map<string, number>(source_document_ids.map((id: string, i: number) => [id, i]));
+  return {
+    tasks: tasks.rows.map(task => ({ ...task, selected: selectedTasks.has(task.id) })),
+    documents: documents.rows.map(doc => ({
+      ...doc, selected_position: doc.eligible ? docOrder.get(doc.id) ?? null : null,
+    })),
+    template,
+  };
 }
 
 async function buildPreview(client: PoolClient, scope: string[], input: Record<string, unknown>) {
@@ -103,12 +116,12 @@ async function buildPreview(client: PoolClient, scope: string[], input: Record<s
   };
   if (new TextEncoder().encode(JSON.stringify(snapshot)).length > 1_000_000) invalid("公開内容は1MBまでです");
   const preview = { title, description, category, tags, snapshot };
-  return { preview, docIds, version: requestFingerprint(preview) };
+  return { preview, taskIds, docIds, version: requestFingerprint(preview) };
 }
 
 async function save(client: PoolClient, scope: string[], action: Extract<TemplateAction, {kind:"manage"}>) {
   const input = object(action.input);
-  const { preview, docIds, version } = await buildPreview(client, scope, input);
+  const { preview, taskIds, docIds, version } = await buildPreview(client, scope, input);
   if (action.method === "POST") {
     const author = await client.query("SELECT display_name,username FROM users WHERE id=$1", [scope[0]]);
     return { ...preview, author: author.rows[0], version };
@@ -119,14 +132,15 @@ async function save(client: PoolClient, scope: string[], action: Extract<Templat
   }
   const { title, description, category, tags, snapshot } = preview;
   const saved = await client.query(`INSERT INTO project_templates
-    (user_id,source_project_id,public_slug,title,description,category,tags,snapshot,source_document_ids,is_published,published_at)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,CASE WHEN $10 THEN now() END)
+    (user_id,source_project_id,public_slug,title,description,category,tags,snapshot,source_document_ids,source_task_ids,is_published,published_at)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,CASE WHEN $11 THEN now() END)
     ON CONFLICT (source_project_id) DO UPDATE SET
       title=excluded.title,description=excluded.description,category=excluded.category,tags=excluded.tags,
-      snapshot=excluded.snapshot,source_document_ids=excluded.source_document_ids,is_published=excluded.is_published,
+      snapshot=excluded.snapshot,source_document_ids=excluded.source_document_ids,source_task_ids=excluded.source_task_ids,
+      is_published=excluded.is_published,
       published_at=excluded.published_at,updated_at=clock_timestamp()
     WHERE project_templates.user_id=$1 RETURNING ${fields}`,
-    [...scope, generateProjectInviteToken(), title, description, category, tags, snapshot, docIds, input.publish]);
+    [...scope, generateProjectInviteToken(), title, description, category, tags, snapshot, docIds, taskIds, input.publish]);
   if (!saved.rowCount) throw new TemplateError();
   return saved.rows[0];
 }
@@ -209,7 +223,9 @@ async function clone(client: PoolClient, user: string, slug: string, key: string
 
 export async function projectTemplate(client: PoolClient, user: string, action: TemplateAction) {
   if ("slug" in action && !/^[1-9A-HJ-NP-Za-km-z]{24}$/.test(action.slug)) throw new TemplateError();
-  if (!(await client.query("SELECT to_regclass('public.project_templates') AS available")).rows[0].available) throw new TemplateError();
+  const ready = await client.query(`SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('public.project_templates')
+    AND attname='source_task_ids' AND NOT attisdropped`);
+  if (!ready.rowCount) throw new TemplateError();
   if (action.kind === "public") {
     const result = await client.query(`SELECT t.title,t.description,t.category,t.tags,t.snapshot,t.clone_count,t.published_at,t.updated_at,
       json_build_object('display_name',u.display_name,'username',u.username) AS author

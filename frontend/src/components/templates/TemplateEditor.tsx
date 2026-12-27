@@ -53,8 +53,16 @@ function Editor({ data, projectId, name, toTop }: { data: Candidates; projectId:
   const [selection, setSelection] = useState<Selection>(() => ({
     title: saved?.title ?? name, description: saved?.description ?? "", category: saved?.category ?? "",
     tags: saved?.tags ?? [], ai_prompts: saved?.snapshot.ai_prompts ?? [],
-    task_ids: data.tasks.map(task => task.id), document_ids: [],
+    task_ids: data.tasks.filter(task => !saved || task.selected).map(task => task.id),
+    document_ids: saved ? data.documents
+      .filter(doc => doc.eligible && doc.selected_position != null)
+      .sort((a, b) => a.selected_position! - b.selected_position!)
+      .map(doc => doc.id) : [],
   }))
+  const [missingSelection, setMissingSelection] = useState(() => !!saved && (
+    selection.task_ids.length < saved.snapshot.tasks.length ||
+    selection.document_ids.length < saved.snapshot.documents.length
+  ))
   const [tags, setTags] = useState(selection.tags.join(", "))
   const [preview, setPreview] = useState<TemplatePreview>()
   const [busy, setBusy] = useState(false)
@@ -77,6 +85,7 @@ function Editor({ data, projectId, name, toTop }: { data: Candidates; projectId:
       const input = { ...selection, tags: tags.split(/[,、]/).map(tag => tag.trim()).filter(Boolean) }
       if (preview && confirmed) {
         changeSaved(await publishTemplate(projectId, input, preview.version))
+        setMissingSelection(false)
       } else {
         setPreview(await previewTemplate(projectId, input))
         setConfirmed(false)
@@ -117,9 +126,12 @@ function Editor({ data, projectId, name, toTop }: { data: Candidates; projectId:
       </label>
     </> : <>
       <p className="text-sm leading-6 text-text-secondary">
-        {saved ? "今回公開する項目を選び直してください。再公開すると同じリンクの内容が置き換わります。" :
+        {saved ? "前回選んだ項目のうち、今も公開できるものを選択しています。再公開すると同じリンクの内容が置き換わります。" :
           "公開した時点の内容を保存します。元のProjectを編集しても、公開内容は変わりません。"}
       </p>
+      {saved && missingSelection && <p role="status" className="rounded-lg bg-brand-muted p-3 text-sm leading-6">
+        前回の選択を一部復元できませんでした。公開するタスクとドキュメントを確認してください。
+      </p>}
       <label className="block text-sm">テンプレート名
         <input className={inputClass} value={selection.title} maxLength={80} onChange={e => update({ title: e.target.value })} />
       </label>
