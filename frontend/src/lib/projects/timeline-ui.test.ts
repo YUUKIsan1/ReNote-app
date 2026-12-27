@@ -19,7 +19,7 @@ const mocks = {
 }
 await build({
   absWorkingDir: frontend, outfile, platform: "node", format: "cjs", bundle: true, logLevel: "silent",
-  stdin: { contents: "export{ApiException}from'@/lib/api/client';export{OUTBOX_FLUSHED_EVENT,flushUserOutbox}from'./src/lib/pwa/outbox-sync';export{queuePatch}from'./src/lib/pwa/offline-views';export{listOutbox,removeOutbox,markOutboxFailed}from'./src/lib/pwa/outbox';export{act,createElement}from'react';export{createRoot}from'react-dom/client';export{ProjectHomeClient}from'./src/components/projects/ProjectHomeClient';export{deleteProject}from'./src/lib/api/projects';export{clearDeletedProjects}from'./src/lib/projects/deleted-projects';export{clearCreatedProjects}from'./src/lib/projects/created-projects'", resolveDir: frontend, loader: "tsx" },
+  stdin: { contents: "export{ApiException}from'@/lib/api/client';export{OUTBOX_FLUSHED_EVENT,flushUserOutbox,abortOutboxFlush}from'./src/lib/pwa/outbox-sync';export{queuePatch}from'./src/lib/pwa/offline-views';export{listOutbox,removeOutbox,markOutboxFailed}from'./src/lib/pwa/outbox';export{act,createElement}from'react';export{createRoot}from'react-dom/client';export{ProjectHomeClient}from'./src/components/projects/ProjectHomeClient';export{deleteProject}from'./src/lib/api/projects';export{clearDeletedProjects}from'./src/lib/projects/deleted-projects';export{clearCreatedProjects}from'./src/lib/projects/created-projects'", resolveDir: frontend, loader: "tsx" },
   plugins: [{ name: "project-list-boundaries", setup(b) {
     b.onResolve({ filter: /^(?:react|react-dom)(?:\/.*)?$/ }, a => ({ path: req.resolve(a.path), external: true }))
     b.onResolve({ filter: /.*/ }, a => Object.hasOwn(mocks, a.path) ? { path: a.path, namespace: "mock" } : undefined)
@@ -154,7 +154,7 @@ test("unscheduled date input and clearing save UTC midnight and empty scheduled_
   assert.equal(JSON.parse(f.state.calls.filter(c=>c.init?.method==="PATCH").at(-1).init.body).task.scheduled_at,"")
 })
 
-test("loading, safe retry, empty Projects and truncation stay distinct",async t=>{
+test("loading, safe retry, empty Projects and a complete timeline stay distinct",async t=>{
   let finish
   const f=await fixture(t,s=>{s.respond=()=>new Promise(resolve=>{finish=resolve})})
   assert.match(f.container.textContent,/読み込んでいます/)
@@ -163,10 +163,29 @@ test("loading, safe retry, empty Projects and truncation stay distinct",async t=
   const fail=await fixture(t,s=>{s.respond=async()=>{throw Error("private-response-marker")}})
   assert.match(fail.container.textContent,/タイムラインを読み込めませんでした/)
   assert.doesNotMatch(fail.container.textContent,/private-response-marker/)
-  fail.state.respond=async()=>({projects:samples(),tasks:[],truncated:true})
+  fail.state.respond=async()=>({projects:samples(),tasks:[],truncated:false})
   await fail.click('[data-action="retry-timeline"]')
-  assert.match(fail.container.textContent,/一部のタスクだけ表示しています/)
-  assert.match(fail.container.textContent,/期限付きのタスクはありません/)
+  assert.doesNotMatch(fail.container.textContent, /一部のタスクだけ表示しています|取得した範囲/)
+  assert.match(fail.container.textContent, /期限付きのタスクはありません。期限未設定のタスクから期限を設定できます。/)
+  assert.match(fail.container.querySelector('[aria-label="SNS運用の期限"]').textContent, /期限付きタスクなし/)
+  assert.match(fail.container.querySelector("details").textContent, /期限未設定（0件）期限未設定のタスクはありません。/)
+})
+
+test("truncated timeline qualifies empty messages when only completed tasks were fetched", async t => {
+  const f = await fixture(t, s => {
+    s.truncated = true
+    s.tasks = [sampleTask("1", "approved")]
+  })
+  assert.match(f.container.textContent, /一部のタスクだけ表示しています/)
+  assert.match(f.container.textContent, /取得した範囲では、表示対象の期限付きタスクはありません。/)
+  assert.doesNotMatch(f.container.textContent, /期限未設定のタスクから期限を設定できます/)
+  const project = f.container.querySelector('[aria-label="SNS運用の期限"]')
+  assert.match(project.textContent, /取得した範囲では、表示対象の期限付きタスクなし/)
+  assert.equal(f.container.querySelector("details summary").textContent, "期限未設定（取得した範囲で0件）")
+  assert.match(f.container.querySelector("details").textContent, /取得した範囲では、表示対象の期限未設定のタスクはありません。/)
+  await f.click('input[type="checkbox"]')
+  assert.doesNotMatch(f.container.textContent, /表示対象の期限付きタスクはありません/)
+  assert.doesNotMatch(project.textContent, /期限付きタスクなし/)
 })
 
 test("legacy second-precision PATCH response acknowledges a millisecond deadline without rolling back",async t=>{
@@ -281,6 +300,130 @@ async function tryPlusDay(f) {
     await act(async () => { await new Promise(resolve => setImmediate(resolve)) })
   assert.equal(panel(f)?.querySelector(selector)?.disabled, false)
 }
+
+// Load the same bundle twice, with separate module state but a shared queue.
+function anotherTab() {
+  delete req.cache[req.resolve(outfile)]
+  return req(outfile)
+}
+
+function useLocks(t, request) {
+  Object.defineProperty(navigator, "locks", { configurable: true, value: request && { request } })
+  t.after(() => { delete navigator.locks })
+}
+
+function useSharedLock(t, lock) {
+  const locks = new Map()
+  useLocks(t, lock === "Web Locks" ? (name, run) => {
+    const held = (locks.get(name) ?? Promise.resolve()).then(run)
+    locks.set(name, held.catch(() => {}))
+    return held
+  } : undefined)
+  return locks
+}
+
+for (const lock of ["Web Locks", "IndexedDB"]) {
+  test(`a failed queue read releases the lock for a later retry (${lock})`, { timeout: 5000 }, async t => {
+    useOutbox(t)
+    useSharedLock(t, lock)
+    await queueTransition("1", null)
+    let reads = 0, sends = 0
+    const deps = {
+      readUserId: async () => "fixture-owner",
+      store: {
+        list: async () => {
+          if (++reads === 1) throw new Error("queue unavailable")
+          return listOutbox("fixture-owner")
+        },
+        remove: removeOutbox, markFailed: markOutboxFailed,
+      },
+      send: async () => { sends++; return { ok: true } },
+    }
+    await assert.rejects(flushUserOutbox(deps), /queue unavailable/)
+    assert.equal(sends, 0)
+    await flushUserOutbox(deps)
+    assert.equal(sends, 1)
+    assert.deepEqual(await listOutbox("fixture-owner"), [])
+  })
+
+  for (const deadline of [new Date(2026, 11, 30, 16, 45).toISOString(), null]) {
+    test(`two tabs replay one deadline ${deadline ? "change" : "clear"} before a new edit (${lock})`, async t => {
+      useOutbox(t)
+      const locks = useSharedLock(t, lock)
+      await queueTransition("1", deadline)
+      const f = await fixture(t, s => { s.tasks = [sampleTask("1")] })
+      const delayed = Promise.withResolvers()
+      let comparisons = 0, replays = 0
+      f.state.respond = async (path, init) => {
+        if (path === "/api/v1/projects/timeline") return { projects: f.state.projects, tasks: f.state.tasks }
+        if (init?.method !== "PATCH") {
+          comparisons++
+          return { task: sampleTask("1") }
+        }
+        const body = JSON.parse(init.body)
+        const transition = path.endsWith("/transition")
+        if (transition && ++replays > 1) await delayed.promise
+        f.state.tasks = [sampleTask("1", "in_progress", transition ? body.scheduled_at : body.task.scheduled_at)]
+        return { task: f.state.tasks[0] }
+      }
+      const drains = [flushUserOutbox(), anotherTab().flushUserOutbox()]
+      let saved
+      try {
+        await act(async () => { await Promise.race(drains) })
+        assert.deepEqual(await listOutbox("fixture-owner"), [])
+        await f.click('[data-task-id="1"]')
+        await tryPlusDay(f)
+        assert.match(panel(f).textContent, /期限を保存しました/)
+        saved = JSON.parse(timelineWrites(f)[0].init.body).task.scheduled_at
+        assert.notEqual(saved, deadline)
+      } finally {
+        await act(async () => { delayed.resolve(); await Promise.all(drains) })
+      }
+      assert.equal(f.state.tasks[0].scheduled_at, saved)
+      assert.equal(comparisons, 1)
+      assert.equal(replays, 1)
+      if (lock === "Web Locks") assert.equal(locks.size, 1)
+    })
+  }
+}
+
+test("a waiting tab rechecks the owner before reading the queue", async t => {
+  useOutbox(t)
+  await queueTransition("1", null)
+  let owner = "fixture-owner"
+  useLocks(t, async (_name, run) => { owner = "other-owner"; await run() })
+  let reads = 0, sends = 0
+  await flushUserOutbox({
+    readUserId: async () => owner,
+    store: { list: () => { reads++; return listOutbox("fixture-owner") }, remove: removeOutbox, markFailed: markOutboxFailed },
+    send: async () => { sends++; return { ok: true } },
+  })
+  assert.equal(reads, 0)
+  assert.equal(sends, 0)
+  assert.equal((await listOutbox("fixture-owner")).length, 1)
+})
+
+test("sign-out during the last session check stops the replay", async t => {
+  useOutbox(t)
+  useSharedLock(t, "Web Locks")
+  await queueTransition("1", null)
+  const tab = anotherTab()
+  let listed = false, sends = 0
+  await tab.flushUserOutbox({
+    readUserId: async () => {
+      if (listed) tab.abortOutboxFlush()
+      return "fixture-owner"
+    },
+    store: {
+      list: () => { listed = true; return listOutbox("fixture-owner") },
+      remove: removeOutbox, markFailed: markOutboxFailed,
+    },
+    send: async () => { sends++; return { ok: true } },
+  })
+  assert.ok(listed)
+  assert.equal(sends, 0)
+  assert.equal((await listOutbox("fixture-owner")).length, 1)
+})
 
 test("a pending deadline and its in-flight replay block the old edit until the batch refreshes", async t => {
   useOutbox(t)

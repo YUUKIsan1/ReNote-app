@@ -16,6 +16,7 @@ import {
   isQueueableSendFailure,
   QueuedOfflineError,
 } from "./outbox"
+import { withOutboxLock } from "./outbox-lock"
 import { flushOutbox, type OutboxEntry, type FlushStore, type FlushSend } from "./outbox-flush"
 
 import { matchView } from "./offline-views"
@@ -213,13 +214,20 @@ export async function flushUserOutbox(deps: FlushUserOutboxDeps = {}): Promise<v
         sendingOutboxId = null
       }
     }
-    const result = await flushOutbox(store, send, async (item) => {
-      if (flushAborted) return false
-      return (await readUserId()) === item.userId
+    await withOutboxLock(async () => {
+      // A waiting tab may have changed accounts or signed out. Read the
+      // shared queue only after acquiring the lock, never from a prior snapshot.
+      const stillOwner = async () => {
+        if (flushAborted) return false
+        const current = await readUserId()
+        return !flushAborted && current === userId
+      }
+      if (!(await stillOwner())) return
+      const result = await flushOutbox(store, send, async item => item.userId === userId && stillOwner())
+      if (result.sent > 0 || result.failed > 0) {
+        window.dispatchEvent(new CustomEvent(OUTBOX_FLUSHED_EVENT, { detail: result }))
+      }
     })
-    if (result.sent > 0 || result.failed > 0) {
-      window.dispatchEvent(new CustomEvent(OUTBOX_FLUSHED_EVENT, { detail: result }))
-    }
   } finally {
     activeFlush = null
     sendingOutboxId = null
