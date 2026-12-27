@@ -22,7 +22,7 @@ export const localeData = {
     short: { document: "制作", calendar: "予定", review: "記録", focus: "集中", search: "検索" },
     features: "ひとつの制作を、六つの視点から。",
     pillars: [
-      ["迷ったら、前の一行へ。", "概要・タスク・ドキュメントをプロジェクトに集約。モーダルで開いて編集し、変更履歴の差分を見ながらワンタップで復元。Markdown や CSV にも書き出せます。"],
+      ["迷ったら、前の一行へ。", "概要・タスク・ドキュメントをプロジェクトに集約。モーダルで編集し、変更履歴で差分を確認して以前の版に戻せます。Markdown や CSV にも書き出せます。"],
       ["予定を、一緒につくる。", "Google カレンダーと連携。予定ラベルを共有してメモを添えたり、定員付きの無料イベントの申し込みページを作ったり。参加者は .ics や Google カレンダーに予定を追加できます。"],
       ["小さな進捗が、見えてくる。", "日々のジャーナルから、週次・月次の完了タスク、集中時間、記録日数を自動集計。ヒートマップで日々を振り返り、ワンタップでドキュメントの下書きに。"],
       ["話さずに、一緒に集中。", "招待制でもオープンでも。ひとこと宣言してポモドーロを始めると、仲間の宣言が見えます。予定時間まで集中して終えたら、自動で完了ログに。"],
@@ -71,7 +71,7 @@ export const localeData = {
     short: { document: "Write", calendar: "Plan", review: "Review", focus: "Focus", search: "Search" },
     features: "Six ways to move one project forward.",
     pillars: [
-      ["Find the line you liked better.", "Keep the brief, tasks and documents together. Edit in a pop-up, compare versions and restore in a tap. Export to Markdown or CSV."],
+      ["Find the line you liked better.", "Keep the brief, tasks and documents together. Edit in a pop-up. Compare versions and restore an earlier version. Export to Markdown or CSV."],
       ["Make plans together.", "Connect Google Calendar, share labels and add notes. Create a public signup page for a free event with limited seats. Guests can add it via .ics or Google Calendar."],
       ["See small steps add up.", "Journal each day. Weekly and monthly reviews tally completed tasks, focus time and days logged. See the pattern in a heatmap and turn it into a draft with one tap."],
       ["Work together in silence.", "Join an open or invite-only channel. Share a goal, start a Pomodoro and see what others are working on. Finish a full session to log it automatically."],
