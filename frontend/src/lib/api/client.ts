@@ -288,8 +288,12 @@ export function isSessionMismatchError(error: unknown): boolean {
 // never diverge across a cache-expiry or account-switch boundary. A mismatch
 // throws session_mismatch before any fetch: callers must keep their data.
 export async function apiFetchForOwner<T>(path: string, owner: string, init?: RequestInit, networkOnly = false): Promise<T> {
-  if (typeof indexedDB === "undefined" || !matchView(path)) return apiFetchLiveForOwner(path, owner, init)
   const method = init?.method ?? "GET"
+  // POST search is a read of the same memo rows. Only the fixed view path and
+  // response reach IndexedDB, never its body, search term or pagination token.
+  const memoSearch = method === "POST" && path === "/api/v1/memos/search"
+  const viewPath = memoSearch ? "/api/v1/memos?scope=quick" : path
+  if (typeof indexedDB === "undefined" || !matchView(viewPath)) return apiFetchLiveForOwner(path, owner, init)
   const started = Date.now()
   const assertOwner = async () => {
     if (await readFreshBrowserSessionUserId() !== owner)
@@ -299,10 +303,10 @@ export async function apiFetchForOwner<T>(path: string, owner: string, init?: Re
     if (navigator.onLine === false) throw networkApiException()
     const data = await apiFetchLiveForOwner<T>(path, owner, init)
     await assertOwner()
-    await remember(owner, path, data, method, started).catch(() => {})
+    const filtered = await remember(owner, viewPath, data, memoSearch ? "GET" : method, started).catch(() => undefined)
     await assertOwner()
     if (method === "GET" && !networkOnly) notifyViewRead(path, null)
-    return data
+    return filtered ? { ...data, memos: filtered } : data
   } catch (error) {
     if (method === "GET" && error instanceof ApiException && [403, 404].includes(error.status)) {
       await remember(owner, path, undefined, "DELETE").catch(() => {})

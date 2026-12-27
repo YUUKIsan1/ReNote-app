@@ -10,15 +10,27 @@ import { ActionLabel, RetryLabel } from "@/components/common/ActionFeedback"
 import { useEffect, useMemo, useState } from "react"
 import { Search, StickyNote } from "lucide-react"
 import { createMemo, deleteMemo } from "@/lib/api/memos"
+import { isSessionMismatchError } from "@/lib/api/client"
+import { useSessionOwner } from "@/lib/auth/use-session-owner"
 import { useMemoPages } from "@/lib/memos/use-memo-pages"
 import { useConfirmDialog } from "@/components/common/ConfirmDialogProvider"
 import { filterQuickMemos, formatMemoTimestamp, groupQuickMemos } from "@/lib/memos/quick-memos"
 
 export default function MemosPage() {
+  const { owner, refresh } = useSessionOwner()
+  if (owner === undefined) return <LoadingRows label="ログイン状態を確認中…" className="p-4" />
+  if (!owner) return <div role="alert" className="space-y-3 p-4">
+    <p>ログイン状態を確認できませんでした。</p>
+    <button type="button" className="action-secondary" onClick={refresh}><RetryLabel /></button>
+  </div>
+  return <OwnedMemos key={owner} owner={owner} refresh={refresh} />
+}
+
+function OwnedMemos({ owner, refresh }: { owner: string; refresh: () => void }) {
   const confirmDelete = useConfirmDialog()
   const [deleting, setDeleting] = useState(false)
   const [draft, setDraft] = useState("")
-  const { query, setQuery, setComposing, memos, owner, loading, adding, more, error: loadError, reload: loadMemos, commitMutation, offline } = useMemoPages()
+  const { query, setQuery, setComposing, memos, loading, adding, more, error: loadError, reload: loadMemos, commitMutation, offline } = useMemoPages(owner, refresh)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [readingId, setReadingId] = useState<string | null>(null)
@@ -33,18 +45,19 @@ export default function MemosPage() {
     setSaving(true)
     setSaveError(null)
     try {
-      const memo = await createMemo({ memo_text: memoText, mode: "quick" }, owner ?? undefined)
+      const memo = await createMemo({ memo_text: memoText, mode: "quick" }, owner)
       await commitMutation((items) => [memo, ...items.filter((item) => item.id !== memo.id)])
       setDraft("")
       setReadingId(null)
     } catch (error) {
+      if (isSessionMismatchError(error)) return refresh()
       if (error instanceof QueuedOfflineError) {
         setDraft("")
         setReadingId(null)
         await loadMemos()
         return
       }
-      console.error("[memos] failed to create quick memo", error)
+      console.error("[memos] failed to create quick memo")
       setSaveError("メモを保存できませんでした。少し時間を置いて再度お試しください。")
     } finally {
       setSaving(false)
@@ -63,11 +76,12 @@ export default function MemosPage() {
     setDeleting(true)
     setSaveError(null)
     try {
-      await deleteMemo(reading.id, owner ?? undefined)
+      await deleteMemo(reading.id, owner)
       await commitMutation((items) => items.filter((item) => item.id !== reading.id))
       setReadingId(null)
     } catch (error) {
-      console.error("[memos] failed to delete quick memo", error)
+      if (isSessionMismatchError(error)) return refresh()
+      console.error("[memos] failed to delete quick memo")
       setSaveError("削除できませんでした。ネットワークを確認して、もう一度お試しください。")
     } finally {
       setDeleting(false)

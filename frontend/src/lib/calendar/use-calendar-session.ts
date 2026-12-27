@@ -1,41 +1,11 @@
 "use client"
 
-import { useCallback, useEffect, useRef, useState } from "react"
-import { apiFetchForOwner, ApiException, browserSessionStorageKey, isSessionMismatchError, readFreshBrowserSessionUserId, SESSION_MISMATCH_CODE } from "@/lib/api/client"
-import { createSupabaseBrowserClient } from "@/lib/supabase/client"
+import { useCallback } from "react"
+import { apiFetchForOwner, ApiException, isSessionMismatchError, readFreshBrowserSessionUserId, SESSION_MISMATCH_CODE } from "@/lib/api/client"
+import { useSessionOwner } from "@/lib/auth/use-session-owner"
 
 export function useCalendarSession() {
-  const [owner, setOwner] = useState<string | null>()
-  const version = useRef(0)
-  const invalidate = useCallback(() => ++version.current, [])
-  const refresh = useCallback(async () => {
-    const attempt = invalidate()
-    const id = await readFreshBrowserSessionUserId().catch(() => null)
-    if (version.current === attempt) setOwner(id)
-  }, [invalidate])
-
-  useEffect(() => {
-    const { auth } = createSupabaseBrowserClient()
-    const storageKey = browserSessionStorageKey()
-    const { data } = auth.onAuthStateChange((_event, session) => {
-      invalidate()
-      setOwner(session?.user.id ?? null)
-    })
-    const storage = (event: StorageEvent) => {
-      if (event.key === null || event.key === storageKey) void refresh()
-    }
-    void refresh()
-    window.addEventListener("storage", storage)
-    window.addEventListener("pageshow", refresh)
-    window.addEventListener("focus", refresh)
-    return () => {
-      invalidate()
-      data.subscription.unsubscribe()
-      window.removeEventListener("storage", storage)
-      window.removeEventListener("pageshow", refresh)
-      window.removeEventListener("focus", refresh)
-    }
-  }, [refresh, invalidate])
+  const { owner, refresh } = useSessionOwner()
 
   // The auth event may arrive after a response. Check the live session on both
   // sides of the request, including counts that bypass the offline view cache.

@@ -121,7 +121,7 @@ export async function remember(owner: string, path: string, data: unknown, metho
   const records = (Array.isArray(list) ? list : one ? [one] : []) as RecordData[]
   const remove = method === "DELETE" || action === "protection"
   if (!remove && !Array.isArray(list) && !one) return
-  await transaction(owner, "readwrite", ({ views, queue, rows, items }) => {
+  return transaction(owner, "readwrite", ({ views, queue, rows, items }) => {
     if (stopped) return
     const now = Date.now()
     const map = new Map(rows.map(v => [v.key, v]))
@@ -142,6 +142,7 @@ export async function remember(owner: string, path: string, data: unknown, metho
       save({ key: rowKey(owner, kind, id), kind, userId: owner, savedAt: now })
     }
     const ids: string[] = []
+    const staleMemos = new Set<string>()
     for (const raw of records) {
       const record = safeRecord(kind, raw)
       const key = rowKey(owner, kind, String(raw.id))
@@ -154,6 +155,14 @@ export async function remember(owner: string, path: string, data: unknown, metho
             (typeof raw.scheduled_at === "string" || raw.scheduled_at === null)) {
           save({ ...old, savedAt: now, record: { ...old.record, scheduled_at: raw.scheduled_at } })
         }
+        continue
+      }
+      // A slower GET may carry a pre-protection body. Keep the newer label
+      // and also omit the stale row from the response delivered to the UI.
+      if (kind === "memos" && Array.isArray(list) && old && old.savedAt >= started &&
+          (!old.record || old.record.locked) && method === "GET" && !record?.locked) {
+        staleMemos.add(String(raw.id))
+        if (old.record) ids.push(old.record.id)
         continue
       }
       if (old && old.savedAt > started && method === "GET" && record && !record.locked) {
@@ -192,6 +201,7 @@ export async function remember(owner: string, path: string, data: unknown, metho
       if (!view.kind || count >= MAX_VIEWS || size + bytes > MAX_BYTES) forget(view.key)
       else { size += bytes; count++ }
     }
+    if (staleMemos.size) return records.filter(row => !staleMemos.has(String(row.id)))
   })
 }
 

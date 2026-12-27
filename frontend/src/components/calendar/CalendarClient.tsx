@@ -6,7 +6,7 @@ import { RetryLabel } from "@/components/common/ActionFeedback"
 import { LabelMemos } from "./CalendarMemos"
 import Link from "next/link"
 import { CreateFab } from "@/components/dashboard/CreateFab"
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import {
   ArrowLeft,
   CalendarDays,
@@ -22,6 +22,9 @@ import {
   respondToCalendarEvent,
   updateCalendarEvent,
 } from "@/lib/api/calendar"
+import { GoogleConnectionContext } from "@/lib/google-calendar/connection-context"
+import { shareInflight, type InflightBox } from "@/lib/google-calendar/share-inflight"
+import type { GoogleCalendarConnection } from "@/types/google-calendar"
 import { fetchGoogleCalendarConnection, fetchGoogleCalendarEvents } from "@/lib/api/google-calendar"
 import { googleEventToCalendarItem } from "@/lib/google-calendar/to-calendar-event"
 import {
@@ -413,7 +416,7 @@ function useStableRange({ start_at, end_at }: { start_at: string; end_at: string
   return useMemo(() => ({ start_at, end_at }), [start_at, end_at])
 }
 
-type CalendarProps = { initialDate?: string; projectId?: string }
+type CalendarProps = { initialDate?: string; projectId?: string; children?: ReactNode }
 
 export function CalendarClient(props: CalendarProps) {
   const { owner, request, refresh } = useCalendarSession()
@@ -425,7 +428,7 @@ export function CalendarClient(props: CalendarProps) {
   return <OwnedCalendar key={`${owner}:${props.projectId ?? ""}`} {...props} request={request} />
 }
 
-function OwnedCalendar({ initialDate, projectId, request }: CalendarProps & Pick<ReturnType<typeof useCalendarSession>, "request">) {
+function OwnedCalendar({ initialDate, projectId, request, children }: CalendarProps & Pick<ReturnType<typeof useCalendarSession>, "request">) {
   const googleCalendarVisible = useGoogleCalendarVisibility()
   const holidaysVisible = useJapaneseHolidaysVisibility()
   const today = useMemo(() => new Date(), [])
@@ -502,16 +505,21 @@ function OwnedCalendar({ initialDate, projectId, request }: CalendarProps & Pick
 
   const googleItemsRef = useRef<CalendarEventItem[]>([])
 
+  // This instance is keyed by owner. A viewport/range change can cancel its
+  // events without cancelling the connection read shared with the status row.
+  const connection = useRef<InflightBox<GoogleCalendarConnection>>({ current: null })
+  const loadConnection = useCallback(() => shareInflight(connection.current,
+    () => fetchGoogleCalendarConnection(undefined, request)), [request])
   const googleCalendarLoadOptions = useCallback(
     (signal?: AbortSignal) =>
       projectId || !googleCalendarVisible
         ? { skip: true as const, signal }
         : {
             signal,
-            fetchConnection: (signal?: AbortSignal) => fetchGoogleCalendarConnection(signal, request),
+            fetchConnection: loadConnection,
             fetchEvents: (start: string, end: string, signal?: AbortSignal) => fetchGoogleCalendarEvents(start, end, signal, request),
           },
-    [googleCalendarVisible, projectId, request],
+    [googleCalendarVisible, projectId, request, loadConnection],
   )
 
   function applyGoogleItems(items: CalendarEventItem[]) {
@@ -746,6 +754,7 @@ function OwnedCalendar({ initialDate, projectId, request }: CalendarProps & Pick
   }
 
   return (
+    <>
     <main className="mx-auto flex w-full max-w-[1360px] flex-col px-5 py-6 md:px-8">
       <div className="flex flex-col gap-3 border-b border-border-default pb-4">
         {projectId && (
@@ -987,5 +996,7 @@ function OwnedCalendar({ initialDate, projectId, request }: CalendarProps & Pick
         <CreateFab allowCreateActions={false} calendarDay={projectId ? undefined : selectedDay} />
       )}
     </main>
+    <GoogleConnectionContext.Provider value={loadConnection}>{children}</GoogleConnectionContext.Provider>
+    </>
   )
 }

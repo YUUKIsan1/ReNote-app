@@ -8,8 +8,8 @@ import { useMemoPages } from "@/lib/memos/use-memo-pages"
 import { createMemo, deleteMemo } from "@/lib/api/memos"
 import { listOutbox, QueuedOfflineError } from "@/lib/pwa/outbox"
 import { OUTBOX_FLUSHED_EVENT } from "@/lib/pwa/outbox-sync"
-import { createSupabaseBrowserClient } from "@/lib/supabase/client"
-import { readFreshBrowserSessionUserId } from "@/lib/api/client"
+import { useSessionOwner } from "@/lib/auth/use-session-owner"
+import { isSessionMismatchError, readFreshBrowserSessionUserId } from "@/lib/api/client"
 import { filterQuickMemos, formatMemoTimestamp, groupQuickMemos } from "@/lib/memos/quick-memos"
 import {
   matchesQuickMemoShortcut,
@@ -57,6 +57,7 @@ export function QuickMemoProvider({ children }: { children: ReactNode }) {
   }, [])
   const [dialog, setDialog] = useState<QuickMemoOptions | null>(null)
   const [shortcut, setShortcut] = useState<QuickMemoShortcut>("mod-shift-m")
+  const closeQuickMemo = useCallback(() => setDialog(null), [])
   const openQuickMemo = useCallback((options?: QuickMemoOptions) => {
     const destination = typeof options?.projectId === "string"
       ? { projectId: options.projectId, projectName: options.projectName, ownerId: options.ownerId }
@@ -88,21 +89,28 @@ export function QuickMemoProvider({ children }: { children: ReactNode }) {
   return (
     <QuickMemoContext.Provider value={{ openQuickMemo, projectScope: projects.at(-1)?.scope ?? null, registerProject }}>
       {children}
-      {dialog && <QuickMemoDialog onClose={() => setDialog(null)} projectId={dialog.projectId} projectName={dialog.projectName} ownerId={dialog.ownerId} />}
+      {dialog && <QuickMemoDialog onClose={closeQuickMemo} projectId={dialog.projectId} projectName={dialog.projectName} ownerId={dialog.ownerId} />}
     </QuickMemoContext.Provider>
   )
 }
 
-function QuickMemoDialog({ onClose, projectId, projectName, ownerId }: { onClose: () => void; projectId?: string; projectName?: string; ownerId?: string }) {
+type DialogProps = QuickMemoOptions & { onClose: () => void }
+
+function QuickMemoDialog({ ownerId, onClose, ...props }: DialogProps) {
+  const { owner } = useSessionOwner()
+  const openedBy = useRef(ownerId)
   useEffect(() => {
-    if (!ownerId) return
-    const { data } = createSupabaseBrowserClient().auth.onAuthStateChange((_event, session) => {
-      if (session?.user?.id !== ownerId) onClose()
-    })
-    return () => data.subscription.unsubscribe()
-  }, [ownerId, onClose])
+    if (owner === undefined) return
+    if (!owner || (openedBy.current && openedBy.current !== owner)) onClose()
+    else openedBy.current = owner
+  }, [owner, onClose])
+  if (!owner || (ownerId && ownerId !== owner)) return null
+  return <OwnedQuickMemoDialog key={owner} owner={owner} onClose={onClose} {...props} />
+}
+
+function OwnedQuickMemoDialog({ onClose, projectId, projectName, owner }: DialogProps & { owner: string }) {
   const [text, setText] = useState("")
-  const { query, setQuery, setComposing, memos, owner, loading, adding, more, error: loadError, reload: loadMemos, commitMutation, offline } = useMemoPages(ownerId)
+  const { query, setQuery, setComposing, memos, loading, adding, more, error: loadError, reload: loadMemos, commitMutation, offline } = useMemoPages(owner, onClose)
   const [submitting, setSubmitting] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [queuedNotice, setQueuedNotice] = useState<string | null>(null)
@@ -120,7 +128,7 @@ function QuickMemoDialog({ onClose, projectId, projectName, ownerId }: { onClose
     const onFlushed = () => {
       void (async () => {
         const userId = await readFreshBrowserSessionUserId()
-        if (!userId) return
+        if (userId !== owner) return onClose()
         const pendingMemos = (await listOutbox(userId)).filter((item) => item.path.includes("/memos"))
         // Show whatever actually landed on the server; the input text being
         // typed next is untouched either way.
@@ -134,7 +142,7 @@ function QuickMemoDialog({ onClose, projectId, projectName, ownerId }: { onClose
     }
     window.addEventListener(OUTBOX_FLUSHED_EVENT, onFlushed)
     return () => window.removeEventListener(OUTBOX_FLUSHED_EVENT, onFlushed)
-  }, [loadMemos])
+  }, [loadMemos, owner, onClose])
 
   useEffect(() => {
     textareaRef.current?.focus()
@@ -197,12 +205,13 @@ function QuickMemoDialog({ onClose, projectId, projectName, ownerId }: { onClose
     // was in flight belongs to the next memo and must be kept.
     const clearSentText = () => setText((current) => (current.trim() === memoText ? "" : current))
     try {
-      const created = await createMemo({ memo_text: memoText, mode: "quick", ...(projectId ? { project_id: projectId } : {}) }, ownerId ?? owner ?? undefined)
+      const created = await createMemo({ memo_text: memoText, mode: "quick", ...(projectId ? { project_id: projectId } : {}) }, owner)
       await commitMutation(current => [created, ...current.filter(memo => memo.id !== created.id)])
       clearSentText()
       setQueuedNotice(null)
       textareaRef.current?.focus()
     } catch (error) {
+      if (isSessionMismatchError(error)) return onClose()
       if (error instanceof QueuedOfflineError) {
         clearSentText()
         setQueuedNotice("オフラインのため送信待ちにしました。オンライン復帰時に送信します")
@@ -221,11 +230,12 @@ function QuickMemoDialog({ onClose, projectId, projectName, ownerId }: { onClose
     setDeleting(true)
     setSaveError(null)
     try {
-      await deleteMemo(reading.id, owner ?? undefined)
+      await deleteMemo(reading.id, owner)
       await commitMutation((current) => current.filter((memo) => memo.id !== reading.id))
       setConfirmDelete(false)
       setReadingId(null)
-    } catch {
+    } catch (error) {
+      if (isSessionMismatchError(error)) return onClose()
       console.error("[quick-memo] failed to delete")
       setSaveError("削除できませんでした。ネットワークを確認して、もう一度お試しください。")
     } finally {

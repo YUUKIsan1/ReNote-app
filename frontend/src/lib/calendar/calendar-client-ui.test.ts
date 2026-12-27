@@ -16,7 +16,7 @@ process.env.NEXT_PUBLIC_WORKERS_API_URL = "https://api.example"
 const mocks = {
   "next/link": "export default function Link({children,...props}){return <a {...props}>{children}</a>}",
   "@/lib/supabase/client": "export const createSupabaseBrowserClient=()=>({auth:globalThis.__calendarAuth})",
-  "@/lib/google-calendar/visibility": "export const useGoogleCalendarVisibility=()=>false",
+  "@/lib/google-calendar/visibility": "export const useGoogleCalendarVisibility=()=>globalThis.__googleVisible;export const setGoogleCalendarVisibility=()=>{}",
   "@/lib/holidays/visibility": "export const useJapaneseHolidaysVisibility=()=>false",
   "@/components/dashboard/CreateFab": "export const CreateFab=()=>null",
   "@/components/tasks/WorkViewToggle": "export const WorkViewToggle=()=>null",
@@ -28,7 +28,10 @@ const mocks = {
 }
 await build({
   absWorkingDir: frontend, outfile, bundle: true, platform: "node", format: "cjs", logLevel: "silent",
-  entryPoints: ["src/components/calendar/CalendarClient.tsx"],
+  stdin: { resolveDir: frontend, loader: "tsx", contents: `
+    export {CalendarClient} from "./src/components/calendar/CalendarClient"
+    export {default as CalendarPage} from "./src/app/calendar/page"
+  ` },
   plugins: [{ name: "calendar-ui", setup(b) {
     b.onResolve({ filter: /^(react|react-dom)(\/.*)?$/ }, a => ({ path: req.resolve(a.path), external: true }))
     b.onResolve({ filter: /.*/ }, a => Object.hasOwn(mocks, a.path) ? { path: a.path, namespace: "mock" } : undefined)
@@ -40,7 +43,7 @@ for (const key of ["window", "document", "navigator", "HTMLElement", "Node", "Ev
   Object.defineProperty(globalThis, key, { configurable: true, value: key === "window" ? win : win[key] })
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 win.matchMedia = query => ({ matches: query.includes("max-width"), addEventListener() {}, removeEventListener() {} })
-const { CalendarClient } = req(outfile)
+const { CalendarClient, CalendarPage } = req(outfile)
 const { act, createElement } = req("react")
 const { createRoot } = req("react-dom/client")
 const original = globalThis.fetch
@@ -50,7 +53,8 @@ function calendar(title, day = "2026-12-27") {
   return Response.json({ lists: [], connections: [], events: [{ id: "12", source: "calendar", title, can_edit: true,
     participants: [], calendar_list_id: "4", description: "", start_at: day + "T11:00:00+09:00", end_at: day + "T12:00:00+09:00" }] })
 }
-async function fixture(t, intercept = () => {}) {
+async function fixture(t, intercept = () => {}, googleDate) {
+  globalThis.__googleVisible = Boolean(googleDate)
   const state = { owner: "a", calls: [] }
   globalThis.__calendarAuth = {
     storageKey: "fixture",
@@ -71,7 +75,9 @@ async function fixture(t, intercept = () => {}) {
   const root = createRoot(container)
   t.after(async () => { await act(async () => root.unmount()); container.remove() })
   const flush = () => act(async () => new Promise(resolve => setTimeout(resolve, 15)))
-  await act(async () => root.render(createElement(CalendarClient, { initialDate: "2026-12-27" })))
+  const view = googleDate ? await CalendarPage({ searchParams: Promise.resolve({ date: googleDate }) })
+    : createElement(CalendarClient, { initialDate: "2026-12-27" })
+  await act(async () => root.render(view))
   await flush()
   async function click(label) {
     const button = [...container.querySelectorAll("button")].find(b => b.getAttribute("aria-label") === label || b.textContent.includes(label))
@@ -143,3 +149,36 @@ test("finishing a December edit during a March read refreshes only March", async
   await click("週表示")
   assert.match(container.textContent, /移動先の予定/)
 })
+
+for (const date of ["2026-12-15", "2026-12-27"]) {
+  test(`Google connection is shared within an owner only, including mobile range changes on ${date}`, async t => {
+    const first = Promise.withResolvers()
+    const second = Promise.withResolvers()
+    const path = "/api/v1/integrations/google_calendar/connection"
+    const { state, container, flush } = await fixture(t, (url, init) => {
+      if (url.pathname !== path) return
+      const account = new Headers(init.headers).get("Authorization")
+      return (account === "Bearer a" ? first : second).promise.then(connection =>
+        Response.json({ google_calendar_connection: connection }))
+    }, date)
+    t.after(() => {
+      first.resolve({ connected: false })
+      second.resolve({ connected: false })
+    })
+    const connections = () => state.calls.filter(c => c.url.pathname === path).map(c => c.token)
+    const initial = connections()
+    state.owner = "b"
+    await act(async () => win.dispatchEvent(new win.StorageEvent("storage", { key: "fixture" })))
+    await flush()
+    await act(async () => second.resolve({ connected: false }))
+    await act(async () => first.resolve({ connected: true, scope: "" }))
+    await flush()
+    assert.deepEqual(initial, ["Bearer a"])
+    assert.deepEqual(connections(), ["Bearer a", "Bearer b"])
+    assert.ok(!state.calls.some(c => c.url.pathname.endsWith("google_calendar/events")))
+    assert.doesNotMatch(container.textContent, /再接続が必要/)
+    await act(async () => win.dispatchEvent(new Event("renote-google-calendar-changed")))
+    await flush()
+    assert.deepEqual(connections(), ["Bearer a", "Bearer b", "Bearer b"])
+  })
+}

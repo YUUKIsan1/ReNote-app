@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { ApiException, isSessionMismatchError, readFreshBrowserSessionUserId } from "@/lib/api/client"
 import { fetchQuickMemoPage, type MemoRecord } from "@/lib/api/memos"
-import { createSupabaseBrowserClient } from "@/lib/supabase/client"
 
 type MemoList = {
   owner: string | null
@@ -15,7 +14,7 @@ type MemoList = {
 
 const empty: MemoList = { owner: null, query: "", items: [], cursor: null, offline: false }
 
-export function useMemoPages(expectedOwner?: string) {
+export function useMemoPages(owner: string, onOwnerChange: () => void) {
   const [search, setSearch] = useState("")
   const [composing, setComposing] = useState(false)
   const query = search.trim()
@@ -36,13 +35,12 @@ export function useMemoPages(expectedOwner?: string) {
     setLoading(!previous)
     setAdding(Boolean(previous))
     setError(null)
-    let owner: string | null = null
     try {
-      owner = await readFreshBrowserSessionUserId()
+      const current = await readFreshBrowserSessionUserId()
       if (signal.aborted) return
-      if (!owner || (expectedOwner && expectedOwner !== owner) || (previous && previous.owner !== owner)) {
+      if (current !== owner) {
         setList(empty)
-        setError("ログイン状態を確認できませんでした。")
+        onOwnerChange()
         return
       }
       const page = await fetchQuickMemoPage(owner, query, previous?.cursor ?? null, signal)
@@ -55,7 +53,7 @@ export function useMemoPages(expectedOwner?: string) {
       if (signal.aborted) return
       if (currentOwner !== owner) {
         setList(empty)
-        setError("アカウントが変わりました。メモを再読み込みしてください。")
+        onOwnerChange()
         return
       }
       const items = new Map(previous?.items.map(item => [item.id, item]))
@@ -67,8 +65,13 @@ export function useMemoPages(expectedOwner?: string) {
       if (signal.aborted) return
       const currentOwner = await readFreshBrowserSessionUserId()
       if (signal.aborted) return
-      const denied = isSessionMismatchError(reason) || (reason instanceof ApiException && [401, 403, 404].includes(reason.status))
-      setList(old => !denied && owner && currentOwner === owner && old.owner === owner && old.query === query ? old : empty)
+      if (isSessionMismatchError(reason) || currentOwner !== owner) {
+        setList(empty)
+        onOwnerChange()
+        return
+      }
+      const denied = reason instanceof ApiException && [401, 403, 404].includes(reason.status)
+      setList(old => !denied && old.query === query ? old : empty)
       setError(previous ? "追加のメモを読み込めませんでした。" : "メモを読み込めませんでした。接続を確認してください。")
     } finally {
       if (inFlight.current === request) {
@@ -77,7 +80,7 @@ export function useMemoPages(expectedOwner?: string) {
         setAdding(false)
       }
     }
-  }, [query, expectedOwner])
+  }, [query, owner, onOwnerChange])
 
   useEffect(() => {
     if (composing) return
@@ -91,21 +94,13 @@ export function useMemoPages(expectedOwner?: string) {
     }
   }, [query, read, composing])
 
-  useEffect(() => {
-    const { data } = createSupabaseBrowserClient().auth.onAuthStateChange((_event, session) => {
-      if (list.owner && session?.user.id !== list.owner) {
-        inFlight.current?.abort()
-        setList(empty)
-      }
-    })
-    return () => data.subscription.unsubscribe()
-  }, [list.owner])
-
   // Preserve the cursor when editing an already loaded page. If a request
   // overlapped the mutation, replace it with a fresh read instead of reviving a deletion.
   const commitMutation = async (change: (items: MemoRecord[]) => MemoRecord[]) => {
-    const owner = await readFreshBrowserSessionUserId()
-    if (!owner || (list.owner && owner !== list.owner)) return
+    if (await readFreshBrowserSessionUserId() !== owner) {
+      onOwnerChange()
+      return
+    }
     setList(old => old.owner === owner ? { ...old, items: change(old.items) } : old)
     if (!list.owner || inFlight.current) void latestRead.current?.()
   }
@@ -115,7 +110,7 @@ export function useMemoPages(expectedOwner?: string) {
   const current = list.query === query
   const more = current && list.cursor ? () => void read(list) : undefined
   return {
-    memos: current ? list.items : [], owner: list.owner, offline: current && list.offline,
+    memos: current ? list.items : [], offline: current && list.offline,
     loading: loading || (!current && !error), adding, error, more,
     reload, commitMutation, query: search, setQuery: setSearch, setComposing,
   }

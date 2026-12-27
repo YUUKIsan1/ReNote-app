@@ -17,7 +17,7 @@ const mocks = {
   "next/link": "import React from 'react';export default function Link({children,prefetch,...p}){return React.createElement('a',p,children)}",
   "next/navigation": "export const useSearchParams=()=>globalThis.__mobileProject.params;export const usePathname=()=>globalThis.__mobileProject.pathname??'/projects/41';export const useRouter=()=>({push(){},refresh(){},replace(){}})",
   "next/dynamic": "import React from 'react';export default function dynamic(loader){const C=React.lazy(()=>loader().then(defaultExport=>({default:defaultExport})));return props=>React.createElement(React.Suspense,{fallback:null},React.createElement(C,props))}",
-  "@/lib/supabase/client": "export const createSupabaseBrowserClient=()=>({auth:{storageKey:'fixture',storage:{getItem:()=>JSON.stringify({user:{id:globalThis.__mobileProject.owner},access_token:'fixture'})},getSession:async()=>({data:{session:globalThis.__mobileProject.owner?{user:{id:globalThis.__mobileProject.owner},access_token:'fixture'}:null}}),onAuthStateChange(cb){const listeners=globalThis.__mobileProject.listeners;listeners.add(cb);return{data:{subscription:{unsubscribe(){listeners.delete(cb)}}}}}}})",
+  "@/lib/supabase/client": "export const createSupabaseBrowserClient=()=>({auth:{storageKey:'fixture',storage:{getItem:()=>JSON.stringify({user:{id:globalThis.__mobileProject.owner},access_token:globalThis.__mobileProject.owner})},getSession:async()=>({data:{session:globalThis.__mobileProject.owner?{user:{id:globalThis.__mobileProject.owner},access_token:globalThis.__mobileProject.owner}:null}}),onAuthStateChange(cb){const listeners=globalThis.__mobileProject.listeners;listeners.add(cb);return{data:{subscription:{unsubscribe(){listeners.delete(cb)}}}}}}})",
   "@/lib/product-events": "export const trackProjectRevisited=()=>{}",
   "@/hooks/useDocumentWikiLinks": "export const useDocumentWikiLinks=()=>undefined",
   "@/components/projects/ProjectBoardClient": "import React from 'react';export const ProjectBoardClient=()=>React.createElement('p',null,'既存ボード')",
@@ -26,7 +26,7 @@ const mocks = {
 await build({
   define: { "process.env.NEXT_PUBLIC_MASCOT_ENABLED": JSON.stringify("true") },
   absWorkingDir: frontend, outfile, platform: "node", format: "cjs", bundle: true, logLevel: "silent",
-  stdin: { resolveDir: frontend, loader: "tsx", contents: "import React from'react';import{CreateFab}from'./src/components/dashboard/CreateFab';import{QuickMemoProvider,useQuickMemo}from'./src/components/memos/QuickMemoProvider';import{ProjectWorkClient}from'./src/components/projects/ProjectWorkClient';export{act,createElement}from'react';export{createRoot}from'react-dom/client';export{createMemo}from'./src/lib/api/memos';export{TASKS_CHANGED_EVENT,createTaskDocument}from'./src/lib/api/tasks';export{PROJECTS_CHANGED_EVENT}from'./src/lib/projects/events';export function TestApp(){return <QuickMemoProvider><Entries/>{globalThis.__mobileProject.showFab&&<CreateFab/>}<ProjectWorkClient projectId='41'/></QuickMemoProvider>}function Entries(){const{openQuickMemo}=useQuickMemo();return <button onClick={openQuickMemo}>共通メモ入口</button>}" },
+  stdin: { resolveDir: frontend, loader: "tsx", contents: "import React from'react';import MemosPage from './src/app/memos/page';import {ConfirmDialogProvider} from './src/components/common/ConfirmDialogProvider';export {openDb,listOutbox} from './src/lib/pwa/outbox';export {fetchQuickMemoPage} from './src/lib/api/memos';import{CreateFab}from'./src/components/dashboard/CreateFab';import{QuickMemoProvider,useQuickMemo}from'./src/components/memos/QuickMemoProvider';import{ProjectWorkClient}from'./src/components/projects/ProjectWorkClient';export{act,createElement}from'react';export{createRoot}from'react-dom/client';export{createMemo}from'./src/lib/api/memos';export{TASKS_CHANGED_EVENT,createTaskDocument}from'./src/lib/api/tasks';export{PROJECTS_CHANGED_EVENT}from'./src/lib/projects/events';export function TestApp(){if(globalThis.__mobileProject.memosPage)return <ConfirmDialogProvider><MemosPage/></ConfirmDialogProvider>;return <QuickMemoProvider><Entries/>{globalThis.__mobileProject.showFab&&<CreateFab/>}<ProjectWorkClient projectId='41'/></QuickMemoProvider>}function Entries(){const{openQuickMemo}=useQuickMemo();return <button onClick={openQuickMemo}>共通メモ入口</button>}" },
   plugins: [{ name: "project-ui", setup(b) {
     b.onResolve({ filter: /^(?:react|react-dom)(?:\/.*)?$/ }, a => ({ path: req.resolve(a.path), external: true }))
     b.onResolve({ filter: /.*/ }, a => Object.hasOwn(mocks, a.path) ? { path: a.path, namespace: "mock" } : undefined)
@@ -39,7 +39,7 @@ for (const name of ["document", "navigator", "HTMLElement", "SVGElement", "HTMLT
 Object.defineProperty(globalThis, "window", { configurable: true, value: win })
 globalThis.getComputedStyle = win.getComputedStyle.bind(win)
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
-const { act, createElement, createRoot, TestApp, createMemo, createTaskDocument, TASKS_CHANGED_EVENT, PROJECTS_CHANGED_EVENT } = createRequire(import.meta.url)(outfile)
+const { act, createElement, createRoot, TestApp, openDb, listOutbox, fetchQuickMemoPage, createMemo, createTaskDocument, TASKS_CHANGED_EVENT, PROJECTS_CHANGED_EVENT } = createRequire(import.meta.url)(outfile)
 const originalFetch = globalThis.fetch
 after(() => { stop(); win.happyDOM.close(); rmSync(directory, { recursive: true, force: true }); globalThis.fetch = originalFetch })
 function task(id, status, title, extra = {}) { return { id, status, title, scheduled_at: null, project_id: "41", project_name: "運用Project", created_at: "2026-11-21T01:00:00Z", labels: [], delegation_type: "other", status_option: null, ...extra } }
@@ -51,6 +51,20 @@ async function fixture(t, setup = () => {}) {
     docs: [doc("11", "2026-11-21T01:00:00Z"), doc("12", "2026-11-20T01:00:00Z"), doc("13", "2026-11-19T01:00:00Z")],
   }
   setup(state)
+  if (state.indexed) {
+    const { IDBFactory, IDBKeyRange } = req("fake-indexeddb")
+    const original = new Map()
+    for (const [name, value] of Object.entries({ indexedDB: new IDBFactory(), IDBKeyRange, CustomEvent: win.CustomEvent })) {
+      original.set(name, Object.getOwnPropertyDescriptor(globalThis, name))
+      Object.defineProperty(globalThis, name, { configurable: true, value })
+    }
+    t.after(() => {
+      for (const [name, descriptor] of original) {
+        if (descriptor) Object.defineProperty(globalThis, name, descriptor)
+        else delete globalThis[name]
+      }
+    })
+  }
   globalThis.__mobileProject = state
   win.matchMedia = () => ({ get matches() { return state.desktop }, addEventListener(_type, cb) { state.mediaListeners.add(cb) }, removeEventListener(_type, cb) { state.mediaListeners.delete(cb) } })
   globalThis.fetch = async (input, init = {}) => {
@@ -606,4 +620,117 @@ for (const status of [404, 503]) test(`created task lookup ${status} does not st
   await f.click("さらに表示する")
   assert.match(f.container.textContent, /進行中の調査/)
   assert.equal(f.state.calls.filter(c => c.path === "/api/v1/tasks/88").length, 1)
+})
+
+async function typeSearch(f, value) {
+  const input = f.container.querySelector('input[type="search"]')
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "value").set.call(input, value)
+    input.dispatchEvent(new win.Event("input", { bubbles: true }))
+  })
+}
+
+async function waitForSearch() {
+  await act(async () => new Promise(resolve => setTimeout(resolve, 300)))
+}
+
+for (const memosPage of [true, false]) {
+  const surface = memosPage ? "memo page" : "common quick memo"
+  for (const action of ["search", "save", "offline"]) {
+    test(`${surface} discards old input before ${action} when auth notification is late`, async t => {
+      const sent = []
+      const f = await fixture(t, s => {
+        s.memosPage = memosPage
+        s.indexed = true
+        s.beforeRequest = async (url, init) => {
+          if (!url.pathname.startsWith("/api/v1/memos")) return
+          if (init.body) sent.push({ user: new Headers(init.headers).get("Authorization"), path: url.pathname })
+          if (url.pathname.endsWith("/search")) return jsonResponse({ memos: [] })
+          if (!init.body && s.owner === "owner-a") return jsonResponse({
+            memos: [{ id: "8", memo_text: "以前の記録", status: "stored", created_at: "2026-12-27T00:00:00Z" }],
+          })
+        }
+      })
+      if (!memosPage) await f.click("共通メモ入口")
+      await f.flush()
+      assert.match(f.container.textContent, /以前の記録/)
+      await f.fill("利用者Aの下書き")
+      await typeSearch(f, "利用者Aの検索語")
+      f.state.owner = "owner-b" // deliberately don't fire onAuthStateChange
+      if (action === "offline") {
+        Object.defineProperty(navigator, "onLine", { configurable: true, value: false })
+        t.after(() => { delete navigator.onLine })
+      }
+      if (action !== "search") await f.click("保存する")
+      await waitForSearch()
+      assert.deepEqual(sent, [])
+      assert.deepEqual(await listOutbox("owner-b"), [])
+      assert.deepEqual(await listOutbox("owner-a"), [])
+      assert.doesNotMatch(f.container.textContent, /以前の記録|利用者A/)
+      for (const input of f.container.querySelectorAll("textarea,input")) assert.doesNotMatch(input.value, /利用者A/)
+      if (memosPage) {
+        await f.fill("利用者Bの下書き")
+        if (action !== "offline") {
+          await f.click("保存する")
+          assert.deepEqual(sent, [{ user: "Bearer owner-b", path: "/api/v1/memos" }])
+        }
+      }
+    })
+  }
+}
+
+async function savedViews() {
+  const db = await openDb()
+  try {
+    const read = db.transaction("snapshots").objectStore("snapshots").getAll()
+    return await new Promise((resolve, reject) => {
+      read.onsuccess = () => resolve(read.result)
+      read.onerror = () => reject(read.error)
+    })
+  } finally { db.close() }
+}
+
+test("a protected search hit removes old text from IndexedDB and late pages before offline search", async t => {
+  const old = { id: "78", status: "stored", created_at: "2026-12-27T01:00:00Z", memo_text: "旧本文の秘密" }
+  const locked = { ...old, memo_text: "施錠後の名前", protection_label: "施錠後の名前", protection_enabled: true, locked: true }
+  const pending = pendingResponse()
+  let delayed = false
+  let offline = false
+  const f = await fixture(t, s => {
+    s.memosPage = true
+    s.indexed = true
+    s.beforeRequest = async url => {
+      if (offline) throw new TypeError("Failed to fetch")
+      if (url.pathname.endsWith("/search")) return jsonResponse({ memos: [locked], next_cursor: "private-cursor" })
+      return delayed ? pending.promise : jsonResponse({ memos: [old] })
+    }
+  })
+  await f.flush()
+  assert.match(f.container.textContent, /旧本文の秘密/)
+  assert.match(JSON.stringify(await savedViews()), /旧本文の秘密/)
+  delayed = true
+  const page = fetchQuickMemoPage("owner-a", "", "old-cursor", new AbortController().signal)
+  await f.flush()
+  await typeSearch(f, "施錠後")
+  await waitForSearch()
+  assert.match(f.container.textContent, /施錠後の名前/)
+  const before = await savedViews()
+  pending.resolve(jsonResponse({ memos: [old] }))
+  const late = await page
+  for (const views of [before, await savedViews()]) {
+    assert.doesNotMatch(JSON.stringify(views), /旧本文|private-cursor|old-cursor/)
+    assert.ok(views.every(row => !row.key.includes("施錠後")))
+    assert.deepEqual(views.find(row => row.record?.id === "78")?.record, {
+      id: "78", locked: true, protection_enabled: true, protection_label: "施錠後の名前",
+    })
+  }
+  assert.doesNotMatch(JSON.stringify(late), /旧本文/)
+  offline = true
+  await typeSearch(f, "旧本文")
+  await waitForSearch()
+  assert.doesNotMatch(f.container.textContent, /旧本文の秘密/)
+  assert.match(f.container.textContent, /オフライン/)
+  await typeSearch(f, "施錠後")
+  await waitForSearch()
+  assert.match(f.container.textContent, /施錠後の名前/)
 })
