@@ -67,11 +67,12 @@ export interface TaskTransitionParams {
 
 export interface TaskSection { heading: string; status: "ok" | "revising"; revision_note: string | null }
 export interface TaskUpdateInput {
+  expected_project_id?: unknown;
   title?: unknown; project_id?: unknown; delegation_type?: unknown; time_budget_minutes?: unknown;
   scheduled_at?: unknown; source_memo_text?: unknown; description?: unknown; objective?: unknown;
   expected_output?: unknown; labels?: unknown; checklist?: unknown; external_url?: unknown;
 }
-export interface TaskCreateInput extends TaskUpdateInput {
+export interface TaskCreateInput extends Omit<TaskUpdateInput, "expected_project_id"> {
   status?: unknown;
   status_option_id?: unknown;
 }
@@ -488,18 +489,53 @@ export async function createTask(client: PoolClient, userId: string, input: Task
   }
 }
 
+function timelineDeadline(value: unknown) {
+  if (value === "" || value === null) return null;
+  if (typeof value === "string" && /^\d{4}-/.test(value) && !value.startsWith("0000") && Number.isFinite(Date.parse(value))) {
+    const utc = new Date(value).toISOString();
+    if (value === utc || value === utc.replace(".000Z", "Z")) return value;
+  }
+  throw new TaskRequestError("期限に有効なUTC日時を指定してください");
+}
+
 export async function updateTask(client: PoolClient, userId: string, taskId: string, input: TaskUpdateInput) {
   await client.query("BEGIN");
   try {
     if (!/^\d+$/.test(taskId) || BigInt(taskId) <= 0n) throw new TaskNotFoundError(taskId);
-    const visible = await client.query(`SELECT t.id, t.status, t.project_id, t.project_status_option_id FROM tasks t
-      WHERE t.id = $2::bigint AND (t.user_id = $1::bigint OR EXISTS (SELECT 1 FROM projects vis
-        LEFT JOIN project_memberships pm ON pm.project_id = vis.id WHERE vis.id = t.project_id
-        AND (vis.user_id = $1::bigint OR pm.user_id = $1::bigint))) FOR UPDATE`, [userId, taskId]);
-    const task = visible.rows[0];
-    if (!task) throw new TaskNotFoundError(taskId);
-
     const has = (key: keyof TaskUpdateInput) => Object.prototype.hasOwnProperty.call(input, key);
+    const guarded = has("expected_project_id");
+    const expected = input.expected_project_id;
+    if (guarded && (typeof expected !== "string" || !/^[1-9]\d{0,18}$/.test(expected))) {
+      throw new TaskRequestError("expected_project_id must be a positive project ID");
+    }
+    // A timeline edit requires current project access even for the task author.
+    // Ordinary task edits retain the existing author-or-project authorization.
+    const visible = await client.query(`SELECT t.id, t.status, t.project_id, t.project_status_option_id FROM tasks t
+      WHERE t.id = $2::bigint AND ((NOT $3::boolean AND t.user_id = $1::bigint) OR EXISTS (SELECT 1 FROM projects vis
+        LEFT JOIN project_memberships pm ON pm.project_id = vis.id WHERE vis.id = t.project_id
+        AND (vis.user_id = $1::bigint OR pm.user_id = $1::bigint))) FOR UPDATE`, [userId, taskId, guarded]);
+    const task = visible.rows[0];
+    // Compare the locked row before considering any move or deadline change.
+    if (!task || (guarded && String(task.project_id) !== expected)) throw new TaskNotFoundError(taskId);
+
+    if (guarded) {
+      // Timeline edits never load the task detail, its source memo or related documents.
+      if (!has("scheduled_at") || Object.keys(input).some(key => key !== "expected_project_id" && key !== "scheduled_at")) {
+        throw new TaskRequestError("タイムラインでは期限だけを変更できます");
+      }
+      const { rows } = await client.query(`UPDATE tasks SET scheduled_at = $2, updated_at = CURRENT_TIMESTAMP
+        WHERE id = $1::bigint RETURNING id, project_id, scheduled_at AT TIME ZONE 'UTC' AS scheduled_at`,
+        [taskId, timelineDeadline(input.scheduled_at)]);
+      const saved = rows[0];
+      if (!saved) throw new TaskNotFoundError(taskId);
+      const deadline = {
+        id: String(saved.id), project_id: String(saved.project_id),
+        scheduled_at: saved.scheduled_at == null ? null : new Date(saved.scheduled_at).toISOString(),
+      };
+      await client.query("COMMIT");
+      return { task: deadline };
+    }
+
     const assignments: string[] = [];
     const values: unknown[] = [taskId];
     const set = (column: string, value: unknown, cast = "") => {

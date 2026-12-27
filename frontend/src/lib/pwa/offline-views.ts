@@ -146,6 +146,16 @@ export async function remember(owner: string, path: string, data: unknown, metho
       const record = safeRecord(kind, raw)
       const key = rowKey(owner, kind, String(raw.id))
       const old = map.get(key)
+      // A timeline PATCH acknowledges only the deadline. Never create a partial
+      // detail, revive a deleted task, or overwrite a different project's data.
+      if (kind === "tasks" && method === "PATCH" && !action && !Object.hasOwn(raw, "title")) {
+        if (id === raw.id && old?.record && !old.record.locked &&
+            typeof raw.project_id === "string" && raw.project_id === old.record.project_id &&
+            (typeof raw.scheduled_at === "string" || raw.scheduled_at === null)) {
+          save({ ...old, savedAt: now, record: { ...old.record, scheduled_at: raw.scheduled_at } })
+        }
+        continue
+      }
       if (old && old.savedAt > started && method === "GET" && record && !record.locked) {
         if (old.record) ids.push(old.record.id)
         continue

@@ -57,3 +57,8 @@ export interface ProjectInbox {
   progress?: ProjectProgress
 }
 export interface GlobalWorkInbox { section: { key: "needs_judgment"; label: string }; tasks: Task[] }
+
+/** Minimal, body-free timeline response. */
+export type ProjectTimelineProject = Pick<ProjectListItem, "id" | "name" | "role" | "completed_at" | "total_task_count" | "completed_task_count">
+export type ProjectTimelineTask = Pick<Task, "id" | "title" | "status" | "status_option" | "scheduled_at" | "approved_at"> & { project_id: string }
+export interface ProjectTimeline { projects: ProjectTimelineProject[]; tasks: ProjectTimelineTask[]; truncated: boolean }

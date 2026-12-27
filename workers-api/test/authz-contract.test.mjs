@@ -803,3 +803,65 @@ test("google calendar connection: caller sees only their own connection state", 
   assert.equal((await queryGoogleCalendarConnection(client, owner)).google_calendar_connection.connected, true);
   assert.equal((await queryGoogleCalendarConnection(client, outsider)).google_calendar_connection.connected, false);
 });
+
+test("project timeline: owner and member see only accessible Projects and minimal Task fields", { skip: !DB_READY }, async t => {
+  const {client,owner,member,outsider}=await seededDb(t);
+  const own=await seedProject(client,owner,"Timeline owner");
+  const shared=await seedProject(client,member,"Timeline shared",{memberIds:[owner]});
+  const hidden=await seedProject(client,outsider,"Timeline hidden");
+  const ownTask=await seedTask(client,member,{projectId:own,title:"Shared author Task"});
+  const sharedTask=await seedTask(client,member,{projectId:shared,title:"Member Task"});
+  const hiddenTask=await seedTask(client,owner,{projectId:hidden,title:"Hidden Project Task"});
+  const standalone=await seedTask(client,owner);
+  await client.query("UPDATE tasks SET scheduled_at = '2026-12-28T03:45:00.123Z', description = 'body-marker', source_memo_text = 'memo-marker' WHERE id = $1",[ownTask]);
+  const payload=await new PostgresProjectReader(client,owner).timeline();
+  assert.deepEqual(new Set(payload.projects.map(p=>p.id)),new Set([own,shared]));
+  assert.equal(payload.projects.find(p=>p.id===own).role,"owner");
+  assert.equal(payload.projects.find(p=>p.id===shared).role,"editor");
+  assert.deepEqual(new Set(payload.tasks.map(task=>task.id)),new Set([ownTask,sharedTask]));
+  assert.ok(!payload.tasks.some(task=>[hiddenTask,standalone].includes(task.id)));
+  assert.equal(payload.tasks.find(task=>task.id===ownTask).scheduled_at,"2026-12-28T03:45:00.123Z");
+  assert.deepEqual(Object.keys(payload.tasks[0]).sort(),["id","project_id","title","status","status_option","scheduled_at","approved_at"].sort());
+  assert.deepEqual(Object.keys(payload.projects[0]).sort(),["id","name","role","completed_at","total_task_count","completed_task_count"].sort());
+  assert.doesNotMatch(JSON.stringify(payload),/body-marker|memo-marker|source_memo|description/);
+  const memberView=await new PostgresProjectReader(client,member).timeline();
+  assert.ok(memberView.projects.some(p=>p.id===shared));
+  assert.ok(!memberView.projects.some(p=>p.id===own));
+  const outsiderView=await new PostgresProjectReader(client,outsider).timeline();
+  assert.ok(!outsiderView.projects.some(p=>[own,shared].includes(p.id)));
+  await updateTask(client,owner,sharedTask,{scheduled_at:"2026-12-29T03:45:00Z"});
+  assert.equal((await new PostgresProjectReader(client,owner).timeline()).tasks.find(task=>task.id===sharedTask).scheduled_at,"2026-12-29T03:45:00.000Z");
+  await assert.rejects(updateTask(client,outsider,sharedTask,{scheduled_at:"2026-12-30T03:45:00Z"}),notFound);
+});
+
+test("project timeline: a stale deadline edit cannot update or move a task in another accessible project", { skip: !DB_READY }, async t => {
+  const { client, owner, member, outsider } = await seededDb(t);
+  const from = await seedProject(client, owner, "Original", { memberIds: [member] });
+  const to = await seedProject(client, owner, "Destination", { memberIds: [member] });
+  const id = await seedTask(client, owner, { projectId: from });
+  const original = "2026-12-27T10:23:55.456Z";
+  const destination = "2026-12-31T03:45:00.789Z";
+  await updateTask(client, member, id, { expected_project_id: from, scheduled_at: original });
+  const readTask = async () => (await new PostgresProjectReader(client, member).timeline()).tasks.find(task => task.id === id);
+  assert.equal((await readTask()).scheduled_at, original);
+  await updateTask(client, owner, id, { project_id: to, scheduled_at: destination });
+  for (const scheduled_at of ["2026-12-28T10:23:55.456Z", ""]) {
+    await assert.rejects(updateTask(client, member, id, { expected_project_id: from, scheduled_at }), notFound);
+  }
+  await assert.rejects(updateTask(client, outsider, id, { expected_project_id: to, scheduled_at: "" }), notFound);
+  const moved = await readTask();
+  assert.equal(moved.project_id, to);
+  assert.equal(moved.scheduled_at, destination);
+  await updateTask(client, owner, id, { expected_project_id: to, scheduled_at: "" });
+  assert.equal((await readTask()).scheduled_at, null);
+});
+
+test("project timeline: a removed member cannot edit a deadline even as the task author", { skip: !DB_READY }, async t => {
+  const { client, owner, member } = await seededDb(t);
+  const project = await seedProject(client, owner, "Shared", { memberIds: [member] });
+  const id = await seedTask(client, member, { projectId: project });
+  await client.query("DELETE FROM project_memberships WHERE project_id=$1 AND user_id=$2", [project, member]);
+  await assert.rejects(updateTask(client, member, id, { expected_project_id: project, scheduled_at: "2027-01-01T00:00:00Z" }), notFound);
+  assert.equal((await client.query("SELECT scheduled_at FROM tasks WHERE id=$1", [id])).rows[0].scheduled_at, null);
+  assert.equal((await new PostgresProjectReader(client, member).timeline()).tasks.length, 0);
+});

@@ -3,8 +3,8 @@ import assert from "node:assert/strict"
 import { beforeEach, test } from "node:test"
 import { readFile } from "node:fs/promises"
 import {
-  clearListSnapshots, clearOutboxFailed, clearOutboxForUser, enqueueOutbox, listOutbox, markOutboxFailed,
-  openDb, QueuedOfflineError, removeOutbox, sendOrQueue,
+  clearListSnapshots, clearOutboxForUser, enqueueOutbox, listOutbox, markOutboxFailed,
+  openDb, QueuedOfflineError, removeOutbox, sendOrQueue, updateFailedOutbox,
 } from "./outbox.ts"
 import { flushOutbox } from "./outbox-flush.ts"
 import { MAX_BYTES, MAX_VIEWS, queuePatch, readCachedResponse, readViews, rebaseConflict, remember } from "./offline-views.ts"
@@ -50,6 +50,29 @@ test("lists and opened details are owner scoped, searches and credentials are no
   assert.equal(await readCachedResponse(other, docPath), undefined)
   assert.equal(await readCachedResponse(other, "/api/v1/memos"), undefined)
   assert.doesNotMatch(await rawCache(), /secret|credential|needle/)
+})
+
+test("timeline deadline acknowledgements only change the date of an existing matching task", async () => {
+  const detail = { ...task, project_id: "6", description: "Task details", scheduled_at: null }
+  const scheduled_at = "2027-01-02T03:04:05.123Z"
+  const acknowledge = (date: string | null, project_id = "6") =>
+    remember(owner, taskPath, { task: { id: task.id, project_id, scheduled_at: date } }, "PATCH")
+  const cached = async () => (await readCachedResponse(owner, taskPath))?.data
+
+  await acknowledge(scheduled_at)
+  assert.equal(await cached(), undefined)
+  await remember(owner, taskPath, { task: detail })
+  await acknowledge(scheduled_at, "7")
+  assert.deepEqual(await cached(), { task: detail })
+  await acknowledge(scheduled_at)
+  assert.deepEqual(await cached(), { task: { ...detail, scheduled_at } })
+  await acknowledge(null)
+  assert.deepEqual(await cached(), { task: detail })
+  await remember(owner, taskPath, { task: { ...detail, title: "Updated" } }, "PATCH")
+  assert.deepEqual(await cached(), { task: { ...detail, title: "Updated" } })
+  await remember(owner, taskPath, undefined, "DELETE")
+  await acknowledge(scheduled_at)
+  assert.equal(await cached(), undefined)
 })
 
 test("eviction removes oldest reads, bounds large bodies and leaves other accounts alone", async () => {
@@ -105,6 +128,48 @@ test("journal POST and task/document PATCH overlay cached rows and replay in ins
   assert.deepEqual(await store.list(), [])
 })
 
+async function failedTransition() {
+  await queuePatch(owner, transition("in_progress"), task)
+  const [row] = await store.list()
+  await markOutboxFailed(row.id, "not_found", row.idempotencyKey)
+  return (await store.list())[0]
+}
+
+test("manual outbox actions require the same owner, key, failure and conflict state", async () => {
+  const item = await failedTransition()
+  for (const stale of [
+    { ...item, userId: other },
+    { ...item, idempotencyKey: crypto.randomUUID() },
+    { ...item, failedAt: item.failedAt! - 1 },
+    { ...item, conflict: true },
+  ]) {
+    assert.equal(await updateFailedOutbox(stale, "retry"), false)
+    assert.equal(await updateFailedOutbox(stale, "discard"), false)
+  }
+  assert.deepEqual(await store.list(), [item])
+})
+
+for (const first of ["retry", "discard"] as const) {
+  test(`concurrent retry and discard only apply the first action (${first})`, async () => {
+    const item = await failedTransition()
+    const second = first === "retry" ? "discard" : "retry"
+    assert.deepEqual(await Promise.all([
+      updateFailedOutbox(item, first), updateFailedOutbox(item, second),
+    ]), [true, false])
+    const rows = await store.list()
+    if (first === "discard") {
+      assert.deepEqual(rows, [])
+    } else {
+      assert.equal(rows.length, 1)
+      assert.equal(rows[0].idempotencyKey, item.idempotencyKey)
+      assert.equal(rows[0].failedAt, undefined)
+      assert.equal(rows[0].lastError, undefined)
+      assert.equal(await updateFailedOutbox(rows[0], "discard"), false)
+      assert.deepEqual(await store.list(), rows)
+    }
+  })
+}
+
 test("409 and changed task are held until explicit rebase, and the next change is checked again", async () => {
   await remember(owner, docPath, { document })
   await queuePatch(owner, edit("local"))
@@ -118,7 +183,7 @@ test("409 and changed task are held until explicit rebase, and the next change i
   assert.equal(writes, 1)
   const conflicts = await store.list()
   assert.equal(outboxCountLabel(summarizeOutbox(conflicts, null)), "競合 2件")
-  await clearOutboxFailed(conflicts[0].id)
+  assert.equal(await updateFailedOutbox(conflicts[0], "retry"), false)
   await flushOutbox(store, async () => { writes++; return { ok: true } })
   assert.equal(writes, 1)
   const latest = await latestVersion(conflicts[0], async () => ({ document: { ...document, updated_at: "v2" } }))

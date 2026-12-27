@@ -3,6 +3,7 @@ import { SignJWT } from "jose";
 import test from "node:test";
 
 import { createWorker } from "../src/index.ts";
+import { delegateMemo } from "../src/memos.ts";
 import { PostgresProjectReader } from "../src/projects.ts";
 import {
   authzDbUrl,
@@ -141,6 +142,42 @@ test("router: outsider and nonexistent id return the same 404 response", { skip:
       normalize(await missingResponse.json(), missingId),
       `${method} ${existing}: denied and missing responses must match apart from the echoed id`,
     );
+  }
+});
+
+test("project timeline: member deadline PATCH omits private memo and task details over HTTP", { skip: !DB_READY }, async t => {
+  const { client, ids, subs, call, get, tokenFor } = await seededRouter(t);
+  const projectId = await seedProject(client, ids.owner, "Shared", { memberIds: [ids.member] });
+  const memoId = await seedMemo(client, ids.owner, { projectId, text: "private-memo-marker" });
+  const { task } = await delegateMemo(client, ids.owner, memoId);
+  const path = `/api/v1/tasks/${task.id}`;
+  const member = await tokenFor(subs.member);
+  assert.equal((await get(`/api/v1/memos/${memoId}`, member)).status, 404);
+
+  // An ordinary detail edit still returns the full task to its owner.
+  const edit = await call("PATCH", path, await tokenFor(subs.owner), {
+    task: { title: "Shared deadline", description: "description-marker" },
+  });
+  assert.equal(edit.status, 200);
+  const { task: detail } = await edit.json();
+  assert.equal(detail.source_memo_text, "private-memo-marker");
+  assert.equal(detail.source_memo.memo_text, "private-memo-marker");
+  assert.equal(detail.description, "description-marker");
+
+  for (const deadline of ["2027-01-02T03:04:05.123Z", null]) {
+    const response = await call("PATCH", path, member, {
+      task: { expected_project_id: projectId, scheduled_at: deadline ?? "" },
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {
+      task: { id: task.id, project_id: projectId, scheduled_at: deadline },
+    });
+
+    const reload = await get("/api/v1/projects/timeline", member);
+    assert.equal(reload.status, 200);
+    const timeline = await reload.json();
+    assert.equal(timeline.tasks.find(row => row.id === task.id).scheduled_at, deadline);
+    assert.doesNotMatch(JSON.stringify(timeline), /private-memo-marker|description-marker|source_memo|description/);
   }
 });
 

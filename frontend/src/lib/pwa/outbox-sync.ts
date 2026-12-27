@@ -16,8 +16,10 @@ import {
   isQueueableSendFailure,
   QueuedOfflineError,
 } from "./outbox"
-import { flushOutbox, type FlushStore, type FlushSend } from "./outbox-flush"
+import { withOutboxLock } from "./outbox-lock"
+import { flushOutbox, type OutboxEntry, type FlushStore, type FlushSend } from "./outbox-flush"
 
+import { matchView } from "./offline-views"
 import { latestVersion, replay, type Latest } from "./replay"
 
 // Bypass snapshots for comparisons, including when the connection drops mid-request.
@@ -34,6 +36,42 @@ export const OUTBOX_FLUSHED_EVENT = "renote-outbox-flushed"
 export const OUTBOX_CHANGED_EVENT = "renote-outbox-changed"
 
 let sendingOutboxId: number | null = null
+
+// A sent row is removed before the batch's refresh event. Keep just its
+// owner and task ID until then, so the timeline cannot edit a stale deadline.
+let activeFlush: { owner: string; deadlineTaskIds: Set<string> } | null = null
+
+function deadlineTaskId(item: OutboxEntry) {
+  if (item.method !== "PATCH") return null
+  const target = matchView(item.path)
+  if (target?.kind !== "tasks" || target.action !== "transition" || !target.id) return null
+  try {
+    // An explicit null clears the deadline. Status-only transitions omit it.
+    return Object.hasOwn(JSON.parse(item.body), "scheduled_at") ? target.id : null
+  } catch {
+    // A damaged transition must not unblock an edit or break the drain.
+    return target.id
+  }
+}
+
+export async function hasPendingTaskDeadline(owner: string, taskId: string) {
+  const items = typeof indexedDB === "undefined" ? [] : await listOutbox(owner)
+  return (activeFlush?.owner === owner && activeFlush.deadlineTaskIds.has(taskId))
+    || items.some(item => deadlineTaskId(item) === taskId)
+}
+
+export const TASK_DEADLINE_SYNCED_KEY = "renote:task-deadline-synced"
+
+// Other tabs share the outbox but do not receive this window's flush event.
+// Send only a marker, never task or user data.
+function notifyOtherTabs(key: string) {
+  try {
+    window.localStorage.setItem(key, "1")
+    window.localStorage.removeItem(key)
+  } catch {
+    // Disabled storage must not cause a successful PATCH to be replayed.
+  }
+}
 
 /** いま送っている outbox の id（なければ null）。一覧の「送信中」表示に使う。 */
 export function getSendingOutboxId(): number | null {
@@ -54,7 +92,6 @@ async function registerBackgroundSync() {
   }
 }
 
-let flushing = false
 let flushAborted = false
 
 // Sign-out (or an explicit caller) stops an in-flight drain before the outbox
@@ -122,11 +159,12 @@ export type FlushUserOutboxDeps = {
  * the outbox for the UI to surface.
  */
 export async function flushUserOutbox(deps: FlushUserOutboxDeps = {}): Promise<void> {
-  if (flushing) return
+  if (activeFlush) return
   const readUserId = deps.readUserId ?? readFreshBrowserSessionUserId
   const userId = await readUserId()
-  if (!userId || flushing || flushAborted) return
-  flushing = true
+  if (!userId || activeFlush || flushAborted) return
+  const deadlineTaskIds = new Set<string>()
+  activeFlush = { owner: userId, deadlineTaskIds }
   try {
     const store: FlushStore = deps.store ?? {
       list: () => listOutbox(userId),
@@ -164,23 +202,37 @@ export async function flushUserOutbox(deps: FlushUserOutboxDeps = {}): Promise<v
       }
     })
     const send: FlushSend = async (item) => {
+      const taskId = deadlineTaskId(item)
+      if (taskId) deadlineTaskIds.add(taskId)
       sendingOutboxId = item.id
       notifyOutboxChanged()
       try {
-        return await baseSend(item)
+        const result = await baseSend(item)
+        // Invalidate stale editors before removing the deadline guard.
+        if (result.ok && taskId) notifyOtherTabs(TASK_DEADLINE_SYNCED_KEY)
+        return result
       } finally {
         sendingOutboxId = null
       }
     }
-    const result = await flushOutbox(store, send, async (item) => {
-      if (flushAborted) return false
-      return (await readUserId()) === item.userId
+    await withOutboxLock(async () => {
+      // A waiting tab may have changed accounts or signed out. Read the
+      // shared queue only after acquiring the lock, never from a prior snapshot.
+      const stillOwner = async () => {
+        if (flushAborted) return false
+        const current = await readUserId()
+        return !flushAborted && current === userId
+      }
+      if (!(await stillOwner())) return
+      const result = await flushOutbox(store, send, async item => item.userId === userId && stillOwner())
+      if (result.sent > 0 || result.failed > 0) {
+        // Other tabs can now read the committed queue, including failed retries.
+        notifyOtherTabs(OUTBOX_FLUSHED_EVENT)
+        window.dispatchEvent(new CustomEvent(OUTBOX_FLUSHED_EVENT, { detail: result }))
+      }
     })
-    if (result.sent > 0 || result.failed > 0) {
-      window.dispatchEvent(new CustomEvent(OUTBOX_FLUSHED_EVENT, { detail: result }))
-    }
   } finally {
-    flushing = false
+    activeFlush = null
     sendingOutboxId = null
     notifyOutboxChanged()
   }
