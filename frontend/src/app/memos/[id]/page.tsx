@@ -4,7 +4,7 @@ import { SheetOwner as PrivateOwner } from "@/components/sheets/SheetOwner"
 import { useReducer } from "react"
 import { ContentProtection, useProtectionExpiry } from "@/components/security/ContentProtection"
 
-import { ActionLabel } from "@/components/common/ActionFeedback"
+import { ActionLabel, RetryLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useParams, useRouter } from "next/navigation"
 import { useEffect, useMemo, useState } from "react"
@@ -26,6 +26,7 @@ import {
   updateMemo,
   type MemoRecord,
 } from "@/lib/api/memos"
+import { subscribeMemoInvalidations } from "@/lib/memos/memo-invalidation"
 import { formatMemoTimestamp } from "@/lib/memos/quick-memos"
 import { ApiException } from "@/lib/api/client"
 import { dropVisitedEntity, recordEntityVisit } from "@/lib/last-visited"
@@ -139,6 +140,15 @@ function MemoDetail({ refresh, owner }: { refresh: () => void; owner: string }) 
     }
   }, [id, owner])
 
+  // A new revision unmounts the editor (including its draft) before refetching.
+  // The request itself checks invalidations while the detail is loading.
+  useEffect(() => {
+    if (!memo || memo.protection_enabled || memo.locked) return
+    return subscribeMemoInvalidations(owner, ids => {
+      if (ids.includes(id)) refresh()
+    })
+  }, [id, memo, owner, refresh])
+
   async function handleDelegate() {
     if (!memo || delegating) return
 
@@ -165,6 +175,7 @@ function MemoDetail({ refresh, owner }: { refresh: () => void; owner: string }) 
 
     try {
       const updated = await updateMemo(memo.id, { memo_text: draftText.trim() }, owner)
+      if (!updated) return refresh()
       setMemo(updated)
       setDraftText(updated.memo_text)
       setEditing(false)
@@ -246,7 +257,8 @@ function MemoDetail({ refresh, owner }: { refresh: () => void; owner: string }) 
           {backLabel}
         </Link>
         <div className="mt-8 rounded-xl border border-border-default bg-card p-10 text-center text-sm text-text-muted">
-          {error ?? "メモが見つかりません"}
+          <p role="alert">{error ?? "メモが見つかりません"}</p>
+          <button className="action-secondary mt-4" type="button" onClick={refresh}><RetryLabel /></button>
         </div>
       </div>
     )

@@ -851,3 +851,37 @@ for (const reading of [false, true]) {
     assert.doesNotMatch(JSON.stringify(await savedViews()), /一覧の旧本文/)
   })
 }
+
+for (const searching of [false, true]) {
+  test(`storage failure on memo ${searching ? "search" : "list"} shows retry instead of an empty result`, async t => {
+    let unavailable = !searching
+    let empty = false
+    const f = await fixture(t, s => {
+      s.memosPage = true
+      s.indexed = true
+      const factory = req("fake-indexeddb").IDBFactory.prototype
+      const open = factory.open
+      t.mock.method(factory, "open", function(...args) {
+        if (unavailable) throw new DOMException("storage unavailable", "UnknownError")
+        return open.apply(this, args)
+      })
+      s.beforeRequest = async () => jsonResponse({ memos: empty ? [] : [originalMemo] })
+    })
+    if (searching) {
+      unavailable = true
+      await typeSearch(f, "一覧")
+      await waitForSearch()
+    }
+    assert.doesNotMatch(f.container.textContent, /まだメモはありません|一致するメモはありません|一覧の旧本文/)
+    assert.match(f.container.textContent, /もう一度試す/)
+    unavailable = false
+    await f.click("もう一度試す")
+    assert.match(f.container.textContent, /一覧の旧本文/)
+    empty = true
+    if (searching) await typeSearch(f, "一致しない語")
+    else await act(async () => { win.dispatchEvent(new win.Event("renote-outbox-flushed")) })
+    await waitForSearch()
+    assert.match(f.container.textContent, searching ? /一致するメモはありません/ : /まだメモはありません/)
+    assert.doesNotMatch(f.container.textContent, /もう一度試す/)
+  })
+}

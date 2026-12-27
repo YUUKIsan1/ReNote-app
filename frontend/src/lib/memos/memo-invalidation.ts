@@ -1,10 +1,26 @@
 type Change = { owner: string; ids: string[] }
-type Listener = (change: Change) => void
+type Listener = { owner: string; onChange?: (ids: string[]) => void }
 const listeners = new Set<Listener>()
 const name = "renote-memo-invalidation"
 
-function notify(change: Change) {
-  for (const listener of listeners) listener(change)
+// A remote tab may have no space to persist the guard. Record its notification
+// before updating React, even when the only consumer is an in-flight request.
+const pending = new Map<string, Map<string, number>>()
+
+export function pendingMemoInvalidations(owner: string) {
+  return pending.get(owner)
+}
+
+export function confirmMemoInvalidations(owner: string, saved: Map<string, number>) {
+  if (pending.get(owner) === saved) pending.delete(owner)
+}
+
+function notify({ owner, ids }: Change) {
+  const next = new Map(pending.get(owner))
+  const now = Date.now()
+  for (const id of ids) next.set(id, now)
+  pending.set(owner, next)
+  for (const listener of listeners) if (listener.owner === owner) listener.onChange?.(ids)
 }
 
 function openChannel() {
@@ -15,12 +31,14 @@ function openChannel() {
 
 let channel: BroadcastChannel | undefined
 
-export function subscribeMemoInvalidations(listener: Listener) {
+export function subscribeMemoInvalidations(owner: string, onChange?: Listener["onChange"]) {
+  const listener = { owner, onChange }
   listeners.add(listener)
   if (!channel) {
     channel = openChannel()
     if (channel) channel.onmessage = ({ data }) => {
-      if (typeof data?.owner === "string" && Array.isArray(data.ids)) notify(data)
+      if (Array.isArray(data?.ids) && data.ids.every((id: unknown) => typeof id === "string") &&
+          [...listeners].some(entry => entry.owner === data.owner)) notify(data)
     }
   }
   return () => {

@@ -45,7 +45,7 @@ function OwnedMemos({ owner }: { owner: string }) {
     setSaveError(null)
     try {
       const memo = await createMemo({ memo_text: memoText, mode: "quick" }, owner)
-      await commitMutation((items) => [memo, ...items.filter((item) => item.id !== memo.id)])
+      await commitMutation(memo ? (items) => [memo, ...items.filter((item) => item.id !== memo.id)] : null)
       setDraft("")
       setReadingId(null)
     } catch (error) {
@@ -97,7 +97,7 @@ function OwnedMemos({ owner }: { owner: string }) {
     <div className="mx-auto w-full max-w-[720px] px-4 py-6 sm:px-6 sm:py-8">
       {loadError && !more && (
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-md border border-status-failed/30 bg-status-failed/10 p-3 text-sm text-status-failed">
-          <p>{loadError}</p>
+          <p role="alert">{loadError}</p>
           <button
             className="action-secondary"
             onClick={() => void loadMemos()}

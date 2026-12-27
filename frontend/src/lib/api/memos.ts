@@ -51,19 +51,28 @@ export async function fetchQuickMemoPage(owner: string, q: string, cursor: strin
 }
 
 export async function fetchMemo(id: string, owner?: string): Promise<MemoRecord> {
-  const path = `/api/v1/memos/${id}`
-  const data = owner === undefined
-    ? await apiFetch<{ memo: MemoRecord }>(path, { cache: "no-store" })
-    : await apiFetchForOwner<{ memo: MemoRecord }>(path, owner, { cache: "no-store" })
+  const read = () => {
+    const path = `/api/v1/memos/${id}`
+    return owner === undefined
+      ? apiFetch<{ memo: MemoRecord }>(path, { cache: "no-store" })
+      : apiFetchForOwner<{ memo: MemoRecord }>(path, owner, { cache: "no-store" })
+  }
+  const data = await read().catch(error => {
+    // Retry a superseded detail once. Never replay the mutation.
+    if (error instanceof ApiException && error.error.code === "memo_invalidated") return read()
+    throw error
+  })
   return data.memo
 }
 
+// A successful write can return null when its body has since been protected.
+// Callers must reload the visible data, without submitting the write again.
 export async function createMemo(input: {
   memo_text: string
   mode: CreateMemoMode
   project_id?: string
   channel_ids?: number[]
-}, expectedOwnerId?: string): Promise<MemoRecord> {
+}, expectedOwnerId?: string): Promise<MemoRecord | null> {
   const body = JSON.stringify({ memo: input })
   const checkOwner = async (read: () => Promise<string | null>) => {
     const owner = await read()
@@ -74,12 +83,12 @@ export async function createMemo(input: {
     { method: "POST", path: "/api/v1/memos", body },
     (idempotencyKey, expectedUserId) =>
       expectedUserId
-        ? apiFetchForOwner<{ memo: MemoRecord }>("/api/v1/memos", expectedUserId, {
+        ? apiFetchForOwner<{ memo: MemoRecord | null }>("/api/v1/memos", expectedUserId, {
             method: "POST",
             body,
             headers: { "Idempotency-Key": idempotencyKey },
           })
-        : apiFetch<{ memo: MemoRecord }>("/api/v1/memos", {
+        : apiFetch<{ memo: MemoRecord | null }>("/api/v1/memos", {
             method: "POST",
             body,
             headers: { "Idempotency-Key": idempotencyKey },
@@ -100,12 +109,12 @@ export async function updateMemo(
     project_id?: string
   },
   owner?: string,
-): Promise<MemoRecord> {
+): Promise<MemoRecord | null> {
   const path = `/api/v1/memos/${id}`
   const body = JSON.stringify({ memo: input })
   const data = owner === undefined
-    ? await apiFetch<{ memo: MemoRecord }>(path, { method: "PATCH", body })
-    : await apiFetchForOwner<{ memo: MemoRecord }>(path, owner, { method: "PATCH", body })
+    ? await apiFetch<{ memo: MemoRecord | null }>(path, { method: "PATCH", body })
+    : await apiFetchForOwner<{ memo: MemoRecord | null }>(path, owner, { method: "PATCH", body })
   return data.memo
 }
 

@@ -1,4 +1,4 @@
-import { invalidateMemos } from "../memos/memo-invalidation.ts"
+import { confirmMemoInvalidations, invalidateMemos, pendingMemoInvalidations } from "../memos/memo-invalidation.ts"
 import { openDb, type OutboxItem } from "./outbox.ts"
 
 export const CACHE_NOTICE = "renote-offline-read"
@@ -116,11 +116,9 @@ function queryKey(owner: string, kind: Kind, path: string) {
 
 // This owner-scoped metadata contains only IDs and observation times. It is
 // cleared with the owner's snapshots, but is independent of label/body eviction.
-const pendingInvalidations = new Map<string, Map<string, number>>()
-
 function memoGuards(owner: string, rows: View[]) {
   const guards = new Map(rows.find(row => row.memoInvalidations)?.memoInvalidations)
-  for (const [id, at] of pendingInvalidations.get(owner) ?? []) {
+  for (const [id, at] of pendingMemoInvalidations(owner) ?? []) {
     guards.set(id, Math.max(guards.get(id) ?? 0, at))
   }
   return guards
@@ -155,13 +153,8 @@ export async function remember(owner: string, path: string, data: unknown, metho
   if (!remove && !Array.isArray(list) && !one) return
   const revoked = kind === "memos" ? records.filter(r => r.locked || r.protection_enabled).map(r => String(r.id)) : []
   if (kind === "memos" && remove && id) revoked.push(id)
-  if (revoked.length) {
-    const pending = new Map(pendingInvalidations.get(owner))
-    for (const key of revoked) pending.set(key, Date.now())
-    pendingInvalidations.set(owner, pending)
-    invalidateMemos(owner, revoked)
-  }
-  const pending = kind === "memos" ? pendingInvalidations.get(owner) : undefined
+  invalidateMemos(owner, revoked)
+  const pending = kind === "memos" ? pendingMemoInvalidations(owner) : undefined
   const purgePlaintext = ({ views, rows }: Pick<Stores, "views" | "rows">) => {
     if (!pending || stopped) return
     for (const row of rows) {
@@ -215,9 +208,9 @@ export async function remember(owner: string, path: string, data: unknown, metho
         }
         continue
       }
-      // A slower GET may carry a pre-protection body. Keep the newer label
-      // and also omit the stale row from the response delivered to the UI.
-      if (guards && read && !record?.locked && (invalidated(guards, String(raw.id), started) ||
+      // A write can succeed before protection and return afterwards. Its body
+      // is just as stale as a delayed read, even though the write succeeded.
+      if (guards && !record?.locked && (invalidated(guards, String(raw.id), started) ||
           (old && old.savedAt >= started && (!old.record || old.record.locked)))) {
         staleMemos.add(String(raw.id))
         if (old?.record) ids.push(old.record.id)
@@ -279,8 +272,10 @@ export async function remember(owner: string, path: string, data: unknown, metho
       throw retryError
     })
   })
-  if (pending && pendingInvalidations.get(owner) === pending) pendingInvalidations.delete(owner)
-  if (staleMemos.size && Array.isArray(list)) return records.filter(row => !staleMemos.has(String(row.id)))
+  if (pending) confirmMemoInvalidations(owner, pending)
+  // undefined preserves the original response. A null single memo explicitly
+  // withholds the body without turning a successful mutation into a retry.
+  if (staleMemos.size) return Array.isArray(list) ? records.filter(row => !staleMemos.has(String(row.id))) : null
 }
 
 function overlay(record: RecordData, kind: Kind, items: OutboxItem[]): RecordData {

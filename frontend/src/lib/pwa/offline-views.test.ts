@@ -289,3 +289,15 @@ test("a persistent quota error still removes the old body before a safe re-fetch
   assert.deepEqual(await remember(owner, path, { memos: [old] }, "GET", 1), [])
   assert.doesNotMatch(await rawCache(), /old private text/)
 })
+
+for (const method of ["POST", "PATCH", "GET"]) {
+  test(`an older memo ${method} cannot restore a single protected body`, async () => {
+    const path = "/api/v1/memos"
+    const memo = { id: "71", memo_text: "pre-lock text", status: "stored" }
+    await remember(owner, path, { memos: [{ id: "71", locked: true, protection_label: "protected" }] })
+    const result = await remember(owner, method === "POST" ? path : path + "/71", { memo }, method, 1)
+    assert.doesNotMatch(await rawCache(), /pre-lock text/)
+    assert.equal((await readViews(owner, "memos")).results[0]?.protection_label, "protected")
+    assert.equal(result, null)
+  })
+}

@@ -205,7 +205,7 @@ function OwnedQuickMemoDialog({ onClose, projectId, projectName, owner }: Dialog
     const clearSentText = () => setText((current) => (current.trim() === memoText ? "" : current))
     try {
       const created = await createMemo({ memo_text: memoText, mode: "quick", ...(projectId ? { project_id: projectId } : {}) }, owner)
-      await commitMutation(current => [created, ...current.filter(memo => memo.id !== created.id)])
+      await commitMutation(created ? current => [created, ...current.filter(memo => memo.id !== created.id)] : null)
       clearSentText()
       setQueuedNotice(null)
       textareaRef.current?.focus()

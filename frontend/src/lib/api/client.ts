@@ -1,3 +1,4 @@
+import { subscribeMemoInvalidations } from "@/lib/memos/memo-invalidation"
 import { matchView, notifyViewRead, readCachedResponse, remember } from "@/lib/pwa/offline-views"
 import { isQueueableSendFailure } from "@/lib/pwa/outbox"
 import { createSupabaseBrowserClient } from "@/lib/supabase/client"
@@ -288,7 +289,9 @@ export function isSessionMismatchError(error: unknown): boolean {
 // never diverge across a cache-expiry or account-switch boundary. A mismatch
 // throws session_mismatch before any fetch: callers must keep their data.
 export async function apiFetchForOwner<T>(path: string, owner: string, init?: RequestInit, networkOnly = false): Promise<T> {
-  if (typeof indexedDB === "undefined" || !matchView(path)) return apiFetchLiveForOwner(path, owner, init)
+  const target = matchView(path)
+  if (typeof indexedDB === "undefined" || !target) return apiFetchLiveForOwner(path, owner, init)
+  const unsubscribe = target.kind === "memos" ? subscribeMemoInvalidations(owner) : undefined
   const method = init?.method ?? "GET"
   const started = Date.now()
   const assertOwner = async () => {
@@ -300,13 +303,18 @@ export async function apiFetchForOwner<T>(path: string, owner: string, init?: Re
     const data = await apiFetchLiveForOwner<T>(path, owner, init)
     await assertOwner()
     const filtered = await remember(owner, path, data, method, started).catch(() => {
-      // When even the protection metadata is unreadable, never pass a possibly
-      // stale body through the cache error path. Mutations still acknowledge success.
-      if (data && typeof data === "object" && "memos" in data && Array.isArray(data.memos)) {
-        return data.memos.filter(row => row.locked || row.protection_enabled)
-      }
+      if (target.kind !== "memos" || !data || typeof data !== "object") return
+      const rows = "memos" in data && Array.isArray(data.memos) ? data.memos : "memo" in data ? [data.memo] : []
+      if (!rows.some(row => row && !row.locked)) return
+      if (method !== "GET" && target.action !== "search") return null
+      // Never turn a storage failure into a legitimate zero or an offline hit.
+      throw new ApiException(0, { code: "memo_cache_unavailable", message: "メモの保護状態を確認できませんでした。" })
     })
     await assertOwner()
+    if (filtered === null) {
+      if (method === "GET") throw new ApiException(409, { code: "memo_invalidated", message: "メモの保護状態が変わりました。" })
+      return { ...data, memo: null }
+    }
     if (method === "GET" && !networkOnly) notifyViewRead(path, null)
     return filtered ? { ...data, memos: filtered } : data
   } catch (error) {
@@ -319,6 +327,8 @@ export async function apiFetchForOwner<T>(path: string, owner: string, init?: Re
     await assertOwner()
     notifyViewRead(path, cached.savedAt)
     return cached.data as T
+  } finally {
+    unsubscribe?.()
   }
 }
 

@@ -30,9 +30,8 @@ export function useMemoPages(owner: string) {
 
   const invalidated = useRef(new Set<string>())
 
-  useEffect(() => subscribeMemoInvalidations(change => {
-    if (change.owner !== owner) return
-    const ids = new Set(change.ids)
+  useEffect(() => subscribeMemoInvalidations(owner, changed => {
+    const ids = new Set(changed)
     if (inFlight.current) for (const id of ids) invalidated.current.add(id)
     setList(old => old.owner === owner ? {
       ...old, items: old.items.filter(item => !ids.has(item.id) || item.protection_enabled || item.locked),
@@ -81,6 +80,11 @@ export function useMemoPages(owner: string) {
     } catch (reason) {
       if (signal.aborted) return
       if (!await verifyOwner(reason) || signal.aborted) return
+      if (reason instanceof ApiException && reason.error.code === "memo_cache_unavailable") {
+        setList(empty)
+        setError(reason.message)
+        return
+      }
       const denied = reason instanceof ApiException && [401, 403, 404].includes(reason.status)
       setList(old => !denied && old.query === query ? old : empty)
       setError(previous ? "追加のメモを読み込めませんでした。" : "メモを読み込めませんでした。接続を確認してください。")
@@ -107,8 +111,13 @@ export function useMemoPages(owner: string) {
 
   // Preserve the cursor when editing an already loaded page. If a request
   // overlapped the mutation, replace it with a fresh read instead of reviving a deletion.
-  const commitMutation = async (change: (items: MemoRecord[]) => MemoRecord[]) => {
+  const commitMutation = async (change: ((items: MemoRecord[]) => MemoRecord[]) | null) => {
     if (!await verifyOwner()) return
+    if (!change) {
+      // The write succeeded. Clear the sent input even if the refetch stalls.
+      void latestRead.current?.()
+      return
+    }
     setList(old => old.owner === owner ? { ...old, items: change(old.items) } : old)
     if (!list.owner || inFlight.current) void latestRead.current?.()
   }

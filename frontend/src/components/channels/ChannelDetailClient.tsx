@@ -129,7 +129,7 @@ function ChannelDetail({ slug }: { slug: string }) {
         mode: "quick",
         channel_ids: [channel.id],
       })
-      setMemos((items) => [memo, ...items])
+      if (memo) setMemos((items) => [memo, ...items])
       setChannel((current) => current && { ...current, memo_count: current.memo_count + 1 })
       setComposerText("")
     } catch (postError) {
