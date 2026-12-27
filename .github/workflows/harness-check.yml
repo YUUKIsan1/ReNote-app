@@ -32,6 +32,8 @@ jobs:
         run: bin/check
       - name: Lint frontend with no warnings
         run: pnpm -C frontend lint --max-warnings=0
+      - name: Check landing interactions and client navigation in Japanese and English
+        run: pnpm -C frontend test:landing
       - name: Check Workers-only frontend API routing
         run: pnpm -C frontend test:api-routing
       - name: Check authentication forms and Bot OAuth account confirmation

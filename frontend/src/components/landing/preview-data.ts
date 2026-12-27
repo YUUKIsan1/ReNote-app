@@ -1,0 +1,36 @@
+export const samples = {
+  ja: {
+    project: "山と光の写真集", title: "夜明けの稜線", saved: "保存済み", search: "全体検索",
+    nav: ["ホーム", "プロジェクト", "カレンダー", "ジャーナル", "チャンネル"],
+    recent: "最近開いた項目", files: ["夜明けの稜線", "撮影スケジュール", "写真展の準備"],
+    scene: "第一章　光のはじまり", draft: "午前五時。尾根の向こうで、雲がほどけていく。風がやむのを待って、一枚目のシャッターを切った。",
+    before: "山の向こうに朝日が昇る。", after: "光が、山の輪郭をなぞる。", history: "変更履歴", diff: "現在との差分",
+    restore: "この版に戻す", manual: "手動", revised: "この版を表示中", undo: "現在の版に戻る",
+    shared: "共有中 · 2人", week: "6月8日 – 14日", dates: ["月", "火", "水", "木", "金", "土", "日"],
+    plans: ["写真選び", "原稿確認", "写真散歩"], event: "朝の写真散歩", date: "6月13日（土） 09:00", place: "こもれび公園", seats: "残り 3 席", capacity: "定員 12 人", add: "カレンダーに追加",
+    period: ["週次", "月次"], totals: ["完了タスク", "集中時間", "記録日数"], time: "8時間", days: "5日", convert: "Document にする", activity: "記録のヒートマップ",
+    intention: "扉の写真を選ぶ", members: "集中中のメンバー", people: [["アオ", "写真展の案内を書く"], ["リン", "表紙のラフを描く"]],
+    log: "25分集中完了：写真を整理する", timeline: "タイムライン", note: "候補を12枚に絞れた。",
+    query: "写真", types: ["すべて", "ドキュメント", "タスク", "メモ"], matches: [["山と光の", "集"], ["扉の", "を選ぶ"]],
+    locked: "制作ノート", unlock: "認証アプリ（2FA）でロック解除", protected: "保護中",
+    ai: ["依頼", "下書き", "承認"], synced: "同期済み", recentQuery: "最近の検索",
+  },
+  en: {
+    project: "Light on the Peaks", title: "Ridges at dawn", saved: "Saved", search: "Search workspace",
+    nav: ["Home", "Projects", "Calendar", "Journal", "Channels"],
+    recent: "Recently opened", files: ["Ridges at dawn", "Shoot schedule", "Exhibit checklist"],
+    scene: "Chapter one · First light", draft: "Five in the morning. Clouds unravel beyond the pass. I wait for the wind to settle before taking the first shot.",
+    before: "The sun rises behind the hills.", after: "Light traces the ridgeline.", history: "Version history", diff: "Changes since this version",
+    restore: "Restore this version", manual: "Manual", revised: "Viewing this version", undo: "Back to current version",
+    shared: "Shared · 2 people", week: "June 8 – 14", dates: ["M", "T", "W", "T", "F", "S", "S"],
+    plans: ["Select photos", "Edit draft", "Photo walk"], event: "Morning photo walk", date: "Sat, Jun 13 · 09:00", place: "Canopy Park", seats: "3 seats left", capacity: "12 seats", add: "Add to calendar",
+    period: ["Weekly", "Monthly"], totals: ["Tasks done", "Focus time", "Days logged"], time: "8h", days: "5 days", convert: "Make a document", activity: "Journal activity",
+    intention: "Choose an opening photo", members: "In focus", people: [["Ao", "Write the exhibit guide"], ["Rin", "Sketch cover options"]],
+    log: "25 min completed · Sort photos", timeline: "Timeline", note: "Narrowed it down to 12 shots.",
+    query: "photo", types: ["All", "Documents", "Tasks", "Memos"], matches: [["Mountain ", " book"], ["Choose an opening ", ""]],
+    locked: "Studio notes", unlock: "Unlock with authenticator (2FA)", protected: "Protected",
+    ai: ["Request", "Draft", "Approve"], synced: "Synced", recentQuery: "Recent searches",
+  },
+}
+
+export type Sample = typeof samples[keyof typeof samples]
