@@ -13,13 +13,21 @@ const { Window } = req("happy-dom")
 const directory = mkdtempSync(join(tmpdir(), "renote-project-timeline-"))
 const outfile = join(directory, "fixture.cjs")
 const mocks = {
+  "@heroui/react/drawer": `
+    const group = ({ children }) => children
+    export const Drawer = Object.assign(group, {
+      Trigger: group, Backdrop: group, Content: group, Dialog: group, Header: group,
+      Heading: group, Body: group, Handle: () => null, CloseTrigger: () => null,
+    })
+  `,
+  "@/lib/supabase/client": "export const createSupabaseBrowserClient=()=>({auth:{onAuthStateChange:()=>({data:{subscription:{unsubscribe(){}}}})}})",
   "next/link": "import React from 'react';export default function Link({children,href,...props}){return React.createElement('a',{...props,href,onClick:e=>{e.preventDefault();globalThis.__listFixture.navigate(href)}},children)}",
-  "next/navigation": "export const useSearchParams=()=>globalThis.__listFixture.params;export const useRouter=()=>({push:href=>globalThis.__listFixture.pushes.push(href)})",
+  "next/navigation": "export const usePathname=()=>'/projects';export const useSearchParams=()=>globalThis.__listFixture.params;export const useRouter=()=>({push:href=>globalThis.__listFixture.pushes.push(href)})",
   "@/lib/api/client": "export const apiFetch=(...args)=>globalThis.__listFixture.request(...args);export const apiFetchForOwner=(path,owner,init)=>globalThis.__listFixture.request(path,init,owner);export const readFreshBrowserSessionUserId=async()=>globalThis.__listFixture.readOwner();export class ApiException extends Error{constructor(status,error){super(error.message);this.status=status;this.error=error}};export const readPersistedBrowserSessionUserId=readFreshBrowserSessionUserId;export const isSessionMismatchError=()=>false;",
 }
 await build({
   absWorkingDir: frontend, outfile, platform: "node", format: "cjs", bundle: true, logLevel: "silent",
-  stdin: { contents: "export{ApiException}from'@/lib/api/client';export{OUTBOX_FLUSHED_EVENT,flushUserOutbox,abortOutboxFlush}from'./src/lib/pwa/outbox-sync';export{queuePatch}from'./src/lib/pwa/offline-views';export{listOutbox,removeOutbox,markOutboxFailed}from'./src/lib/pwa/outbox';export{act,createElement}from'react';export{createRoot}from'react-dom/client';export{ProjectHomeClient}from'./src/components/projects/ProjectHomeClient';export{deleteProject}from'./src/lib/api/projects';export{clearDeletedProjects}from'./src/lib/projects/deleted-projects';export{clearCreatedProjects}from'./src/lib/projects/created-projects'", resolveDir: frontend, loader: "tsx" },
+  stdin: { contents: "export{ApiException}from'@/lib/api/client';export{OUTBOX_FLUSHED_EVENT,flushUserOutbox,abortOutboxFlush}from'./src/lib/pwa/outbox-sync';export{queuePatch}from'./src/lib/pwa/offline-views';export{OutboxStatusBar}from'./src/components/common/OutboxStatusBar';export{flushOutbox}from'./src/lib/pwa/outbox-flush';export{listOutbox,removeOutbox,updateFailedOutbox,markOutboxFailed}from'./src/lib/pwa/outbox';export{act,createElement}from'react';export{createRoot}from'react-dom/client';export{ProjectHomeClient}from'./src/components/projects/ProjectHomeClient';export{deleteProject}from'./src/lib/api/projects';export{clearDeletedProjects}from'./src/lib/projects/deleted-projects';export{clearCreatedProjects}from'./src/lib/projects/created-projects'", resolveDir: frontend, loader: "tsx" },
   plugins: [{ name: "project-list-boundaries", setup(b) {
     b.onResolve({ filter: /^(?:react|react-dom)(?:\/.*)?$/ }, a => ({ path: req.resolve(a.path), external: true }))
     b.onResolve({ filter: /.*/ }, a => Object.hasOwn(mocks, a.path) ? { path: a.path, namespace: "mock" } : undefined)
@@ -31,7 +39,7 @@ for (const name of ["document", "navigator", "HTMLElement", "Element", "Node", "
   Object.defineProperty(globalThis, name, { configurable: true, value: win[name] })
 Object.defineProperty(globalThis, "window", { configurable: true, value: win })
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
-const { ApiException, OUTBOX_FLUSHED_EVENT, flushUserOutbox, queuePatch, listOutbox, removeOutbox, markOutboxFailed, act, createElement, createRoot, ProjectHomeClient, clearDeletedProjects, clearCreatedProjects } = createRequire(import.meta.url)(outfile)
+const { ApiException, OutboxStatusBar, OUTBOX_FLUSHED_EVENT, flushUserOutbox, queuePatch, listOutbox, removeOutbox, updateFailedOutbox, markOutboxFailed, act, createElement, createRoot, ProjectHomeClient, clearDeletedProjects, clearCreatedProjects } = createRequire(import.meta.url)(outfile)
 after(() => { stop(); win.happyDOM.close(); rmSync(directory, { recursive: true, force: true }) })
 const sample = (id, name, total, completed, date = null) => ({ id, name, total_task_count: total, completed_task_count: completed, nearest_scheduled_at: date })
 const samples = () => [sample("41", "SNS運用", 6, 2, "2026-11-23T03:00:00Z"), sample("42", "公開を終える", 2, 2), sample("43", "TaskのないProject", 0, 0)]
@@ -387,6 +395,106 @@ for (const lock of ["Web Locks", "IndexedDB"]) {
   }
 }
 
+test("other tabs invalidate deadlines before removal and refresh their outbox after commit", async t => {
+  useOutbox(t)
+  useSharedLock(t, "Web Locks")
+  const owner = "fixture-owner"
+  await queueTransition("1", null)
+  const events = []
+  // happy-dom caches bound methods on the first access to a storage object.
+  t.mock.getter(win, "localStorage", () => ({
+    setItem: (key, value) => { events.push([key, value]) },
+    removeItem: key => { events.push(["remove", key]) },
+  }))
+  await flushUserOutbox({
+    readUserId: async () => owner,
+    store: {
+      list: () => listOutbox(owner), markFailed: markOutboxFailed,
+      remove: async (id, key) => {
+        await removeOutbox(id, key)
+        events.push("committed")
+      },
+    },
+    send: async () => ({ ok: true }),
+  })
+  assert.deepEqual(events, [
+    ["renote:task-deadline-synced", "1"], ["remove", "renote:task-deadline-synced"],
+    "committed",
+    [OUTBOX_FLUSHED_EVENT, "1"], ["remove", OUTBOX_FLUSHED_EVENT],
+  ])
+})
+
+// A second tab drains the shared queue without sending its window events
+// to the tab that still has the previous failure open.
+for (const deadline of [new Date(2026, 11, 30, 16, 45).toISOString(), null]) {
+  test(`a stale delete cannot unblock a timeline edit while retrying a deadline ${deadline ? "change" : "clear"}`, async t => {
+    useOutbox(t)
+    const owner = "fixture-owner"
+    await queueTransition("1", deadline)
+    const [row] = await listOutbox(owner)
+    await markOutboxFailed(row.id, "not_found", row.idempotencyKey)
+    const [failure] = await listOutbox(owner)
+    const f = await fixture(t, s => { s.tasks = [sampleTask("1")] })
+    const bar = document.body.appendChild(document.createElement("div"))
+    const root = createRoot(bar)
+    t.after(async () => { await act(() => root.unmount()); bar.remove() })
+    const waitForBar = async pattern => {
+      for (let i = 0; i < 100 && !pattern.test(bar.textContent); i++)
+        await act(async () => { await new Promise(resolve => setImmediate(resolve)) })
+      assert.match(bar.textContent, pattern)
+    }
+    await act(() => root.render(createElement(OutboxStatusBar, { placement: "inline" })))
+    await waitForBar(/削除/)
+    const discard = () => [...bar.querySelectorAll("button")].find(button => button.textContent === "削除")
+    assert.ok(discard())
+
+    const sender = anotherTab()
+    assert.equal(await sender.updateFailedOutbox(failure, "retry"), true)
+    const started = Promise.withResolvers(), release = Promise.withResolvers()
+    const retry = sender.flushOutbox({
+      list: () => sender.listOutbox(owner), remove: sender.removeOutbox, markFailed: sender.markOutboxFailed,
+    }, async item => {
+      started.resolve()
+      await release.promise
+      f.state.tasks = [sampleTask("1", "in_progress", JSON.parse(item.body).scheduled_at)]
+      return { ok: true }
+    })
+    try {
+      await started.promise
+      await act(() => discard().click())
+      await waitForBar(/送信待ち 1件/)
+      assert.equal(discard(), undefined)
+      assert.equal((await listOutbox(owner)).length, 1)
+      await f.click('[data-task-id="1"]')
+      await tryPlusDay(f)
+      assert.equal(timelineWrites(f).length, 0)
+      assert.match(panel(f).textContent, /同期/)
+    } finally {
+      release.resolve()
+      await retry
+    }
+    assert.deepEqual(await listOutbox(owner), [])
+    await act(async () => {
+      for (const key of ["renote:task-deadline-synced", OUTBOX_FLUSHED_EVENT])
+        win.dispatchEvent(new win.StorageEvent("storage", { key, newValue: "1" }))
+    })
+    await waitForBar(/^$/)
+    assert.equal(panel(f), null)
+    await f.click('[data-task-id="1"]')
+    f.state.respond = async (_path, init) => {
+      f.state.tasks = [sampleTask("1", "in_progress", JSON.parse(init.body).task.scheduled_at)]
+      return { task: f.state.tasks[0] }
+    }
+    await tryPlusDay(f)
+    assert.match(panel(f).textContent, /期限を保存しました/)
+    assert.equal(timelineWrites(f).length, 1)
+    const saved = f.state.tasks[0].scheduled_at
+    assert.notEqual(saved, deadline)
+    await sender.flushUserOutbox()
+    assert.equal(f.state.tasks[0].scheduled_at, saved)
+  })
+}
+
 test("a waiting tab rechecks the owner before reading the queue", async t => {
   useOutbox(t)
   await queueTransition("1", null)
@@ -508,7 +616,8 @@ test("a conflicted deadline stays guarded until its queued change is discarded",
   await f.click('[data-task-id="1"]')
   await tryPlusDay(f)
   assert.equal(timelineWrites(f).length, 0)
-  await removeOutbox(queued.id, queued.idempotencyKey)
+  const [conflict] = await listOutbox("fixture-owner")
+  assert.equal(await updateFailedOutbox(conflict, "discard"), true)
   await tryPlusDay(f)
   assert.equal(timelineWrites(f).length, 1)
   assert.match(panel(f).textContent, /期限を保存しました/)

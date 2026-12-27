@@ -63,11 +63,11 @@ export async function hasPendingTaskDeadline(owner: string, taskId: string) {
 export const TASK_DEADLINE_SYNCED_KEY = "renote:task-deadline-synced"
 
 // Other tabs share the outbox but do not receive this window's flush event.
-// Signal before removing the row, without putting task or user data in storage.
-function notifyOtherTabsOfDeadlineSync() {
+// Send only a marker, never task or user data.
+function notifyOtherTabs(key: string) {
   try {
-    window.localStorage.setItem(TASK_DEADLINE_SYNCED_KEY, "1")
-    window.localStorage.removeItem(TASK_DEADLINE_SYNCED_KEY)
+    window.localStorage.setItem(key, "1")
+    window.localStorage.removeItem(key)
   } catch {
     // Disabled storage must not cause a successful PATCH to be replayed.
   }
@@ -208,7 +208,8 @@ export async function flushUserOutbox(deps: FlushUserOutboxDeps = {}): Promise<v
       notifyOutboxChanged()
       try {
         const result = await baseSend(item)
-        if (result.ok && taskId) notifyOtherTabsOfDeadlineSync()
+        // Invalidate stale editors before removing the deadline guard.
+        if (result.ok && taskId) notifyOtherTabs(TASK_DEADLINE_SYNCED_KEY)
         return result
       } finally {
         sendingOutboxId = null
@@ -225,6 +226,8 @@ export async function flushUserOutbox(deps: FlushUserOutboxDeps = {}): Promise<v
       if (!(await stillOwner())) return
       const result = await flushOutbox(store, send, async item => item.userId === userId && stillOwner())
       if (result.sent > 0 || result.failed > 0) {
+        // Other tabs can now read the committed queue, including failed retries.
+        notifyOtherTabs(OUTBOX_FLUSHED_EVENT)
         window.dispatchEvent(new CustomEvent(OUTBOX_FLUSHED_EVENT, { detail: result }))
       }
     })

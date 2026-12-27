@@ -155,21 +155,31 @@ export async function markOutboxFailed(id: number, error: string, key?: string):
   }
 }
 
-// Re-queue a failed item so the next flush sends it again.
-export async function clearOutboxFailed(id: number): Promise<void> {
+// A stale failure drawer must not delete a retry in another tab. Retrying
+// preserves the idempotency key, so check the failure in the write transaction.
+export async function updateFailedOutbox(item: OutboxItem, action: "retry" | "discard"): Promise<boolean> {
   const db = await openDb()
+  let changed = false
   try {
-    await txMutate(db, (store) => {
-      const get = store.get(id)
+    await txMutate(db, store => {
+      const get = store.get(item.id)
       get.onsuccess = () => {
-        if (get.result && !get.result.conflict) {
-          const next = { ...(get.result as OutboxItem) }
-          delete next.failedAt
-          delete next.lastError
-          store.put(next)
+        const current: OutboxItem | undefined = get.result
+        if (!current || current.userId !== item.userId || current.idempotencyKey !== item.idempotencyKey ||
+            current.failedAt == null || current.failedAt !== item.failedAt || current.conflict !== item.conflict) return
+        if (action === "discard") {
+          store.delete(current.id)
+        } else {
+          // Conflicts require an explicit rebase against the latest version.
+          if (current.conflict) return
+          delete current.failedAt
+          delete current.lastError
+          store.put(current)
         }
+        changed = true
       }
     })
+    return changed
   } finally {
     db.close()
   }
@@ -226,6 +236,7 @@ export async function sendOrQueue<T>(
   }
 }
 
+// Acknowledge a successful send. Manual discards must use updateFailedOutbox.
 export async function removeOutbox(id: number, key?: string): Promise<void> {
   const db = await openDb()
   try {
