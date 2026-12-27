@@ -14,11 +14,24 @@ import {
   X,
 } from "lucide-react"
 import { Drawer } from "@heroui/react/drawer"
-import { createTask, type CreateTaskInput } from "@/lib/api/tasks"
+import type { CreateTaskInput } from "@/lib/api/tasks"
+import {
+  failureFor,
+  forgetFailure,
+  pendingSaveFor,
+  rememberFailure,
+  saveTask,
+  taskInputIssue,
+  taskSaveError,
+  type FailedSave,
+  type PendingSave,
+  type PreviousSave,
+} from "@/lib/tasks/create-save"
 import { QueuedOfflineError } from "@/lib/pwa/outbox"
 import { taskPostCreatePath } from "@/lib/tasks/post-create-navigation"
 import { SIMPLE_TASK_CREATE, simpleTaskCreatePayload } from "@/lib/tasks/simple-create"
 import {
+  clearEmptyTaskDraft,
   emptyTaskCreateDraft,
   ensureTaskDraftEpoch,
   isTaskCreateDraftDirty,
@@ -32,52 +45,9 @@ import { parseProjectView, projectViewPath } from "@/lib/projects/project-view"
 import { TaskCreateStatus, taskCreateStatusMismatch, useTaskCreateStatus } from "@/components/tasks/TaskCreateStatus"
 import type { ProjectStatusOption, Task } from "@/types/task"
 
-// Only live requests survive client-side navigation. Reloading cannot
-// leave an orphaned "submitting" flag in sessionStorage.
-type PendingSave = {
-  version: TaskDraftVersion
-  editedKey?: string
-  input: CreateTaskInput
-  request: Promise<Task>
-}
-const pendingSaves = new Set<PendingSave>()
-
-function pendingSaveFor(version: TaskDraftVersion | undefined, includeEdits = false) {
-  if (!version) return
-  const saves = [...pendingSaves]
-  return saves.find(save => save.version.key === version.key)
-    ?? (includeEdits ? saves.find(save => save.editedKey === version.key) : undefined)
-}
-
-async function saveTask(input: CreateTaskInput, owner: string, version?: TaskDraftVersion, editedKey?: string) {
-  const request = createTask(input, owner)
-  if (!version) return request
-
-  const pending: PendingSave = { version, editedKey, input, request }
-  pendingSaves.add(pending)
-  try {
-    const task = await request
-    pending.version.clear()
-    return task
-  } catch (error) {
-    if (error instanceof QueuedOfflineError) pending.version.clear()
-    throw error
-  } finally {
-    pendingSaves.delete(pending)
-  }
-}
-
 function sameTask(first: CreateTaskInput, second: CreateTaskInput) {
   // Both snapshots are built by the same payload builder, in the same field order.
   return JSON.stringify(first) === JSON.stringify(second)
-}
-
-type PreviousSave =
-  | { state: "failed" | "retrying" | "retryFailed"; input: CreateTaskInput; version: TaskDraftVersion }
-  | { state: "saved" | "queued" }
-
-function taskSaveError(error: unknown) {
-  return error instanceof Error && error.message ? error.message : "作業を作成できませんでした"
 }
 
 export function NewTaskClient({
@@ -158,23 +128,28 @@ export function NewTaskClient({
       version.current = restored
       // Only legacy drafts need their first version assigned on hydration.
       skipWrite.current = !!restored
-      const pending = pendingSaveFor(restored, true)
-      if (!pending) return
+      const pending = pendingSaveFor(restored)
+      if (!pending) {
+        setPrevious(failureFor(restored))
+        return
+      }
 
       resumed.current = pending
-      setResumingSave(pending.version.key === restored?.key)
-      const finish = (message: string | null) => {
+      setResumingSave(true)
+      const finish = (failure?: { error: unknown }) => {
         if (!active || taskDraftEpoch() !== epoch) return
         resumed.current = undefined
         setResumingSave(false)
         // Keep the next draft and its focus. A failure still belongs to
         // this owner, login epoch and project even after the user edits.
         if (version.current?.key !== pending.version.key) {
-          if (message !== null) setPrevious({ state: "failed", input: pending.input, version: pending.version })
+          if (failure) setPrevious({
+            state: "failed", input: pending.input, version: pending.version, issue: taskInputIssue(failure.error),
+          })
           return
         }
-        if (message !== null) {
-          setError(message)
+        if (failure) {
+          setError(taskSaveError(failure.error))
           return
         }
         version.current = undefined
@@ -182,8 +157,8 @@ export function NewTaskClient({
         populate(emptyTaskCreateDraft(fixedProjectId))
       }
       void pending.request.then(
-        () => finish(null),
-        error => finish(error instanceof QueuedOfflineError ? null : taskSaveError(error)),
+        () => finish(),
+        error => finish(error instanceof QueuedOfflineError ? undefined : { error }),
       )
     })
 
@@ -205,10 +180,16 @@ export function NewTaskClient({
   // Compare exactly what would be sent. In particular, adding an empty
   // checklist row changes the controls but not the request.
   const matchesRequest = useEffectEvent((pending: PendingSave) => sameTask(input, pending.input))
-  const editingPrevious = previous && "input" in previous && sameTask(input, previous.input)
+  const failed = previous && "input" in previous ? previous : undefined
+  const corrected = failed && correctedTask(failed)
+  const editingPrevious = !!corrected && sameTask(input, corrected)
+  // The user may keep editing, but leaving on a second successful submit
+  // would take away the only place to resolve the first failure.
+  const holdNext = resumingSave || (!!failed && !editingPrevious)
 
   // Changing the return destination alone is not an edit.
   const draftView = useEffectEvent(() => returnView)
+  const hasUnresolvedSave = useEffectEvent(() => !!failed || resumingSave)
   useLayoutEffect(() => {
     if (draftEpoch === undefined) return
     if (skipWrite.current) {
@@ -234,6 +215,7 @@ export function NewTaskClient({
       owner,
       undefined,
       draftEpoch,
+      hasUnresolvedSave(),
     )
     // A later remount of the edited draft still needs failure notifications.
     // Only a return to the submitted values makes it the version to clear.
@@ -241,7 +223,6 @@ export function NewTaskClient({
       pending.editedKey = unchanged ? undefined : version.current?.key
       if (unchanged && version.current) pending.version = version.current
     }
-    setResumingSave(!!unchanged)
   }, [
     draftEpoch,
     checklistRows,
@@ -256,6 +237,14 @@ export function NewTaskClient({
     timeBudgetMinutes,
     title,
   ])
+
+  // A write invalidates the prior revision, so re-associate an unresolved
+  // failure after edits. Discard and account changes clear the association.
+  useLayoutEffect(() => {
+    if (failed && !retrying && version.current && draftEpoch === taskDraftEpoch()) {
+      rememberFailure(version.current.key, failed)
+    }
+  })
 
   function normalizedLabels() {
     const pendingLabel = labelDraft.trim().slice(0, 24)
@@ -282,8 +271,11 @@ export function NewTaskClient({
     const isCurrent = () => draftEpoch === null || draftEpoch === taskDraftEpoch()
     if (!isCurrent()) return
     const submitted = version.current
-    if (resumingSave || pendingSaveFor(submitted)) return
-    if (editingPrevious) setPrevious(undefined)
+    if (holdNext || pendingSaveFor(submitted)) return
+    if (editingPrevious) {
+      forgetFailure()
+      setPrevious(undefined)
+    }
     saveInFlight.current = true
     setSubmitting(true)
     setError(null)
@@ -313,16 +305,27 @@ export function NewTaskClient({
     }
   }
 
+  function discardPrevious() {
+    if (saveInFlight.current || draftEpoch !== taskDraftEpoch()) return
+    forgetFailure()
+    clearEmptyTaskDraft(version.current?.key)
+    setPrevious(undefined)
+  }
+
   async function retryPrevious() {
-    if (!previous || !("input" in previous) || editingPrevious || saveInFlight.current || draftEpoch !== taskDraftEpoch()) return
+    if (!failed || editingPrevious || saveInFlight.current || draftEpoch !== taskDraftEpoch()) return
+    const retry = correctedTask(failed)
+    if (!retry) return
     saveInFlight.current = true
-    setPrevious({ ...previous, state: "retrying" })
+    forgetFailure()
+    setPrevious({ ...failed, state: "retrying" })
     let result: PreviousSave
     try {
-      await saveTask(previous.input, owner, previous.version, version.current?.key)
+      await saveTask(retry, owner, failed.version, version.current?.key)
       result = { state: "saved" }
     } catch (error) {
-      result = error instanceof QueuedOfflineError ? { state: "queued" } : { ...previous, state: "retryFailed" }
+      result = error instanceof QueuedOfflineError ? { state: "queued" }
+        : { ...failed, state: "retryFailed", input: retry, issue: taskInputIssue(error) }
     }
     if (!saveInFlight.current || draftEpoch !== taskDraftEpoch()) return
     saveInFlight.current = false
@@ -385,22 +388,25 @@ export function NewTaskClient({
                   </div></details>
                 </fieldset>
               </Drawer.Body>
-              {editingPrevious ? (
-                <p className="px-4 py-2 text-sm text-status-failed" role="alert">
-                  先ほど追加できなかったタスクと同じ内容です。「タスクを追加する」で再試行できます。
-                </p>
-              ) : previous && (
-                <PreviousTaskNotice save={previous} disabled={locked} onRetry={retryPrevious} />
+              {previous && (
+                <PreviousTaskNotice
+                  save={previous}
+                  disabled={locked}
+                  editingPrevious={editingPrevious}
+                  onChange={setPrevious}
+                  onDiscard={discardPrevious}
+                  onRetry={retryPrevious}
+                />
               )}
               <Drawer.Footer className="shrink-0 border-t border-border-default bg-card p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
                 <button
                   aria-busy={saving}
                   data-glass-host=""
                   className="action-primary glass-action w-full"
-                  disabled={saving || retrying || !draftHydrated || !valid || !title.trim()}
+                  disabled={locked || holdNext || !draftHydrated || !valid || !title.trim()}
                   type="submit"
                 >
-                  <ActionGlass /><ActionLabel busy={saving} pendingText="追加中…" icon={<Save aria-hidden className="h-4 w-4" />}>タスクを追加する</ActionLabel>
+                  <ActionGlass /><ActionLabel busy={saving} pendingText={resumingSave ? "先ほどのタスクを追加中…" : "追加中…"} icon={<Save aria-hidden className="h-4 w-4" />}>タスクを追加する</ActionLabel>
                 </button>
               </Drawer.Footer>
             </form>
@@ -411,9 +417,24 @@ export function NewTaskClient({
   )
 }
 
-function PreviousTaskNotice({ save, disabled, onRetry }: {
+function correctedTask({ input, issue }: FailedSave): CreateTaskInput | null {
+  if (issue?.field === "link") {
+    const url = input.external_url?.trim()
+    if (!url) return { ...input, external_url: null }
+    if (!URL.canParse(url) || !/^https?:\/\//i.test(url) || !new URL(url).hostname) return null
+    return { ...input, external_url: url }
+  }
+  if (issue?.field === "status") return { ...input, status: undefined, status_option_id: undefined }
+  if (issue?.field === "time") return { ...input, time_budget_minutes: SIMPLE_TASK_CREATE.timeBudgetMinutes }
+  return input.title.trim() ? input : null
+}
+
+function PreviousTaskNotice({ save, disabled, editingPrevious, onChange, onDiscard, onRetry }: {
   save: PreviousSave
   disabled: boolean
+  editingPrevious: boolean
+  onChange: (save: FailedSave) => void
+  onDiscard: () => void
   onRetry: () => void
 }) {
   if (!("input" in save)) {
@@ -421,24 +442,47 @@ function PreviousTaskNotice({ save, disabled, onRetry }: {
       {save.state === "queued" ? "先ほどのタスクを送信待ちにしました" : "先ほどのタスクを追加しました"}
     </p>
   }
-  const { input, state } = save
+  const { input, state, issue } = save
   const message = {
     failed: "先ほどのタスクを追加できませんでした",
     retrying: "先ほどのタスクを追加中です",
     retryFailed: "先ほどのタスクの再試行に失敗しました",
   }[state]
   return (
-    <div className="mx-4 max-h-[30dvh] shrink-0 overflow-y-auto rounded-lg border border-status-failed/30 bg-status-failed/10 p-3 text-sm [overflow-wrap:anywhere]">
+    <div className="mx-4 max-h-[36dvh] shrink-0 space-y-2 overflow-y-auto rounded-lg border border-status-failed/30 bg-status-failed/10 p-3 text-sm [overflow-wrap:anywhere]">
       <p className="text-status-failed" role={state === "retrying" ? "status" : "alert"}>
         {message}
         <span className="block font-semibold text-text-primary">{input.title}</span>
+        {issue && <span className="block text-text-primary">{issue.message}</span>}
       </p>
-      <button className="action-secondary float-right min-h-11" disabled={disabled} onClick={onRetry} type="button">
-        {state === "retrying" ? "再試行中…" : "再試行する"}
-      </button>
+      {(issue?.field === "link" || issue?.field === "title") && (
+        <label className="block space-y-1">
+          <span>{issue.field === "link" ? "先ほどのタスクのリンク" : "先ほどのタスクのタイトル"}</span>
+          <input
+            className="min-h-11 w-full rounded-lg border border-border-default bg-card px-3 text-base text-text-primary focus-visible:outline-brand"
+            disabled={disabled}
+            inputMode={issue.field === "link" ? "url" : "text"}
+            name={issue.field === "link" ? "previous_external_url" : "previous_title"}
+            onChange={event => onChange({
+              ...save, input: { ...input, [issue.field === "link" ? "external_url" : "title"]: event.target.value },
+            })}
+            value={issue.field === "link" ? input.external_url ?? "" : input.title}
+          />
+        </label>
+      )}
+      {editingPrevious && <p>入力中のタスクと同じ内容です。「タスクを追加する」で再試行できます。</p>}
+      <div className="flex flex-wrap justify-between gap-2">
+        <button aria-label="先ほどのタスクを破棄する" className="action-danger min-h-11" disabled={disabled} onClick={onDiscard} type="button">破棄する</button>
+        {!editingPrevious && (
+          <button className="action-secondary min-h-11" disabled={disabled || !correctedTask(save)} onClick={onRetry} type="button">
+            {state === "retrying" ? "再試行中…" : issue?.field === "status" ? "初期ステータスで再試行する"
+              : issue?.field === "time" ? "30分で再試行する" : "再試行する"}
+          </button>
+        )}
+      </div>
       <details>
-        <summary className="min-h-12 cursor-pointer py-3 text-text-secondary">送信内容を確認</summary>
-        <div className="clear-both space-y-1">
+        <summary className="min-h-11 cursor-pointer py-3 text-text-secondary">送信内容を確認</summary>
+        <div className="space-y-1">
           <p>タイトル {input.title}</p>
           {input.source_memo_text && <p className="whitespace-pre-wrap">{input.source_memo_text}</p>}
           {input.scheduled_at && <p>期日 {input.scheduled_at.replace("T", " ")}</p>}

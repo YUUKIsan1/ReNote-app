@@ -21,7 +21,7 @@ const mocks = {
 }
 await build({
   absWorkingDir: frontend, outfile: join(dir, "fixture.cjs"), platform: "node", format: "cjs", bundle: true, logLevel: "silent",
-  stdin: { contents: `export{act,createElement}from'react';export{createRoot}from'react-dom/client';export{GuestGateProvider}from'./src/lib/auth/guest-gate';export{NewTaskClient}from'./src/components/tasks/NewTaskClient';export{ProjectNewTaskClient}from'./src/components/projects/ProjectNewTaskClient';export{TaskCreateDock}from'./src/components/tasks/TaskCreateDock';export{TaskCreatedNotice}from'./src/components/tasks/TaskCreatedNotice';export{QueuedOfflineError}from'./src/lib/pwa/outbox';`, resolveDir: frontend, loader: "tsx" },
+  stdin: { contents: `export{act,createElement}from'react';export{createRoot}from'react-dom/client';export{GuestGateProvider}from'./src/lib/auth/guest-gate';export{NewTaskClient}from'./src/components/tasks/NewTaskClient';export{ProjectNewTaskClient}from'./src/components/projects/ProjectNewTaskClient';export{TaskCreateDock}from'./src/components/tasks/TaskCreateDock';export{TaskCreatedNotice}from'./src/components/tasks/TaskCreatedNotice';export{QueuedOfflineError}from'./src/lib/pwa/outbox';export{readTaskDraftSnapshot}from'./src/lib/tasks/create-draft';`, resolveDir: frontend, loader: "tsx" },
   plugins: [{ name: "create-save-boundaries", setup(b) {
     b.onResolve({ filter: /^(?:react|react-dom)(?:\/.*)?$/ }, a => ({ path: req.resolve(a.path), external: true }))
     b.onResolve({ filter: /.*/ }, a => Object.hasOwn(mocks, a.path) ? { path: a.path, namespace: "mock" } : undefined)
@@ -34,7 +34,7 @@ for (const name of ["document", "navigator", "HTMLElement", "HTMLInputElement", 
 Object.defineProperty(globalThis, "window", { configurable: true, value: win })
 globalThis.getComputedStyle = win.getComputedStyle.bind(win)
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
-const { act, createElement, createRoot, GuestGateProvider, NewTaskClient, ProjectNewTaskClient, TaskCreateDock, TaskCreatedNotice, QueuedOfflineError } = req(join(dir, "fixture.cjs"))
+const { act, createElement, createRoot, GuestGateProvider, NewTaskClient, ProjectNewTaskClient, TaskCreateDock, TaskCreatedNotice, QueuedOfflineError, readTaskDraftSnapshot } = req(join(dir, "fixture.cjs"))
 after(() => { stop(); win.happyDOM.close(); rmSync(dir, { recursive: true, force: true }) })
 
 async function fixture(t, component = NewTaskClient, props = { fixedProjectId: "12", initialStatusLabel: "着手前" }, setup = () => {}) {
@@ -51,6 +51,7 @@ async function fixture(t, component = NewTaskClient, props = { fixedProjectId: "
       state.writes++; state.inputs.push(input)
       if (state.pending) await state.pending
       if (state.offline) throw new QueuedOfflineError()
+      if (state.fail instanceof Error) throw state.fail
       if (state.fail) throw state.fail === "empty" ? undefined : Error("作業を保存できませんでした")
       return { id: "91", project_id: "12", status: "pending", status_option: null, ...state.created }
     },
@@ -149,14 +150,14 @@ for (const offline of [false, true]) {
 
 const draftKey = "renote.task.create-draft"
 
-async function resumePendingTask(t, via) {
+async function resumePendingTask(t, via, initialDraft = {}) {
   const pending = Promise.withResolvers()
   const f = await fixture(t, ProjectNewTaskClient, { projectId: "12" }, state => {
     state.pending = pending.promise
     win.history.replaceState(null, "", "/projects/12")
     win.history.pushState(null, "", "/projects/12/new")
     win.sessionStorage.setItem(draftKey, JSON.stringify({
-      ownerId: state.owner, projectId: "12", sourceMemoText: "説明", checklist: ["確認"],
+      ownerId: state.owner, projectId: "12", sourceMemoText: "説明", checklist: ["確認"], ...initialDraft,
     }))
   })
   await f.title("送信中の作業")
@@ -200,6 +201,141 @@ async function failAfterEditing(t, via) {
   return { f, input, edited, retryButton }
 }
 
+function invalidTaskLink() {
+  return Object.assign(Error("生のエラーメッセージ"), {
+    status: 422,
+    error: { code: "validation_failed", details: { external_url: ["生のフィールド詳細"] } },
+  })
+}
+
+test("先のリンクの入力エラーは安全な案内を出し、そのリンクだけを修正して再試行できる", async t => {
+  const { f, input, finish } = await resumePendingTask(t, "続けて追加", { externalUrl: "ftp://app.example/task" })
+  assert.equal(f.state.inputs[0].external_url, "ftp://app.example/task")
+  await f.title("次の作業")
+  await f.typeInput("external_url", win.location.origin + "/next")
+  const edited = win.sessionStorage.getItem(draftKey)
+  f.state.fail = invalidTaskLink()
+  await finish()
+  assert.doesNotMatch(f.container.textContent, /生のエラーメッセージ|生のフィールド詳細/)
+  assert.match(f.container.textContent, /リンク/)
+  assert.match(f.container.textContent, /https:\/\//)
+  assert.equal(input("previous_external_url"), "ftp://app.example/task")
+  const corrected = win.location.origin + "/task"
+  await f.typeInput("previous_external_url", corrected)
+  f.state.fail = false
+  const retry = [...f.container.querySelectorAll("button")].find(b => b.textContent.includes("再試行する"))
+  await act(async () => retry.click())
+  assert.deepEqual(f.state.inputs, [f.state.inputs[0], { ...f.state.inputs[0], external_url: corrected }])
+  assert.equal(input("title"), "次の作業")
+  assert.equal(input("external_url"), win.location.origin + "/next")
+  assert.equal(win.sessionStorage.getItem(draftKey), edited)
+  assert.deepEqual(f.state.paths, [])
+  assert.equal(f.buttons()[0].disabled, false)
+})
+
+test("先の作業と同じ内容に戻しても不正なリンクのままでは再送できない", async t => {
+  const { f, input, finish } = await resumePendingTask(t, "進む", { externalUrl: "ftp://app.example/task" })
+  await f.title("次の作業")
+  f.state.fail = invalidTaskLink()
+  await finish()
+  await f.title("送信中の作業")
+  assert.equal(input("previous_external_url"), "ftp://app.example/task")
+  f.state.fail = false
+  await act(async () => { f.buttons()[0].click(); f.submit() })
+  assert.equal(f.state.writes, 1)
+  assert.equal(f.buttons()[0].disabled, true)
+  assert.deepEqual(f.state.paths, [])
+  const retry = [...f.container.querySelectorAll("button")].find(b => b.textContent.includes("再試行する"))
+  assert.equal(retry.disabled, true)
+  await f.typeInput("previous_external_url", win.location.origin + "/fixed")
+  assert.equal(retry.disabled, false)
+  assert.equal(input("external_url"), "ftp://app.example/task")
+})
+
+test("送信中の入力をすべて空にして再度開いても先の結果を待ち、失敗時は次の入力を維持する", async t => {
+  const { f, input, finish } = await resumePendingTask(t, "続けて追加", { sourceMemoText: "", checklist: [] })
+  await f.title("")
+  assert.equal(win.sessionStorage.getItem(draftKey), null)
+  await f.leave()
+  await f.renderOwner(f.state.owner)
+  assert.equal(input("title"), "")
+  assert.equal(f.container.querySelector("fieldset").disabled, false)
+  await f.title("次の作業")
+  const edited = win.sessionStorage.getItem(draftKey)
+  await act(async () => { f.buttons()[0].click(); f.submit() })
+  assert.equal(f.state.writes, 1)
+  assert.equal(f.buttons()[0].disabled, true)
+  f.state.fail = true
+  await finish()
+  assert.match(f.container.querySelector('[role="alert"]')?.textContent ?? "", /送信中の作業/)
+  const buttons = [...f.container.querySelectorAll("button")]
+  assert.equal(buttons.find(b => b.textContent.includes("再試行する")).disabled, false)
+  assert.equal(buttons.find(b => b.textContent.includes("破棄する")).disabled, false)
+  assert.equal(f.buttons()[0].disabled, true)
+  assert.equal(input("title"), "次の作業")
+  assert.equal(win.sessionStorage.getItem(draftKey), edited)
+})
+
+for (const result of ["保存成功", "送信待ち", "破棄"]) {
+  test(`空のフォームで${result}が確定するとタブ内の復元情報を破棄する`, async t => {
+    const { f, finish } = await resumePendingTask(t, "進む", { sourceMemoText: "", checklist: [] })
+    await f.title("")
+    assert.ok(readTaskDraftSnapshot("first")?.version)
+    assert.equal(readTaskDraftSnapshot("second"), null)
+    f.state.offline = result === "送信待ち"
+    f.state.fail = result === "破棄"
+    await finish()
+    if (f.state.fail) {
+      const discard = f.container.querySelector('button[aria-label="先ほどのタスクを破棄する"]')
+      await act(async () => discard.click())
+    }
+    assert.equal(readTaskDraftSnapshot("first"), null)
+    assert.equal(win.sessionStorage.getItem(draftKey), null)
+  })
+}
+
+test("通常の追加でもリンクの422は応答の生文言を出さず修正方法を案内する", async t => {
+  const f = await fixture(t)
+  await f.title("リンクのある作業")
+  await f.typeInput("external_url", "ftp://app.example/task")
+  f.state.fail = invalidTaskLink()
+  await act(async () => f.submit())
+  const notice = f.container.querySelector('[role="alert"]').textContent
+  assert.doesNotMatch(f.container.textContent, /生のエラーメッセージ|生のフィールド詳細/)
+  assert.match(notice, /リンク/)
+  assert.match(notice, /https:\/\//)
+  assert.equal(JSON.parse(win.sessionStorage.getItem(draftKey)).title, "リンクのある作業")
+})
+
+test("次の作業を編集中に離脱しても、先の失敗は再開と再編集をまたいで解決できる", async t => {
+  const { f, input, finish } = await resumePendingTask(t, "進む")
+  await f.title("次の作業")
+  await f.leave()
+  f.state.fail = true
+  await finish()
+  for (const title of ["次の作業", "さらに編集した次の作業"]) {
+    await f.renderOwner(f.state.owner)
+    assert.equal(input("title"), title)
+    assert.match(f.container.querySelector('[role="alert"]')?.textContent ?? "", /送信中の作業/)
+    assert.equal(f.buttons()[0].disabled, true)
+    const buttons = [...f.container.querySelectorAll("button")]
+    const retry = buttons.find(b => b.textContent.includes("再試行する"))
+    assert.equal(retry.disabled, false)
+    assert.equal(buttons.find(b => b.textContent.includes("破棄する")).disabled, false)
+    if (title === "次の作業") {
+      await f.title("さらに編集した次の作業")
+      await f.leave()
+    } else {
+      f.state.fail = false
+      await act(async () => retry.click())
+      assert.deepEqual(f.state.inputs, [f.state.inputs[0], f.state.inputs[0]])
+      assert.equal(input("title"), title)
+      assert.equal(f.buttons()[0].disabled, false)
+      assert.equal(JSON.parse(win.sessionStorage.getItem(draftKey)).title, title)
+    }
+  }
+})
+
 test("編集した下書きを再び開いた後に先の保存が失敗しても、入力を消さずに先の作業を再試行できる", async t => {
   const { f, input, finish } = await resumePendingTask(t, "続けて追加")
   await f.title("次の作業")
@@ -229,7 +365,8 @@ test("編集した下書きを再び開いてサブタスクを元に戻すと�
   await f.leave()
   await f.renderOwner("first")
   assert.equal(input("checklist-0"), "次の確認")
-  assert.equal(f.buttons()[0].disabled, false)
+  assert.equal(f.container.querySelector("fieldset").disabled, false)
+  assert.equal(f.buttons()[0].disabled, true)
   await f.typeInput("checklist-0", "確認")
   assert.equal(f.buttons()[0].disabled, true)
   await act(async () => f.submit())
@@ -302,6 +439,9 @@ for (const via of ["続けて追加", "進む"]) {
       await f.title("次の作業")
       const edited = JSON.parse(win.sessionStorage.getItem(draftKey))
       assert.notEqual(edited.revision, revision)
+      assert.equal(f.buttons()[0].disabled, true)
+      await act(async () => f.submit())
+      assert.equal(f.state.writes, 1)
       await finish()
       assert.equal(input("title"), "次の作業")
       assert.equal(input("source_memo"), "説明")
@@ -311,6 +451,64 @@ for (const via of ["続けて追加", "進む"]) {
       assert.equal(f.state.writes, 1)
     })
   }
+
+  test(`${via}で次の作業を先に送ろうとしても、前の失敗を再試行してから一度だけ送れる`, async t => {
+    const { f, input, finish } = await resumePendingTask(t, via)
+    await f.title("次の作業")
+    // A second request would return immediately, before the first finishes.
+    f.state.pending = null
+    await act(async () => { f.buttons()[0].click(); f.submit() })
+    assert.equal(f.state.writes, 1)
+    assert.deepEqual(f.state.paths, [])
+    assert.equal(f.buttons()[0].disabled, true)
+    assert.equal(f.container.querySelector("fieldset").disabled, false)
+    await f.typeInput("checklist-0", "続けて編集")
+    const edited = win.sessionStorage.getItem(draftKey)
+    f.state.fail = true
+    await finish()
+    assert.match(f.container.querySelector('[role="alert"]').textContent, /送信中の作業/)
+    assert.equal(f.buttons()[0].disabled, true)
+    const retry = [...f.container.querySelectorAll("button")].find(b => b.textContent.includes("再試行する"))
+    assert.equal(retry.disabled, false)
+    f.state.fail = false
+    await act(async () => retry.click())
+    assert.deepEqual(f.state.inputs, [f.state.inputs[0], f.state.inputs[0]])
+    assert.deepEqual(f.state.paths, [])
+    assert.equal(input("checklist-0"), "続けて編集")
+    assert.equal(win.sessionStorage.getItem(draftKey), edited)
+    assert.equal(f.buttons()[0].disabled, false)
+    await act(async () => { f.buttons()[0].click(); f.submit() })
+    assert.deepEqual(f.state.inputs.map(task => task.title), ["送信中の作業", "送信中の作業", "次の作業"])
+    assert.deepEqual(f.state.inputs[2].checklist, ["続けて編集"])
+    assert.deepEqual(f.state.paths, ["/projects/12?created=91"])
+    assert.equal(win.sessionStorage.getItem(draftKey), null)
+  })
+
+  test(`${via}で先に失敗が確定したら、その作業を明示的に破棄するまで次の作業を送れない`, async t => {
+    const { f, input, retryButton } = await failAfterEditing(t, via)
+    f.state.fail = false
+    await act(async () => { f.buttons()[0].click(); f.submit() })
+    assert.equal(f.state.writes, 1)
+    assert.equal(f.buttons()[0].disabled, true)
+    assert.equal(retryButton().disabled, false)
+    assert.equal(f.container.querySelector("fieldset").disabled, false)
+    await f.title("更新した次の作業")
+    const edited = win.sessionStorage.getItem(draftKey)
+    const discard = [...f.container.querySelectorAll("button")].find(b => b.textContent.includes("破棄する"))
+    assert.ok(discard)
+    await act(async () => discard.click())
+    assert.equal(retryButton(), undefined)
+    assert.equal(f.container.querySelector('[role="alert"]'), null)
+    assert.equal(input("title"), "更新した次の作業")
+    assert.equal(win.sessionStorage.getItem(draftKey), edited)
+    assert.equal(f.state.writes, 1)
+    assert.deepEqual(f.state.paths, [])
+    assert.equal(f.buttons()[0].disabled, false)
+    await act(async () => { f.buttons()[0].click(); f.submit() })
+    assert.deepEqual(f.state.inputs.map(task => task.title), ["送信中の作業", "更新した次の作業"])
+    assert.deepEqual(f.state.paths, ["/projects/12?created=91"])
+    assert.equal(win.sessionStorage.getItem(draftKey), null)
+  })
 
   test(`${via}で再編集後に先の保存が失敗したら、入力を残して先の作業だけ再試行できる`, async t => {
     const { f, input, edited, retryButton } = await failAfterEditing(t, via)
@@ -341,12 +539,14 @@ for (const via of ["続けて追加", "進む"]) {
     assert.equal(input("title"), "次の作業")
     assert.equal(win.sessionStorage.getItem(draftKey), edited)
     assert.equal(retryButton()?.disabled, false)
+    assert.equal(f.buttons()[0].disabled, true)
     f.state.fail = false
     f.state.offline = true
     await act(async () => retryButton().click())
     assert.deepEqual(f.state.taskOwners, ["first", "first", "first"])
     assert.deepEqual(f.state.inputs[2], f.state.inputs[0])
     assert.equal(retryButton(), undefined)
+    assert.equal(f.buttons()[0].disabled, false)
     assert.equal(input("title"), "次の作業")
     assert.equal(win.sessionStorage.getItem(draftKey), edited)
     assert.deepEqual(f.state.paths, [])
@@ -402,7 +602,8 @@ for (const via of ["続けて追加", "進む"]) {
     const add = [...f.container.querySelectorAll("button")].find(b => b.textContent.includes("項目追加"))
     await act(async () => add.click())
     await f.typeInput("checklist-1", "入力して取り消す")
-    assert.equal(f.buttons()[0].disabled, false)
+    assert.equal(input("checklist-1"), "入力して取り消す")
+    assert.equal(f.buttons()[0].disabled, true)
     await f.typeInput("checklist-1", "")
     assert.equal(input("checklist-1"), "")
     assert.equal(f.buttons()[0].disabled, true)
@@ -419,8 +620,9 @@ for (const via of ["続けて追加", "進む"]) {
     await act(async () => add.click())
     assert.equal(f.buttons()[0].disabled, true)
     await f.typeInput("checklist-1", "追記した内容")
-    assert.equal(f.buttons()[0].disabled, false)
+    assert.equal(f.buttons()[0].disabled, true)
     await finish()
+    assert.equal(f.buttons()[0].disabled, false)
     assert.equal(input("title"), "送信中の作業")
     assert.equal(input("checklist-1"), "追記した内容")
     assert.deepEqual(JSON.parse(win.sessionStorage.getItem(draftKey)).checklist, ["確認", "追記した内容"])

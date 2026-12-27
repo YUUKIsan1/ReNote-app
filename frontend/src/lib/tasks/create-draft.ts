@@ -162,11 +162,22 @@ export function readTaskCreateDraft(ownerId: string | null, storage = draftStora
   return readTaskDraftSnapshot(ownerId, storage)?.draft ?? null
 }
 
+// An empty form has no sessionStorage entry. Retain just its identity in
+// this tab while an earlier task may still need a retry or discard.
+let emptyForm: { ownerId: string; epoch: string; projectId: string; version: TaskDraftVersion } | undefined
+
+export function clearEmptyTaskDraft(key?: string) {
+  if (key && emptyForm?.version.key === key) notifyDraftChanged()
+}
+
 export function readTaskDraftSnapshot(ownerId: string | null, storage = draftStorage()) {
   if (!ownerId || !storage) return null
   try {
     const raw = storage.getItem(TASK_CREATE_DRAFT_KEY)
-    if (!raw) return null
+    if (!raw) {
+      if (emptyForm?.ownerId !== ownerId || emptyForm.epoch !== taskDraftEpoch()) return null
+      return { draft: emptyTaskCreateDraft(emptyForm.projectId), version: emptyForm.version }
+    }
     const value = parseCurrentDraft(raw)
     if (value?.ownerId !== ownerId) return null
     const draft: TaskCreateDraft = {
@@ -210,6 +221,7 @@ export function readTaskDraftSnapshot(ownerId: string | null, storage = draftSto
 }
 
 function notifyDraftChanged() {
+  emptyForm = undefined
   if (typeof window !== "undefined") {
     window.dispatchEvent(new Event(TASK_CREATE_DRAFT_CHANGED_EVENT))
   }
@@ -222,6 +234,7 @@ export function writeTaskCreateDraft(
   ownerId: string | null,
   storage = draftStorage(),
   expectedEpoch?: string | null,
+  retainEmptyVersion = false,
 ): TaskDraftVersion | undefined {
   if (!ownerId || !storage) return
   const epoch = expectedEpoch === undefined ? ensureTaskDraftEpoch(storage) : expectedEpoch
@@ -233,7 +246,11 @@ export function writeTaskCreateDraft(
   try {
     if (!isTaskCreateDraftDirty(draft)) {
       if (readTaskCreateDraft(ownerId, storage)?.projectId === draft.projectId) removeDraft(storage)
-      return
+      if (!retainEmptyVersion || storage.getItem(TASK_CREATE_DRAFT_KEY)) return
+      const key = crypto.randomUUID()
+      const version = { key, clear: () => clearEmptyTaskDraft(key) }
+      emptyForm = { ownerId, epoch, projectId: draft.projectId, version }
+      return version
     }
     const value = { ...draft, ownerId, epoch, revision: crypto.randomUUID() }
     const saved = JSON.stringify(value)
@@ -264,7 +281,8 @@ function pruneExpiredTaskCreateDraft(storage = draftStorage()): boolean {
   try {
     const raw = storage.getItem(TASK_CREATE_DRAFT_KEY)
     if (parseCurrentDraft(raw)) return true
-    if (raw) removeDraft(storage)
+    if (!raw && emptyForm && emptyForm.epoch === taskDraftEpoch()) return true
+    if (raw || emptyForm) removeDraft(storage)
   } catch {
     // Storage access is optional on public pages.
   }
