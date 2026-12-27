@@ -9,6 +9,7 @@ import { createSupabaseBrowserClient } from "@/lib/supabase/client"
 import { clearDeletedProjects } from "@/lib/projects/deleted-projects"
 import { clearCreatedProjects } from "@/lib/projects/created-projects"
 import { clearAllDocumentDrafts } from "@/lib/documents/unsaved-draft"
+import { invalidateTaskCreateDrafts } from "@/lib/tasks/create-draft"
 import { clearSearchHistory } from "@/lib/home/search-history"
 import { clearAppLock } from "@/lib/auth/app-lock/store"
 
@@ -77,12 +78,11 @@ export async function signOutAndRedirect(
     }
   } catch (error) {
     if (!redirectOnFailure) throw error
-
-    await clearBrowserSession()
-    await clearPwaRuntimeCaches(userId)
-    window.location.replace(redirectTo)
-    return
   }
+
+  // Publish once on confirmed sign-out or forced recovery, even if this
+  // tab has no draft and other tabs miss the auth event.
+  invalidateTaskCreateDrafts()
 
   // Clear browser-managed session state after the server response has expired
   // the auth cookies. Awaited so the navigation cannot abort the cleanup and

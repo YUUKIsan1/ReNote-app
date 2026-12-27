@@ -7,12 +7,13 @@ import { ProjectShell } from "@/components/projects/ProjectShell"
 import { ProjectLoadError } from "@/components/projects/ProjectLoadError"
 import { parseProjectView } from "@/lib/projects/project-view"
 import { projectLoadErrorMessage } from "@/lib/projects/project-error"
+import { useGuestGate } from "@/lib/auth/guest-gate"
 import { fetchProject } from "@/lib/api/projects"
 import { useEffect, useState } from "react"
 import type { ProjectStatusOption } from "@/types/task"
 import { PageLoading } from "@/components/common/PageLoading"
 
-function ProjectNewTaskContent({ projectId }: { projectId: string }) {
+function ProjectNewTaskContent({ projectId, owner }: { projectId: string; owner: string }) {
   const searchParams = useSearchParams()
   const returnView = parseProjectView(searchParams.get("view"))
   const [projectName, setProjectName] = useState("")
@@ -25,7 +26,7 @@ function ProjectNewTaskContent({ projectId }: { projectId: string }) {
   useEffect(() => {
     let active = true
 
-    fetchProject(projectId)
+    fetchProject(projectId, owner)
       .then((project) => {
         if (!active) return
         setProjectName(project.name)
@@ -46,7 +47,7 @@ function ProjectNewTaskContent({ projectId }: { projectId: string }) {
     return () => {
       active = false
     }
-  }, [projectId])
+  }, [projectId, owner])
 
   if (loading) {
     return <PageLoading label="プロジェクトを読み込み中…" />
@@ -66,6 +67,7 @@ function ProjectNewTaskContent({ projectId }: { projectId: string }) {
       statusOptions={statusOptions}
     >
       <NewTaskClient
+        owner={owner}
         statusOptions={statusOptions}
         fixedProjectId={projectId}
         projectName={projectName}
@@ -75,9 +77,12 @@ function ProjectNewTaskContent({ projectId }: { projectId: string }) {
 }
 
 export function ProjectNewTaskClient({ projectId }: { projectId: string }) {
+  const { isGuest, sessionUserId } = useGuestGate()
+  if (isGuest) return <ProjectLoadError message="ログイン状態を確認して、もう一度お試しください。" />
+  if (!sessionUserId) return <PageLoading label="プロジェクトを読み込み中…" />
   return (
     <Suspense fallback={null}>
-      <ProjectNewTaskContent key={projectId} projectId={projectId} />
+      <ProjectNewTaskContent key={`${sessionUserId}:${projectId}`} projectId={projectId} owner={sessionUserId} />
     </Suspense>
   )
 }
