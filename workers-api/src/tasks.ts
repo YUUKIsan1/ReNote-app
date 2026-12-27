@@ -489,6 +489,15 @@ export async function createTask(client: PoolClient, userId: string, input: Task
   }
 }
 
+function timelineDeadline(value: unknown) {
+  if (value === "" || value === null) return null;
+  if (typeof value === "string" && /^\d{4}-/.test(value) && !value.startsWith("0000") && Number.isFinite(Date.parse(value))) {
+    const utc = new Date(value).toISOString();
+    if (value === utc || value === utc.replace(".000Z", "Z")) return value;
+  }
+  throw new TaskRequestError("期限に有効なUTC日時を指定してください");
+}
+
 export async function updateTask(client: PoolClient, userId: string, taskId: string, input: TaskUpdateInput) {
   await client.query("BEGIN");
   try {
@@ -508,6 +517,24 @@ export async function updateTask(client: PoolClient, userId: string, taskId: str
     const task = visible.rows[0];
     // Compare the locked row before considering any move or deadline change.
     if (!task || (guarded && String(task.project_id) !== expected)) throw new TaskNotFoundError(taskId);
+
+    if (guarded) {
+      // Timeline edits never load the task detail, its source memo or related documents.
+      if (!has("scheduled_at") || Object.keys(input).some(key => key !== "expected_project_id" && key !== "scheduled_at")) {
+        throw new TaskRequestError("タイムラインでは期限だけを変更できます");
+      }
+      const { rows } = await client.query(`UPDATE tasks SET scheduled_at = $2, updated_at = CURRENT_TIMESTAMP
+        WHERE id = $1::bigint RETURNING id, project_id, scheduled_at AT TIME ZONE 'UTC' AS scheduled_at`,
+        [taskId, timelineDeadline(input.scheduled_at)]);
+      const saved = rows[0];
+      if (!saved) throw new TaskNotFoundError(taskId);
+      const deadline = {
+        id: String(saved.id), project_id: String(saved.project_id),
+        scheduled_at: saved.scheduled_at == null ? null : new Date(saved.scheduled_at).toISOString(),
+      };
+      await client.query("COMMIT");
+      return { task: deadline };
+    }
 
     const assignments: string[] = [];
     const values: unknown[] = [taskId];

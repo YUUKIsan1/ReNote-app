@@ -103,6 +103,27 @@ test("date update sends existing PATCH payload, prevents duplicate submissions, 
   assert.equal(panel(f).querySelector('input[type="date"]').value,"2026-12-29")
 })
 
+test("a minimal timeline response keeps the task title and clearing requires an explicit null", async t => {
+  const task = sampleTask("1")
+  const f = await fixture(t, s => { s.tasks = [task] })
+  await f.click('[data-task-id="1"]')
+  const identity = { id: task.id, project_id: task.project_id }
+  f.state.respond = async (_path, init) => ({ task: { ...identity, scheduled_at: JSON.parse(init.body).task.scheduled_at } })
+  await f.click('[data-action="plus-day"]')
+  assert.match(panel(f).textContent, /期限を保存しました/)
+  assert.equal(panel(f).querySelector("h2").textContent, task.title)
+  assert.equal(panel(f).querySelector('input[type="date"]').value, "2026-12-29")
+  f.state.respond = async () => ({ task: identity })
+  await f.click('[data-action="clear-deadline"]')
+  assert.match(panel(f).textContent, /期限を保存できませんでした/)
+  assert.equal(panel(f).querySelector('input[type="date"]').value, "2026-12-29")
+  f.state.respond = async () => ({ task: { ...identity, scheduled_at: null } })
+  await f.click('[data-action="clear-deadline"]')
+  assert.match(panel(f).textContent, /期限を保存しました/)
+  assert.equal(panel(f).querySelector('input[type="date"]').value, "")
+  assert.equal(panel(f).querySelector("h2").textContent, task.title)
+})
+
 test("failed optimistic save restores deadline, shows safe error, offline does not send",async t=>{
   const f=await fixture(t,s=>{s.tasks=[sampleTask("1")]})
   await f.click('[data-task-id="1"]')
@@ -276,6 +297,37 @@ test("outbox successes during a pending deadline write cause one reload after it
   assert.ok(!panel(f))
   assert.match(f.container.textContent, /期限未設定（1件）/)
 })
+
+for (const timing of ["before", "after"]) {
+  test(`deadline failure remains visible when outbox sync succeeds ${timing} the 503 response`, async t => {
+    const f = await fixture(t, s => { s.tasks = [sampleTask("1")] })
+    await f.click('[data-task-id="1"]')
+    let failWrite, finishRead
+    f.state.respond = (_path, init) => init?.method === "PATCH"
+      ? new Promise((_, reject) => { failWrite = reject })
+      : new Promise(resolve => { finishRead = resolve })
+    await f.click('[data-action="plus-day"]')
+    if (timing === "before") await flush(1)
+    assert.equal(reads(f), 1)
+    await act(async () => failWrite(unavailableError(503)))
+    if (timing === "after") {
+      assert.match(panel(f).textContent, /元の期限に戻しました/)
+      await flush(1)
+    }
+    assert.equal(reads(f), 2)
+    assert.ok(!panel(f))
+    const fresh = sampleTask("1", "pending", new Date(2026,11,30,13).toISOString())
+    await act(async () => finishRead({ projects: f.state.projects, tasks: [fresh], truncated: false }))
+    const alert = f.container.querySelector('[role="alert"]')
+    assert.ok(alert)
+    assert.match(alert.textContent, /期限を保存できませんでした/)
+    assert.match(alert.textContent, /選び直して/)
+    assert.doesNotMatch(f.container.textContent, /private-response-marker|元の期限に戻しました|利用できません/)
+    await f.click('[data-task-id="1"]')
+    assert.equal(panel(f).querySelector('input[type="date"]').value, "2026-12-30")
+    assert.equal(f.container.querySelector('[role="alert"]'), null)
+  })
+}
 
 test("Today repositions the three-month grid even when the period is unchanged", async t => {
   const f = await fixture(t)

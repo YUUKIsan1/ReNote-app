@@ -51,6 +51,41 @@ test("task update never silently drops a malformed project precondition", async 
   }
 });
 
+test("timeline deadline changes return only the saved deadline and IDs without loading task details", async () => {
+  for (const scheduled_at of ["2026-12-27T10:23:55.456Z", "2026-12-27T10:23:55Z", "", null]) {
+    const client = transitionClient({
+      locked: { id: 10, status: "pending", project_id: 1 },
+      updated: { project_id: 1, scheduled_at: scheduled_at ? new Date(scheduled_at) : null, source_memo_text: "memo", description: "detail" },
+    });
+    const result = await updateTask(client, "7", "10", { expected_project_id: "1", scheduled_at });
+    assert.deepEqual(result, { task: { id: "10", project_id: "1", scheduled_at: scheduled_at ? new Date(scheduled_at).toISOString() : null } });
+    assert.equal(client.calls.length, 4);
+    assert.match(client.calls[1].text, /FOR UPDATE/);
+    assert.match(client.calls[2].text, /UPDATE tasks SET scheduled_at[\s\S]*RETURNING id, project_id, scheduled_at AT TIME ZONE 'UTC'/);
+    assert.deepEqual(client.calls[2].values, ["10", scheduled_at || null]);
+    assert.equal(client.calls[3].text, "COMMIT");
+  }
+});
+
+test("timeline deadline updates reject missing or invalid deadlines and additional task fields", async () => {
+  for (const fields of [
+    {}, { scheduled_at: "", project_id: "2" }, { scheduled_at: "", title: "change" },
+    { scheduled_at: [] }, { scheduled_at: "2026-02-30T10:23:55Z" }, { scheduled_at: "2026-12-27T10:23:55" },
+  ]) {
+    const client = transitionClient({ locked: { id: 10, status: "pending", project_id: 1 } });
+    await assert.rejects(updateTask(client, "7", "10", { expected_project_id: "1", ...fields }), TaskRequestError);
+    assert.ok(!client.calls.some(call => call.text.includes("UPDATE tasks")));
+    assert.equal(client.calls.at(-1).text, "ROLLBACK");
+  }
+});
+
+test("ordinary deadline edits still return the task detail", async () => {
+  const client = transitionClient();
+  const result = await updateTask(client, "7", "10", { scheduled_at: "" });
+  assert.equal(result.task.title, "LP文言");
+  assert.deepEqual(result.task.related_documents, []);
+});
+
 test("task update changes only supplied editable fields and keeps the write atomic", async () => {
   const client = transitionClient({ locked: { id: 10, status: "pending", project_id: 1, project_status_option_id: 20 } });
   await updateTask(client, "7", "10", { title: " 更新後 ", labels: ["重要", "重要", ""] });
@@ -151,7 +186,7 @@ function taskRow(overrides = {}) {
   };
 }
 
-function transitionClient({ locked, option } = {}) {
+function transitionClient({ locked, option, updated } = {}) {
   const calls = [];
   return {
     calls,
@@ -161,7 +196,7 @@ function transitionClient({ locked, option } = {}) {
         return { rows: [locked ?? { id: 10, status: "pending", project_id: null, project_status_option_id: null }] };
       }
       if (text.includes("FROM project_status_options")) return { rows: option ? [option] : [] };
-      if (text.includes("UPDATE tasks")) return { rows: [taskRow()] };
+      if (text.includes("UPDATE tasks")) return { rows: [taskRow(updated)] };
       if (text.includes("FROM tasks t")) return { rows: [taskRow()] };
       return { rows: [] };
     },

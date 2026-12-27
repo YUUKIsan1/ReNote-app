@@ -35,10 +35,9 @@ export function ProjectTimelineClient() {
   const [anchor, setAnchor] = useState(() => new Date())
   const [today, setToday] = useState(() => new Date())
   const [todayRequest, setTodayRequest] = useState(0)
-  const [selectionLost, setSelectionLost] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
-  const [saveError, setSaveError] = useState<string | null>(null)
+  const [saveIssue, setSaveIssue] = useState<"offline" | "unavailable" | "failed" | null>(null)
   const [saveMessage, setSaveMessage] = useState<string | null>(null)
   const savingRef = useRef(false)
   const refreshAfterSave = useRef(false)
@@ -110,20 +109,37 @@ export function ProjectTimelineClient() {
   const selected = data?.tasks.find(task => task.id === selectedId) ?? null
   const selectedProject = selected ? projects.find(project => project.id === selected.project_id) : null
 
-  function select(task: ProjectTimelineTask) { setSelectionLost(false); setSaveError(null); setSaveMessage(null); setSelectedId(task.id) }
+  // A sync can close the editor just before or after the save fails. Keep the
+  // failure until the user dismisses the editor or selects a fresh task.
+  const listAlert = saveIssue === "unavailable"
+    ? "このタスクは元のプロジェクトで利用できません。最新の一覧から選び直してください。"
+    : saveIssue === "failed" && !selected
+      ? "期限を保存できませんでした。最新の一覧からタスクを選び直して、もう一度お試しください。"
+      : null
+  const saveError = saveIssue === "offline"
+    ? "オフラインでは期限を保存できません。接続してからお試しください。"
+    : saveIssue === "failed"
+      ? "期限を保存できませんでした。元の期限に戻しました。接続を確認して再度お試しください。"
+      : null
+
+  function select(task: ProjectTimelineTask | null) {
+    setSaveIssue(null)
+    setSaveMessage(null)
+    setSelectedId(task?.id ?? null)
+  }
   async function saveDeadline(task: ProjectTimelineTask, scheduledAt: string) {
     if (savingRef.current) return
-    if (navigator.onLine === false) { setSaveError("オフラインでは期限を保存できません。接続してからお試しください。"); return }
+    if (navigator.onLine === false) { setSaveIssue("offline"); return }
     savingRef.current = true
     setSaving(true)
-    setSaveError(null)
+    setSaveIssue(null)
     setSaveMessage(null)
     ++requestVersion.current
     setLoading(false)
     const replace = (next: ProjectTimelineTask) => setData(current => current ? { ...current, tasks: current.tasks.map(item => item.id === next.id ? next : item) } : current)
     replace({ ...task, scheduled_at: scheduledAt || null })
     function invalidateSelection() {
-      setSelectionLost(true)
+      setSaveIssue("unavailable")
       refreshAfterSave.current = true
     }
     try {
@@ -133,9 +149,11 @@ export function ProjectTimelineClient() {
         invalidateSelection()
         return
       }
-      if (scheduledAt ? Math.floor(Date.parse(updated.scheduled_at ?? "") / 1000) !== Math.floor(Date.parse(scheduledAt) / 1000) : Boolean(updated.scheduled_at)) throw new Error("Deadline update mismatch")
-      // The existing PATCH serializer returns seconds; preserve the acknowledged input milliseconds.
-      replace({ id: updated.id, project_id: task.project_id, title: updated.title, status: updated.status, status_option: updated.status_option, scheduled_at: scheduledAt || null, approved_at: updated.approved_at })
+      const confirmed = scheduledAt
+        ? Math.floor(Date.parse(updated.scheduled_at ?? "") / 1000) === Math.floor(Date.parse(scheduledAt) / 1000)
+        : updated.scheduled_at === null
+      if (!confirmed) throw new Error("Deadline update mismatch")
+      // Keep the optimistic task and its milliseconds. PATCH only acknowledges the deadline.
       setSaveMessage("期限を保存しました")
     } catch (reason) {
       if (!mounted.current) return
@@ -143,7 +161,7 @@ export function ProjectTimelineClient() {
         invalidateSelection()
       } else {
         replace(task)
-        setSaveError("期限を保存できませんでした。元の期限に戻しました。接続を確認して再度お試しください。")
+        setSaveIssue("failed")
       }
     } finally {
       savingRef.current = false
@@ -171,7 +189,7 @@ export function ProjectTimelineClient() {
       <p aria-live="polite" className="text-sm tabular-nums text-text-secondary">{formatOverviewDate(period.start.toISOString())}〜{formatOverviewDate(period.days.at(-1)!.toISOString())}</p>
       <div className="flex gap-1"><button className={CONTROL} onClick={() => setAnchor(shiftTimeline(period.start, range, -1))} type="button">前へ</button><button className={CONTROL} onClick={() => { const now = new Date(); setAnchor(now); setToday(now); setTodayRequest(n => n + 1) }} type="button">今日</button><button className={CONTROL} onClick={() => setAnchor(shiftTimeline(period.start, range, 1))} type="button">次へ</button></div>
     </div>
-    {selectionLost && <p role="alert" className="mt-4 rounded-lg border border-status-failed/30 bg-status-failed/10 p-4 text-sm text-status-failed">このタスクは元のプロジェクトで利用できません。最新の一覧から選び直してください。</p>}
+    {listAlert && <p role="alert" aria-live="assertive" className="mt-4 rounded-lg border border-status-failed/30 bg-status-failed/10 p-4 text-sm text-status-failed">{listAlert}</p>}
     {loading && <p className="mt-4 rounded-lg border border-border-default bg-card p-4 text-sm text-text-secondary" role="status">タイムラインを読み込んでいます…</p>}
     {error && <div className="mt-4 rounded-lg border border-status-failed/30 bg-status-failed/10 p-4 text-sm text-status-failed" role="alert"><p>タイムラインを読み込めませんでした。</p><button className={`${CONTROL} mt-3`} data-action="retry-timeline" onClick={() => { setLoading(true); setError(false); void load() }} type="button">再試行する</button></div>}
     {data && !loading && !error && <>
@@ -187,7 +205,7 @@ export function ProjectTimelineClient() {
         <details className="mt-5 rounded-lg border border-border-default bg-card"><summary className="min-h-11 cursor-pointer rounded-lg px-4 py-3 text-sm font-medium text-text-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand">期限未設定（{unscheduled.length}件）</summary><div className="space-y-4 px-3 pb-3">{!unscheduled.length && <p className="py-2 text-sm text-text-muted">期限未設定のタスクはありません。</p>}{visible.map(project => { const items = unscheduled.filter(task => task.project_id === project.id); return items.length ? <section key={project.id}><Link className="inline-flex min-h-11 items-center text-sm font-medium text-text-primary underline focus-visible:ring-2 focus-visible:ring-brand" href={projectPath(project.id)}>{project.name}</Link><ul className="space-y-2">{items.map(task => <li key={task.id}><TimelineTaskButton task={task} project={project} today={today} onSelect={select} /></li>)}</ul></section> : null })}</div></details>
       </>}
     </>}
-    {selected && selectedProject && <TimelineDeadlinePanel error={saveError} message={saveMessage} onClose={() => { if (!savingRef.current) setSelectedId(null) }} onSave={scheduledAt => saveDeadline(selected,scheduledAt)} project={selectedProject} saving={saving} task={selected} today={today} />}
+    {selected && selectedProject && <TimelineDeadlinePanel error={saveError} message={saveMessage} onClose={() => { if (!savingRef.current) select(null) }} onSave={scheduledAt => saveDeadline(selected,scheduledAt)} project={selectedProject} saving={saving} task={selected} today={today} />}
   </div>
 }
 

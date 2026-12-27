@@ -125,9 +125,12 @@ export interface CreateTaskInput {
 }
 
 export type UpdateTaskInput = Partial<Omit<CreateTaskInput, "status" | "status_option_id">> & {
-  /** Reject a stale edit without moving the task back to its former project. */
-  expected_project_id?: string
+  expected_project_id?: never
 }
+
+// The project precondition selects the deadline-only PATCH contract.
+type TimelineDeadlineInput = { expected_project_id: string; scheduled_at: string }
+type TimelineDeadline = Pick<Task, "id" | "scheduled_at"> & { project_id: string }
 
 function taskWritePayload<T extends { scheduled_at?: string }>(input: T) {
   return input.scheduled_at === undefined ? input : { ...input, scheduled_at: serializeTaskScheduledAt(input.scheduled_at) }
@@ -164,9 +167,11 @@ export async function createTask(input: CreateTaskInput, expectedOwnerId?: strin
   })
 }
 
-export async function updateTask(id: string, input: UpdateTaskInput): Promise<Task> {
+export function updateTask(id: string, input: TimelineDeadlineInput): Promise<TimelineDeadline>
+export function updateTask(id: string, input: UpdateTaskInput): Promise<Task>
+export async function updateTask(id: string, input: UpdateTaskInput | TimelineDeadlineInput): Promise<Task | TimelineDeadline> {
   return mutateTask(async () => {
-    const data = await apiFetch<{ task: Task }>(`/api/v1/tasks/${id}`, {
+    const data = await apiFetch<{ task: Task | TimelineDeadline }>(`/api/v1/tasks/${id}`, {
       method: "PATCH",
       body: JSON.stringify({ task: taskWritePayload(input) }),
     })

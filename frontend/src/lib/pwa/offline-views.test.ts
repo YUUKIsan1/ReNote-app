@@ -52,6 +52,29 @@ test("lists and opened details are owner scoped, searches and credentials are no
   assert.doesNotMatch(await rawCache(), /secret|credential|needle/)
 })
 
+test("timeline deadline acknowledgements only change the date of an existing matching task", async () => {
+  const detail = { ...task, project_id: "6", description: "Task details", scheduled_at: null }
+  const scheduled_at = "2027-01-02T03:04:05.123Z"
+  const acknowledge = (date: string | null, project_id = "6") =>
+    remember(owner, taskPath, { task: { id: task.id, project_id, scheduled_at: date } }, "PATCH")
+  const cached = async () => (await readCachedResponse(owner, taskPath))?.data
+
+  await acknowledge(scheduled_at)
+  assert.equal(await cached(), undefined)
+  await remember(owner, taskPath, { task: detail })
+  await acknowledge(scheduled_at, "7")
+  assert.deepEqual(await cached(), { task: detail })
+  await acknowledge(scheduled_at)
+  assert.deepEqual(await cached(), { task: { ...detail, scheduled_at } })
+  await acknowledge(null)
+  assert.deepEqual(await cached(), { task: detail })
+  await remember(owner, taskPath, { task: { ...detail, title: "Updated" } }, "PATCH")
+  assert.deepEqual(await cached(), { task: { ...detail, title: "Updated" } })
+  await remember(owner, taskPath, undefined, "DELETE")
+  await acknowledge(scheduled_at)
+  assert.equal(await cached(), undefined)
+})
+
 test("eviction removes oldest reads, bounds large bodies and leaves other accounts alone", async () => {
   await remember(other, docPath, { document })
   await remember(owner, taskPath, { task })
