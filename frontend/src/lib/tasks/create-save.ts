@@ -34,16 +34,18 @@ export function pendingSaveFor(version?: TaskDraftVersion) {
   }
 }
 
-// The tab has one draft. Keep a failure only for its exact edited version
-// (owner, login epoch, project and revision), even if the form is unmounted.
-let failure: { key: string; save: FailedSave } | undefined
+// The tab has one draft. An unchanged draft only needs a safe error message.
+// An edited draft also needs the original input for retrying the earlier task.
+export type TaskFormError = { state: "current"; message: string; showLink: boolean }
+type DraftFailure = TaskFormError | FailedSave
+let failure: { key: string; save: DraftFailure } | undefined
 
 export function forgetFailure() {
   failure = undefined
   window.removeEventListener(TASK_CREATE_DRAFT_CHANGED_EVENT, forgetFailure)
 }
 
-export function rememberFailure(key: string, save: FailedSave) {
+export function rememberFailure(key: string, save: DraftFailure) {
   failure = { key, save }
   window.addEventListener(TASK_CREATE_DRAFT_CHANGED_EVENT, forgetFailure, { once: true })
 }
@@ -53,6 +55,7 @@ export function failureFor(version?: TaskDraftVersion) {
 }
 
 export async function saveTask(input: CreateTaskInput, owner: string, version?: TaskDraftVersion, editedKey?: string) {
+  if (failureFor(version)) forgetFailure()
   const request = createTask(input, owner)
   if (!version) return request
 
@@ -69,10 +72,13 @@ export async function saveTask(input: CreateTaskInput, owner: string, version?: 
   } catch (error) {
     if (error instanceof QueuedOfflineError) {
       complete()
-    } else if (pending.editedKey && readTaskDraftSnapshot(owner)?.version?.key === pending.editedKey) {
-      rememberFailure(pending.editedKey, {
-        state: "failed", input, version: pending.version, issue: taskInputIssue(error),
-      })
+    } else {
+      const key = pending.editedKey ?? pending.version.key
+      if (readTaskDraftSnapshot(owner)?.version?.key === key) {
+        rememberFailure(key, key === pending.version.key
+          ? taskSaveError(error)
+          : { state: "failed", input, version: pending.version, issue: taskInputIssue(error) })
+      }
     }
     throw error
   } finally {
@@ -102,7 +108,13 @@ export function taskInputIssue(error: unknown) {
   return { field: "other", message: "入力内容を確認し、必要な項目を修正してください。" } as const
 }
 
-export function taskSaveError(error: unknown) {
-  return taskInputIssue(error)?.message ??
-    (error instanceof Error && error.message ? error.message : "作業を作成できませんでした")
+// A request can settle either side of hydration. Use the same safe guidance
+// for the live form and for a later resume, without retaining the exception.
+export function taskSaveError(error: unknown): TaskFormError {
+  const issue = taskInputIssue(error)
+  return {
+    state: "current",
+    message: issue ? `タスクを追加できませんでした。${issue.message}` : "作業を保存できませんでした",
+    showLink: issue?.field === "link",
+  }
 }

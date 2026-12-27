@@ -26,6 +26,7 @@ import {
   type FailedSave,
   type PendingSave,
   type PreviousSave,
+  type TaskFormError,
 } from "@/lib/tasks/create-save"
 import { QueuedOfflineError } from "@/lib/pwa/outbox"
 import { taskPostCreatePath } from "@/lib/tasks/post-create-navigation"
@@ -81,7 +82,7 @@ export function NewTaskClient({
   const retrying = previous?.state === "retrying"
   const saving = submitting || resumingSave
   const locked = submitting || retrying
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<TaskFormError | null>(null)
   const [draftEpoch, setDraftEpoch] = useState<string | null>()
   const draftHydrated = draftEpoch !== undefined
   const formId = useId()
@@ -91,6 +92,7 @@ export function NewTaskClient({
   const skipWrite = useRef(false)
   const nextChecklistId = useRef(0)
   const errorRef = useRef<HTMLParagraphElement>(null)
+  const linkDetails = useRef<HTMLDetailsElement>(null)
 
   // A previous account's save may finish after the form has been replaced.
   useLayoutEffect(() => () => {
@@ -99,6 +101,7 @@ export function NewTaskClient({
 
   useEffect(() => {
     if (!error) return
+    if (error.showLink && linkDetails.current) linkDetails.current.open = true
     errorRef.current?.focus({ preventScroll: true })
     errorRef.current?.scrollIntoView({ behavior: "instant", block: "center" })
   }, [error])
@@ -130,7 +133,9 @@ export function NewTaskClient({
       skipWrite.current = !!restored
       const pending = pendingSaveFor(restored)
       if (!pending) {
-        setPrevious(failureFor(restored))
+        const failure = failureFor(restored)
+        if (failure?.state === "current") setError(failure)
+        else setPrevious(failure)
         return
       }
 
@@ -363,7 +368,7 @@ export function NewTaskClient({
             }} onSubmit={handleSubmit}>
               <Drawer.Body className="min-h-0 space-y-4 overflow-y-auto p-4">
                 <p className="inline-flex max-w-full items-center gap-2 rounded-lg bg-sidebar-active px-3 py-2 text-sm text-brand"><FolderOpen aria-hidden className="h-4 w-4 shrink-0" /><span className="break-words">{projectName || "このプロジェクト"}</span></p>
-                {error && <p className="rounded-lg border border-status-failed/30 bg-status-failed/10 p-4 text-sm text-status-failed" ref={errorRef} role="alert" tabIndex={-1}>{error}</p>}
+                {error && <p className="rounded-lg border border-status-failed/30 bg-status-failed/10 p-4 text-sm text-status-failed" ref={errorRef} role="alert" tabIndex={-1}>{error.message}</p>}
                 <fieldset className="min-w-0 space-y-4" disabled={locked}>
                   <div className="space-y-3 rounded-lg border border-border-default bg-primary p-4">
                     <label className="block"><span className="sr-only">タイトル</span><input autoFocus className="min-h-12 w-full border-b border-border-default bg-transparent text-lg font-semibold text-text-primary outline-none placeholder:text-text-muted focus:border-brand" id="project-task-title" name="title" onChange={event => setTitle(event.target.value)} placeholder={SIMPLE_TASK_CREATE.titlePlaceholder} required type="text" value={title} /></label>
@@ -381,7 +386,7 @@ export function NewTaskClient({
                     {checklistRows.map((item, index) => <div className="flex min-w-0 items-center gap-2" key={item.id}><input aria-label={`サブタスク${index + 1}`} className={`${control} min-w-0 flex-1`} maxLength={120} name={`checklist-${index}`} onChange={event => setChecklistRows(items => items.map(row => row.id === item.id ? { ...row, text: event.target.value } : row))} placeholder="項目を入力" value={item.text} /><button aria-label={`サブタスク${index + 1}を削除`} className="action-icon-danger shrink-0" onClick={() => setChecklistRows(items => items.filter(row => row.id !== item.id))} type="button"><X aria-hidden className="h-4 w-4" /></button></div>)}
                     <p className="text-xs text-text-muted">最大20件・各120文字。項目の追加・保存ができます。</p>
                   </section>
-                  <details className="rounded-lg border border-border-default p-4"><summary className="min-h-12 cursor-pointer py-3 text-sm text-text-secondary">その他（リンク・ラベル）</summary><div className="space-y-3 pt-3">
+                  <details ref={linkDetails} className="rounded-lg border border-border-default p-4"><summary className="min-h-12 cursor-pointer py-3 text-sm text-text-secondary">その他（リンク・ラベル）</summary><div className="space-y-3 pt-3">
                     <label className="block space-y-2 text-sm text-text-secondary"><span className="flex items-center gap-2"><Link2 aria-hidden className="h-4 w-4" />リンク</span><input className={`${control} w-full`} name="external_url" onChange={event => setExternalUrl(event.target.value)} placeholder="https://…" type="url" value={externalUrl} /></label>
                     <label className="block space-y-2 text-sm text-text-secondary"><span className="flex items-center gap-2"><Tag aria-hidden className="h-4 w-4" />ラベル</span><input className={`${control} w-full`} disabled={labels.length >= 8} maxLength={24} onBlur={commitLabel} onChange={event => setLabelDraft(event.target.value.replace(",", ""))} onKeyDown={event => { if (event.key === "Enter" || event.key === ",") { event.preventDefault(); commitLabel() } }} placeholder="入力してEnter" value={labelDraft} /></label>
                     {labels.map(label => <button aria-label={`${label} を外す`} className="mr-2 inline-flex min-h-12 items-center gap-2 rounded-lg bg-sidebar-active px-3 text-sm text-text-secondary" key={label} onClick={() => setLabels(items => items.filter(item => item !== label))} type="button">{label}<X aria-hidden className="h-4 w-4" /></button>)}

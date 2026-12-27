@@ -42,10 +42,16 @@ async function fixture(t, component = NewTaskClient, props = { fixedProjectId: "
   win.localStorage.removeItem("renote.task.create-draft.epoch")
   const state = {
     owner: "first", projectOwners: [], taskOwners: [],
-    writes: 0, fail: false, offline: false, pending: null, paths: [], replacements: [], inputs: [], scrolls: [], listReads: 0, detailReads: 0, projectList: [{id: "12"}], listPending: null, detailError: null,
+    writes: 0, fail: false, offline: false, pending: null, paths: [], replacements: [], inputs: [], scrolls: [], listReads: 0, detailReads: 0, projectList: [{id: "12"}], listPending: null, detailError: null, detailPending: null,
     router: { push(path) { state.paths.push(path) }, replace(path) { state.replacements.push(path) } },
     list: async () => { state.listReads++; return state.listPending ? await state.listPending : state.projectList },
-    detail: async (id, owner) => { state.projectOwners.push(owner); state.detailReads++; if (state.detailError) throw state.detailError; return { id, name: "作業するProject", outcome: "", can_manage_invite: false, status_options: [] } },
+    detail: async (id, owner) => {
+      state.projectOwners.push(owner)
+      state.detailReads++
+      if (state.detailPending) await state.detailPending
+      if (state.detailError) throw state.detailError
+      return { id, name: "作業するProject", outcome: "", can_manage_invite: false, status_options: [] }
+    },
     create: async (input, owner) => {
       state.taskOwners.push(owner)
       state.writes++; state.inputs.push(input)
@@ -150,7 +156,7 @@ for (const offline of [false, true]) {
 
 const draftKey = "renote.task.create-draft"
 
-async function resumePendingTask(t, via, initialDraft = {}) {
+async function leaveDuringSave(t, initialDraft = {}) {
   const pending = Promise.withResolvers()
   const f = await fixture(t, ProjectNewTaskClient, { projectId: "12" }, state => {
     state.pending = pending.promise
@@ -168,6 +174,17 @@ async function resumePendingTask(t, via, initialDraft = {}) {
   win.history.back()
   assert.equal(win.location.pathname, "/projects/12")
   await f.showDock()
+  const input = name => f.container.querySelector(`[name="${name}"]`)?.value
+  const finish = async () => {
+    await act(async () => { pending.resolve() })
+    await act(async () => { await new Promise(resolve => win.requestAnimationFrame(resolve)) })
+    assert.deepEqual(f.state.paths, [])
+    assert.deepEqual(f.state.replacements, [])
+  }
+  return { f, input, finish, revision }
+}
+
+async function reopenTask(f, via) {
   if (via === "続けて追加") {
     const resume = f.container.querySelector(".task-create-dock button")
     assert.match(resume.textContent, /続けて追加/)
@@ -179,15 +196,13 @@ async function resumePendingTask(t, via, initialDraft = {}) {
   }
   assert.equal(win.location.pathname, "/projects/12/new")
   await f.renderOwner(f.state.owner)
-  const input = name => f.container.querySelector(`[name="${name}"]`)?.value
-  assert.equal(input("title"), "送信中の作業")
-  const finish = async () => {
-    await act(async () => { pending.resolve() })
-    await act(async () => { await new Promise(resolve => win.requestAnimationFrame(resolve)) })
-    assert.deepEqual(f.state.paths, [])
-    assert.deepEqual(f.state.replacements, [])
-  }
-  return { f, input, finish, revision }
+}
+
+async function resumePendingTask(t, via, initialDraft = {}) {
+  const task = await leaveDuringSave(t, initialDraft)
+  await reopenTask(task.f, via)
+  assert.equal(task.input("title"), "送信中の作業")
+  return task
 }
 
 async function failAfterEditing(t, via) {
@@ -207,6 +222,100 @@ function invalidTaskLink() {
     error: { code: "validation_failed", details: { external_url: ["生のフィールド詳細"] } },
   })
 }
+
+for (const via of ["続けて追加", "進む"]) {
+  for (const timing of ["再開前", "プロジェクト読み込み中"]) {
+    test(`${via}の${timing}に失敗した作業は通常の入力欄でリンクを直して再送できる`, async t => {
+      const { f, input, finish, revision } = await leaveDuringSave(t, { externalUrl: "ftp://app.example/task" })
+      f.state.fail = invalidTaskLink()
+      if (timing === "再開前") {
+        await finish()
+        await reopenTask(f, via)
+      } else {
+        const project = Promise.withResolvers()
+        f.state.detailPending = project.promise
+        await reopenTask(f, via)
+        assert.equal(f.state.detailReads, 2)
+        assert.equal(f.container.querySelector("form"), null)
+        await finish()
+        await act(async () => { project.resolve() })
+        await act(async () => { await new Promise(resolve => win.requestAnimationFrame(resolve)) })
+      }
+
+      assert.equal(input("title"), "送信中の作業")
+      assert.equal(input("external_url"), "ftp://app.example/task")
+      assert.equal(JSON.parse(win.sessionStorage.getItem(draftKey)).revision, revision)
+      const notice = f.container.querySelector('[role="alert"]')?.textContent ?? ""
+      assert.match(notice, /できませんでした|失敗/)
+      assert.match(notice, /リンク/)
+      assert.match(notice, /https:\/\//)
+      assert.doesNotMatch(f.container.textContent, /生のエラーメッセージ|生のフィールド詳細|再試行する|破棄する/)
+      assert.equal(input("previous_external_url"), undefined)
+      assert.equal(f.container.querySelector('input[name="external_url"]').closest("details").open, true)
+      assert.equal(f.state.writes, 1)
+
+      const corrected = win.location.origin + "/task"
+      await f.typeInput("external_url", corrected)
+      f.state.fail = false
+      assert.equal(f.buttons()[0].disabled, false)
+      await act(async () => { f.buttons()[0].click(); f.submit() })
+      assert.deepEqual(f.state.inputs, [f.state.inputs[0], { ...f.state.inputs[0], external_url: corrected }])
+      assert.deepEqual(f.state.taskOwners, ["first", "first"])
+      assert.deepEqual(f.state.paths, ["/projects/12?created=91"])
+      assert.equal(win.sessionStorage.getItem(draftKey), null)
+    })
+  }
+}
+
+test("フォーム再開直後のサーバーエラーも例外の内容を表示しない", async t => {
+  const { f, input, finish } = await resumePendingTask(t, "進む")
+  f.state.fail = Object.assign(Error("生のエラーメッセージ"), { status: 500 })
+  await finish()
+  assert.match(f.container.querySelector('[role="alert"]')?.textContent ?? "", /できませんでした|失敗/)
+  assert.doesNotMatch(f.container.textContent, /生のエラーメッセージ/)
+  assert.equal(input("title"), "送信中の作業")
+  assert.equal(f.buttons()[0].disabled, false)
+})
+
+test("再開前に失敗した未編集の作業は安全な案内を出し、同じ版を再送中は古い通知を表示しない", async t => {
+  const { f, input, finish, revision } = await leaveDuringSave(t)
+  f.state.fail = Object.assign(Error("生のエラーメッセージ"), { status: 500 })
+  await finish()
+  await reopenTask(f, "進む")
+  assert.match(f.container.querySelector('[role="alert"]')?.textContent ?? "", /できませんでした|失敗/)
+  assert.doesNotMatch(f.container.textContent, /生のエラーメッセージ|再試行する|破棄する/)
+  const retry = Promise.withResolvers()
+  f.state.fail = false
+  f.state.pending = retry.promise
+  await act(async () => f.buttons()[0].click())
+  assert.deepEqual(f.state.inputs, [f.state.inputs[0], f.state.inputs[0]])
+  win.history.back()
+  await f.showDock()
+  await reopenTask(f, "続けて追加")
+  assert.equal(f.container.querySelector('[role="alert"]'), null)
+  assert.equal(JSON.parse(win.sessionStorage.getItem(draftKey)).revision, revision)
+  assert.equal(f.buttons()[0].disabled, true)
+  await act(async () => { retry.resolve() })
+  assert.equal(f.state.writes, 2)
+  assert.equal(input("title"), "")
+  assert.equal(f.container.querySelector('[role="alert"]'), null)
+  assert.equal(win.sessionStorage.getItem(draftKey), null)
+})
+
+test("再開前に確定した失敗の通知と入力を別の利用者に引き継がない", async t => {
+  const { f, input, finish } = await leaveDuringSave(t, { externalUrl: "ftp://app.example/task" })
+  f.state.fail = invalidTaskLink()
+  await finish()
+  f.state.owner = "second"
+  await reopenTask(f, "進む")
+  assert.equal(input("title"), "")
+  assert.equal(input("external_url"), "")
+  assert.equal(f.container.querySelector('[role="alert"]'), null)
+  assert.doesNotMatch(f.container.textContent, /送信中の作業|再試行する|破棄する/)
+  await f.title("別の利用者の作業")
+  assert.equal(f.buttons()[0].disabled, false)
+  assert.deepEqual(f.state.taskOwners, ["first"])
+})
 
 test("先のリンクの入力エラーは安全な案内を出し、そのリンクだけを修正して再試行できる", async t => {
   const { f, input, finish } = await resumePendingTask(t, "続けて追加", { externalUrl: "ftp://app.example/task" })
