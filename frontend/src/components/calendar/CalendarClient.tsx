@@ -1,5 +1,7 @@
 "use client"
 
+import { startOfWeek } from "@/lib/calendar/mobile-agenda"
+import { useMobileCalendarViewport } from "@/lib/calendar/use-mobile-viewport"
 import { useCalendarSession } from "@/lib/calendar/use-calendar-session"
 import { LoadingRows } from "@/components/common/LoadingRows"
 import { RetryLabel } from "@/components/common/ActionFeedback"
@@ -93,12 +95,6 @@ const TIME_FORMATTER = new Intl.DateTimeFormat("ja-JP", {
   hour: "2-digit",
   minute: "2-digit",
 })
-
-function startOfWeek(date: Date) {
-  const start = startOfDay(date)
-  start.setDate(start.getDate() - start.getDay())
-  return start
-}
 
 function startOfYear(date: Date) {
   return new Date(date.getFullYear(), 0, 1)
@@ -397,18 +393,6 @@ function SidebarAgenda({
       </div>
     </section>
   )
-}
-
-function useMobileCalendarViewport() {
-  const [matches, setMatches] = useState(false)
-  useEffect(() => {
-    const query = window.matchMedia("(max-width: 767px)")
-    const update = () => setMatches(query.matches)
-    update()
-    query.addEventListener("change", update)
-    return () => query.removeEventListener("change", update)
-  }, [])
-  return matches
 }
 
 // A different day can resolve to the same window. Keep the effect key stable across taps.

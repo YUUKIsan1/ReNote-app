@@ -1,5 +1,6 @@
 "use client"
 
+import { useMobileCalendarViewport } from "@/lib/calendar/use-mobile-viewport"
 import { LoadingRows } from "@/components/common/LoadingRows"
 import Link from "next/link"
 import { useEffect, useState } from "react"
@@ -237,18 +238,6 @@ export function MobileCalendarAgenda({
   )
 }
 
-function useMobileViewport() {
-  const [matches, setMatches] = useState(false)
-  useEffect(() => {
-    const query = window.matchMedia("(max-width: 767px)")
-    const update = () => setMatches(query.matches)
-    update()
-    query.addEventListener("change", update)
-    return () => query.removeEventListener("change", update)
-  }, [])
-  return matches
-}
-
 export function MobileCalendarSection({
   request: send,
   focusedDate,
@@ -272,7 +261,7 @@ export function MobileCalendarSection({
   showJournal: boolean
   request: typeof apiFetch
 }) {
-  const isMobile = useMobileViewport()
+  const isMobile = useMobileCalendarViewport()
   const [mode, setMode] = useState<MobileCalendarMode>("week")
   const from = dayKey(startOfWeek(dateFromKey(selectedDay)))
   const [snapshot, setSnapshot] = useState<{ from: string; counts: Record<string, number> | null } | null>(null)

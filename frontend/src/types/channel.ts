@@ -50,14 +50,6 @@ export interface MemoChannel {
   confidence: number | null
 }
 
-export interface ChannelSuggestion {
-  id: number
-  memo: { id: string; body_preview: string }
-  channel: ChannelMini
-  confidence: number
-  created_at: string
-}
-
 export interface OpenChannel {
   name: string
   slug: string

@@ -38,7 +38,7 @@ import { completedWeekdayLabel } from "@/lib/home/today-tasks"
 import { parseProjectView, projectViewPath } from "@/lib/projects/project-view"
 import { STANDARD_STATUSES, TASK_STATUS_LABELS } from "@/lib/tasks/standard-statuses"
 import { taskStatusSelectValue } from "@/lib/tasks/status-select"
-import { serializeTaskScheduledAt } from "@/lib/tasks/scheduled-at"
+import { serializeTaskScheduledAt, toDateTimeInputValue } from "@/lib/tasks/scheduled-at"
 import type { ProjectStatusOption, Task, TaskStatus } from "@/types/task"
 
 function formatDateTime(iso: string | null | undefined): string {
@@ -48,20 +48,6 @@ function formatDateTime(iso: string | null | undefined): string {
   if (Number.isNaN(date.getTime())) return iso
 
   return `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()} ${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`
-}
-
-function toDateTimeInputValue(iso: string | null | undefined): string {
-  if (!iso) return ""
-
-  const date = new Date(iso)
-  if (Number.isNaN(date.getTime())) return ""
-
-  const yyyy = date.getFullYear()
-  const mm = String(date.getMonth() + 1).padStart(2, "0")
-  const dd = String(date.getDate()).padStart(2, "0")
-  const hh = String(date.getHours()).padStart(2, "0")
-  const mi = String(date.getMinutes()).padStart(2, "0")
-  return `${yyyy}-${mm}-${dd}T${hh}:${mi}`
 }
 
 function safeWorkReturnPath(value: string | null): string | null {
