@@ -541,6 +541,17 @@ for (const via of ["続けて追加", "進む"]) {
       assert.equal(f.state.writes, 1)
     })
 
+    test(`${via}でタイトル前後の空白だけを変えても${result}後に同じ作業を再送できない`, async t => {
+      const { f, input, finish } = await resumePendingTask(t, via)
+      f.state.offline = offline
+      await f.title("　送信中の作業 ")
+      await finish()
+      assert.equal(input("title"), "")
+      assert.equal(win.sessionStorage.getItem(draftKey), null)
+      await act(async () => f.submit())
+      assert.equal(f.state.writes, 1)
+    })
+
     test(`${via}で再開して編集した作業は、前の${result}後も残る`, async t => {
       const { f, input, finish, revision } = await resumePendingTask(t, via)
       f.state.offline = offline
@@ -560,6 +571,15 @@ for (const via of ["続けて追加", "進む"]) {
       assert.equal(f.state.writes, 1)
     })
   }
+
+  test(`${via}でタイトル途中に加えた空白は保存成功後も下書きに残る`, async t => {
+    const { f, input, finish } = await resumePendingTask(t, via)
+    await f.title("送信中の 作業")
+    await finish()
+    assert.equal(input("title"), "送信中の 作業")
+    assert.equal(JSON.parse(win.sessionStorage.getItem(draftKey)).title, "送信中の 作業")
+    assert.equal(f.buttons()[0].disabled, false)
+  })
 
   test(`${via}で次の作業を先に送ろうとしても、前の失敗を再試行してから一度だけ送れる`, async t => {
     const { f, input, finish } = await resumePendingTask(t, via)

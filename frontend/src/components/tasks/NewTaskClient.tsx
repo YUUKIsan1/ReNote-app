@@ -47,8 +47,9 @@ import { TaskCreateStatus, taskCreateStatusMismatch, useTaskCreateStatus } from 
 import type { ProjectStatusOption, Task } from "@/types/task"
 
 function sameTask(first: CreateTaskInput, second: CreateTaskInput) {
-  // Both snapshots are built by the same payload builder, in the same field order.
-  return JSON.stringify(first) === JSON.stringify(second)
+  // Workers trims titles on save. Keep the original text in the form and draft.
+  const comparable = (task: CreateTaskInput) => JSON.stringify({ ...task, title: task.title.trim() })
+  return comparable(first) === comparable(second)
 }
 
 export function NewTaskClient({
@@ -182,8 +183,7 @@ export function NewTaskClient({
     }),
   }
 
-  // Compare exactly what would be sent. In particular, adding an empty
-  // checklist row changes the controls but not the request.
+  // Empty checklist rows and whitespace around the title do not change the saved task.
   const matchesRequest = useEffectEvent((pending: PendingSave) => sameTask(input, pending.input))
   const failed = previous && "input" in previous ? previous : undefined
   const corrected = failed && correctedTask(failed)
