@@ -65,7 +65,8 @@ const mocks = {
   "next/navigation": "export const usePathname=()=>globalThis.__layout.path",
   "next/link": "export default 'a'",
   "next/dynamic": "export default ()=>()=>null",
-  "@/components/layout/AppSplash": "export const AppSplash=()=>null",
+  "@/components/layout/AppSplash":
+    "export const AppSplash=()=>null,StartupSplash=AppSplash",
   "@/components/observability/SentryInit": "export const SentryInit=()=>null",
   "@/components/pwa/PwaProvider":
     "export const PwaProvider=({children})=>children",
