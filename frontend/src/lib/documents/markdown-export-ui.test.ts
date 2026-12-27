@@ -222,6 +222,27 @@ test("revision diff labels removed and added lines and bounds large replacements
     [{sign:"−",text:old.trim()}, {sign:"＋",text:next.trim()}])
 })
 
+test("revision diff preserves repeated context, blank lines and a trailing newline across line endings", () => {
+  assert.deepEqual(revisionDiff("本文\r\n末尾", "本文\n末尾"), [])
+  assert.deepEqual(revisionDiff("見出し\r\n旧\r\n\r\n見出し\r\n尾", "見出し\n新\n\n見出し\n尾\n"), [
+    { sign: "−", text: "旧" }, { sign: "＋", text: "新" },
+    { sign: " ", text: "" }, { sign: " ", text: "見出し" }, { sign: " ", text: "尾" },
+    { sign: "＋", text: "" },
+  ])
+  assert.deepEqual(revisionDiff("全削除", ""), [{ sign: "−", text: "全削除" }])
+})
+
+test("large revision replacements keep both complete changed blocks without duplicating the common edges", () => {
+  const before = Array.from({ length: 500 }, (_, i) => "旧" + i).join("\n")
+  const after = Array.from({ length: 500 }, (_, i) => "新" + i).join("\n")
+  const frame = (body: string) => "先頭\n" + body + "\n末尾"
+  assert.deepEqual(revisionDiff(frame(before), frame(after)), [
+    { sign: "−", text: before }, { sign: "＋", text: after },
+  ])
+  const insertion = "行\n".repeat(1500) + "末尾"
+  assert.deepEqual(revisionDiff("", insertion), [{ sign: "＋", text: insertion }])
+})
+
 test("sheet details never offer page revisions", async t => {
   const f = await fixture(t, s => { s.api = async () => ({ document: { id:"1", content_format:"sheet" } }) })
   assert.doesNotMatch(f.container.textContent, /変更履歴/)

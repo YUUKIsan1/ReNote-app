@@ -1,4 +1,7 @@
+import "fake-indexeddb/auto"
 import assert from "node:assert/strict"
+import { enqueueOutbox, listOutbox } from "../../pwa/outbox.ts"
+import { readCachedResponse, remember } from "../../pwa/offline-views.ts"
 import { test } from "node:test"
 import { build, stop } from "esbuild"
 import { Window } from "happy-dom"
@@ -13,12 +16,10 @@ test("the sign-out flow clears local locks and the task draft, including the off
   const mocks = {
     "@/lib/api/client": "export const readFreshBrowserSessionUserId = async () => window.owner",
     "@/lib/pwa/offline-views": "export const stopOfflineWrites = () => {}",
-    "@/lib/pwa/outbox": "export const clearListSnapshots = () => {}, clearOutboxForUser = () => {}",
     "@/lib/pwa/outbox-sync": "export const abortOutboxFlush = () => {}",
     "@/lib/supabase/client": "export const createSupabaseBrowserClient = () => ({auth:{signOut:async()=>{}}})",
     "@/lib/projects/deleted-projects": "export const clearDeletedProjects = () => {}",
     "@/lib/projects/created-projects": "export const clearCreatedProjects = () => {}",
-    "@/lib/documents/unsaved-draft": "export const clearAllDocumentDrafts = () => {}",
   }
   const { outputFiles } = await build({
     absWorkingDir: fileURLToPath(new URL("../../../../", import.meta.url)),
@@ -46,9 +47,27 @@ test("the sign-out flow clears local locks and the task draft, including the off
   const draftKey = "renote.task.create-draft"
   win.sessionStorage.setItem(draftKey, JSON.stringify({ ownerId: "first", title: "作業" }))
   win.sessionStorage.setItem("unrelated", "keep")
+  const path = "/api/v1/documents/7"
+  for (const owner of ["first", "second"]) {
+    await remember(owner, path, { document: { id: "7", title: owner, body: owner, updated_at: "v1" } })
+    await enqueueOutbox(owner, { path: "/api/v1/memos", method: "POST", body: "{}", idempotencyKey: crypto.randomUUID() })
+    assert.ok(await readCachedResponse(owner, path))
+    assert.equal((await listOutbox(owner)).length, 1)
+  }
+  const pending = await listOutbox("second")
+  const cached = await readCachedResponse("second", path)
+  const documentKey = "renote:doc-draft:7"
+  storage.setItem(documentKey, "saved")
+  win.sessionStorage.setItem(documentKey, "legacy")
   window.owner = "first"
   t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 204 }))
   await signOutAndRedirect("/")
+  assert.deepEqual(await listOutbox("first"), [])
+  assert.equal(await readCachedResponse("first", path), undefined)
+  assert.deepEqual(await listOutbox("second"), pending)
+  assert.deepEqual(await readCachedResponse("second", path), cached)
+  assert.equal(storage.getItem(documentKey), null)
+  assert.equal(win.sessionStorage.getItem(documentKey), null)
   assert.equal(storage.getItem("renote:search-history:v1:first"), null)
   assert.equal(win.sessionStorage.getItem(draftKey), null)
   assert.equal(win.sessionStorage.getItem("unrelated"), "keep")
@@ -64,10 +83,14 @@ test("the sign-out flow clears local locks and the task draft, including the off
   t.mock.method(globalThis, "fetch", async () => { throw new Error("offline") })
   win.sessionStorage.setItem(draftKey, "legacy")
   await assert.rejects(signOutAndRedirect("/"), /offline/)
+  assert.deepEqual(await readCachedResponse("second", path), cached)
+  assert.deepEqual(await listOutbox("second"), pending)
   assert.equal(win.sessionStorage.getItem(draftKey), "legacy")
   assert.equal(storage.getItem(epochKey), epoch)
   assert.deepEqual(resumeInOtherTab(), draft)
   await signOutAndRedirect("/login?withdrawn=1", { redirectOnFailure: true })
+  assert.equal(await readCachedResponse("second", path), undefined)
+  assert.deepEqual(await listOutbox("second"), pending)
   assert.notEqual(storage.getItem(epochKey), epoch)
   assert.equal(resumeInOtherTab(), null)
   assert.equal(win.sessionStorage.getItem(draftKey), null)

@@ -128,6 +128,31 @@ test("journal POST and task/document PATCH overlay cached rows and replay in ins
   assert.deepEqual(await store.list(), [])
 })
 
+test("a retry keeps the original key, rechecks the server version and skips a new conflict", async () => {
+  await remember(owner, docPath, { document })
+  const pending = edit("local")
+  await queuePatch(owner, pending)
+  await enqueueOutbox(owner, { method: "POST", path: journalPath, body: "{}", idempotencyKey: crypto.randomUUID() })
+  const before = await store.list()
+  const attempts: string[] = []
+  const flush = (version: string) => flushOutbox(store, item =>
+    replay(item, async () => ({ document: { ...document, updated_at: version } }), async () => {
+      attempts.push(item.idempotencyKey)
+      if (attempts.length === 1) throw new TypeError("offline")
+    }))
+  assert.deepEqual(await flush("v1"), { sent: 0, failed: 0, remaining: 2 })
+  assert.deepEqual(await store.list(), before)
+  assert.deepEqual(attempts, [pending.idempotencyKey])
+  assert.deepEqual(await flush("v2"), { sent: 1, failed: 1, remaining: 0 })
+  const conflicts = await store.list()
+  assert.equal(conflicts.length, 1)
+  assert.equal(conflicts[0].conflict, true)
+  assert.equal(conflicts[0].idempotencyKey, pending.idempotencyKey)
+  assert.equal(conflicts[0].body, pending.body)
+  assert.deepEqual(await flush("v2"), { sent: 0, failed: 1, remaining: 0 })
+  assert.deepEqual(attempts, [pending.idempotencyKey, before[1].idempotencyKey])
+})
+
 async function failedTransition() {
   await queuePatch(owner, transition("in_progress"), task)
   const [row] = await store.list()
