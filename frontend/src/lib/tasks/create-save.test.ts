@@ -71,16 +71,16 @@ async function fixture(t, component = NewTaskClient, props = { fixedProjectId: "
     await act(async () => { await new Promise(resolve => win.requestAnimationFrame(resolve)) })
   }
   await renderOwner(state.owner)
-  async function title(value) {
+  async function typeInput(name, value) {
     await act(async () => {
-      const input = container.querySelector('input[name="title"]')
+      const input = container.querySelector(`input[name="${name}"]`)
       Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "value").set.call(input, value)
       input.dispatchEvent(new win.Event("input", { bubbles: true }))
     })
   }
   const leave = () => act(async () => { root.render(null) })
   const showDock = () => act(async () => { root.render(createElement(TaskCreateDock, { owner: state.owner })) })
-  return { container, state, title, renderOwner, leave, showDock, buttons: () => [...container.querySelectorAll('button[type="submit"]')],
+  return { container, state, typeInput, title: value => typeInput("title", value), renderOwner, leave, showDock, buttons: () => [...container.querySelectorAll('button[type="submit"]')],
     submit: () => container.querySelector("form").dispatchEvent(new win.Event("submit", { bubbles: true, cancelable: true })) }
 }
 
@@ -189,6 +189,90 @@ async function resumePendingTask(t, via) {
   return { f, input, finish, revision }
 }
 
+async function failAfterEditing(t, via) {
+  const { f, input, finish } = await resumePendingTask(t, via)
+  await f.title("次の作業")
+  await f.typeInput("checklist-0", "次の確認")
+  const edited = win.sessionStorage.getItem(draftKey)
+  f.state.fail = true
+  await finish()
+  const retryButton = () => [...f.container.querySelectorAll("button")].find(b => b.textContent.includes("再試行する"))
+  return { f, input, edited, retryButton }
+}
+
+test("編集した下書きを再び開いた後に先の保存が失敗しても、入力を消さずに先の作業を再試行できる", async t => {
+  const { f, input, finish } = await resumePendingTask(t, "続けて追加")
+  await f.title("次の作業")
+  const edited = win.sessionStorage.getItem(draftKey)
+  await f.leave()
+  await f.renderOwner("first")
+  assert.equal(input("title"), "次の作業")
+  f.state.fail = true
+  await finish()
+  const notice = f.container.querySelector('[role="alert"]')?.textContent ?? ""
+  assert.match(notice, /先ほどのタスクを追加できませんでした/)
+  assert.match(notice, /送信中の作業/)
+  f.state.fail = false
+  const retry = [...f.container.querySelectorAll("button")].find(b => b.textContent.includes("再試行する"))
+  assert.ok(retry)
+  await act(async () => retry.click())
+  assert.equal(f.state.writes, 2)
+  assert.deepEqual(f.state.inputs[1], f.state.inputs[0])
+  assert.equal(input("title"), "次の作業")
+  assert.equal(win.sessionStorage.getItem(draftKey), edited)
+  assert.deepEqual(f.state.paths, [])
+})
+
+test("編集した下書きを再び開いてサブタスクを元に戻すと、先の保存が完了するまで再送できない", async t => {
+  const { f, input, finish } = await resumePendingTask(t, "進む")
+  await f.typeInput("checklist-0", "次の確認")
+  await f.leave()
+  await f.renderOwner("first")
+  assert.equal(input("checklist-0"), "次の確認")
+  assert.equal(f.buttons()[0].disabled, false)
+  await f.typeInput("checklist-0", "確認")
+  assert.equal(f.buttons()[0].disabled, true)
+  await act(async () => f.submit())
+  assert.equal(f.state.writes, 1)
+  await finish()
+  assert.equal(input("title"), "")
+  assert.equal(input("checklist-0"), undefined)
+  assert.equal(win.sessionStorage.getItem(draftKey), null)
+})
+
+test("保存失敗後に同じ内容へ戻したら通常の追加ボタンだけで一度だけ再送できる", async t => {
+  const { f, retryButton } = await failAfterEditing(t, "進む")
+  assert.ok(retryButton())
+  await f.title("送信中の作業")
+  assert.ok(retryButton(), "サブタスクがまだ異なる")
+  await f.typeInput("checklist-0", "確認")
+  assert.ok(!retryButton())
+  assert.equal(f.buttons()[0].disabled, false)
+  f.state.fail = false
+  await act(async () => { f.buttons()[0].click(); f.submit() })
+  assert.equal(f.state.writes, 2)
+  assert.deepEqual(f.state.inputs[1], f.state.inputs[0])
+  assert.equal(win.sessionStorage.getItem(draftKey), null)
+  assert.deepEqual(f.state.paths, ["/projects/12?created=91"])
+})
+
+test("先の作業の再試行中だけ別の作業の入力と送信を止める", async t => {
+  const { f, input, edited, retryButton } = await failAfterEditing(t, "続けて追加")
+  const pending = Promise.withResolvers()
+  f.state.pending = pending.promise
+  f.state.fail = false
+  await act(async () => retryButton().click())
+  assert.equal(f.container.querySelector("fieldset").disabled, true)
+  assert.equal(f.buttons()[0].disabled, true)
+  await act(async () => f.submit())
+  assert.equal(f.state.writes, 2)
+  await act(async () => pending.resolve())
+  assert.equal(f.container.querySelector("fieldset").disabled, false)
+  assert.equal(f.buttons()[0].disabled, false)
+  assert.equal(input("title"), "次の作業")
+  assert.equal(win.sessionStorage.getItem(draftKey), edited)
+})
+
 for (const via of ["続けて追加", "進む"]) {
   for (const offline of [false, true]) {
     const result = offline ? "オフライン待機" : "保存成功"
@@ -227,6 +311,121 @@ for (const via of ["続けて追加", "進む"]) {
       assert.equal(f.state.writes, 1)
     })
   }
+
+  test(`${via}で再編集後に先の保存が失敗したら、入力を残して先の作業だけ再試行できる`, async t => {
+    const { f, input, edited, retryButton } = await failAfterEditing(t, via)
+    const notice = f.container.querySelector('[role="alert"]')?.textContent ?? ""
+    assert.match(notice, /先ほどのタスクを追加できませんでした/)
+    assert.match(notice, /送信中の作業/)
+    assert.equal(input("title"), "次の作業")
+    assert.equal(win.sessionStorage.getItem(draftKey), edited)
+    const retry = retryButton()
+    assert.ok(retry)
+    f.state.fail = false
+    await act(async () => { retry.click(); retry.click() })
+    assert.deepEqual(f.state.taskOwners, ["first", "first"])
+    assert.deepEqual(f.state.inputs[1], f.state.inputs[0])
+    assert.doesNotMatch(f.container.textContent, /先ほどのタスクを追加できませんでした/)
+    assert.equal(input("title"), "次の作業")
+    assert.equal(input("checklist-0"), "次の確認")
+    assert.equal(win.sessionStorage.getItem(draftKey), edited)
+    assert.deepEqual(f.state.paths, [])
+    assert.deepEqual(f.state.replacements, [])
+  })
+
+  test(`${via}で先の作業の再試行に失敗しても入力を維持し、オフライン待機が確定すると再試行を終える`, async t => {
+    const { f, input, edited, retryButton } = await failAfterEditing(t, via)
+    assert.ok(retryButton())
+    await act(async () => retryButton().click())
+    assert.deepEqual(f.state.inputs[1], f.state.inputs[0])
+    assert.equal(input("title"), "次の作業")
+    assert.equal(win.sessionStorage.getItem(draftKey), edited)
+    assert.equal(retryButton()?.disabled, false)
+    f.state.fail = false
+    f.state.offline = true
+    await act(async () => retryButton().click())
+    assert.deepEqual(f.state.taskOwners, ["first", "first", "first"])
+    assert.deepEqual(f.state.inputs[2], f.state.inputs[0])
+    assert.equal(retryButton(), undefined)
+    assert.equal(input("title"), "次の作業")
+    assert.equal(win.sessionStorage.getItem(draftKey), edited)
+    assert.deepEqual(f.state.paths, [])
+    assert.deepEqual(f.state.replacements, [])
+  })
+
+  test(`${via}で先の保存失敗を表示中にログアウトしたら古い通知から再試行できない`, async t => {
+    const { f, retryButton } = await failAfterEditing(t, via)
+    const retry = retryButton()
+    assert.ok(retry)
+    win.localStorage.setItem(draftKey + ".epoch", "signed-out")
+    f.state.fail = false
+    await act(async () => retry.click())
+    assert.deepEqual(f.state.taskOwners, ["first"])
+  })
+
+  test(`${via}で再編集後にアカウントを切り替えると前の保存失敗を引き継がない`, async t => {
+    const { f, input, finish } = await resumePendingTask(t, via)
+    await f.title("次の作業")
+    await f.renderOwner("second")
+    await f.title("別の利用者の作業")
+    f.state.fail = true
+    await finish()
+    assert.equal(input("title"), "別の利用者の作業")
+    assert.equal(JSON.parse(win.sessionStorage.getItem(draftKey)).ownerId, "second")
+    assert.doesNotMatch(f.container.textContent, /送信中の作業|次の作業|追加できませんでした|再試行する/)
+    assert.equal(f.container.querySelector('[role="alert"]'), null)
+    assert.deepEqual(f.state.taskOwners, ["first"])
+  })
+
+  test(`${via}で再開して空のサブタスクを増減しても同じ作業は再送できない`, async t => {
+    const { f, input, finish } = await resumePendingTask(t, via)
+    const add = [...f.container.querySelectorAll("button")].find(b => b.textContent.includes("項目追加"))
+    await act(async () => add.click())
+    assert.equal(input("checklist-1"), "")
+    await act(async () => { f.buttons()[0].click(); f.submit() })
+    assert.equal(f.state.writes, 1)
+    assert.equal(f.buttons()[0].disabled, true)
+    await f.typeInput("checklist-1", "  ")
+    assert.equal(f.buttons()[0].disabled, true)
+    await act(async () => f.container.querySelector('button[aria-label="サブタスク2を削除"]').click())
+    assert.equal(input("checklist-1"), undefined)
+    assert.equal(f.buttons()[0].disabled, true)
+    await act(async () => add.click())
+    await finish()
+    assert.equal(f.state.writes, 1)
+    assert.equal(input("title"), "")
+    assert.equal(win.sessionStorage.getItem(draftKey), null)
+  })
+
+  test(`${via}で追加したサブタスクを空に戻したら再送できず、保存後に下書きも残らない`, async t => {
+    const { f, input, finish } = await resumePendingTask(t, via)
+    const add = [...f.container.querySelectorAll("button")].find(b => b.textContent.includes("項目追加"))
+    await act(async () => add.click())
+    await f.typeInput("checklist-1", "入力して取り消す")
+    assert.equal(f.buttons()[0].disabled, false)
+    await f.typeInput("checklist-1", "")
+    assert.equal(input("checklist-1"), "")
+    assert.equal(f.buttons()[0].disabled, true)
+    await act(async () => f.submit())
+    assert.equal(f.state.writes, 1)
+    await finish()
+    assert.equal(input("title"), "")
+    assert.equal(win.sessionStorage.getItem(draftKey), null)
+  })
+
+  test(`${via}で再開して追加したサブタスクの入力は先の保存後も残る`, async t => {
+    const { f, input, finish } = await resumePendingTask(t, via)
+    const add = [...f.container.querySelectorAll("button")].find(b => b.textContent.includes("項目追加"))
+    await act(async () => add.click())
+    assert.equal(f.buttons()[0].disabled, true)
+    await f.typeInput("checklist-1", "追記した内容")
+    assert.equal(f.buttons()[0].disabled, false)
+    await finish()
+    assert.equal(input("title"), "送信中の作業")
+    assert.equal(input("checklist-1"), "追記した内容")
+    assert.deepEqual(JSON.parse(win.sessionStorage.getItem(draftKey)).checklist, ["確認", "追記した内容"])
+    assert.equal(f.state.writes, 1)
+  })
 
   test(`${via}で再開した作業は保存失敗後に再試行できる`, async t => {
     const { f, input, finish } = await resumePendingTask(t, via)
