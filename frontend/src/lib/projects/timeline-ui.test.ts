@@ -15,11 +15,11 @@ const outfile = join(directory, "fixture.cjs")
 const mocks = {
   "next/link": "import React from 'react';export default function Link({children,href,...props}){return React.createElement('a',{...props,href,onClick:e=>{e.preventDefault();globalThis.__listFixture.navigate(href)}},children)}",
   "next/navigation": "export const useSearchParams=()=>globalThis.__listFixture.params;export const useRouter=()=>({push:href=>globalThis.__listFixture.pushes.push(href)})",
-  "@/lib/api/client": "export const apiFetch=(...args)=>globalThis.__listFixture.request(...args);export const apiFetchForOwner=(path,_owner,init)=>globalThis.__listFixture.request(path,init);export const readFreshBrowserSessionUserId=async()=>'fixture-owner';export class ApiException extends Error{};export const readPersistedBrowserSessionUserId=readFreshBrowserSessionUserId;export const isSessionMismatchError=()=>false;",
+  "@/lib/api/client": "export const apiFetch=(...args)=>globalThis.__listFixture.request(...args);export const apiFetchForOwner=(path,_owner,init)=>globalThis.__listFixture.request(path,init);export const readFreshBrowserSessionUserId=async()=>'fixture-owner';export class ApiException extends Error{constructor(status,error){super(error.message);this.status=status;this.error=error}};export const readPersistedBrowserSessionUserId=readFreshBrowserSessionUserId;export const isSessionMismatchError=()=>false;",
 }
 await build({
   absWorkingDir: frontend, outfile, platform: "node", format: "cjs", bundle: true, logLevel: "silent",
-  stdin: { contents: "export{act,createElement}from'react';export{createRoot}from'react-dom/client';export{ProjectHomeClient}from'./src/components/projects/ProjectHomeClient';export{deleteProject}from'./src/lib/api/projects';export{clearDeletedProjects}from'./src/lib/projects/deleted-projects';export{clearCreatedProjects}from'./src/lib/projects/created-projects'", resolveDir: frontend, loader: "tsx" },
+  stdin: { contents: "export{ApiException}from'@/lib/api/client';export{OUTBOX_FLUSHED_EVENT}from'./src/lib/pwa/outbox-sync';export{act,createElement}from'react';export{createRoot}from'react-dom/client';export{ProjectHomeClient}from'./src/components/projects/ProjectHomeClient';export{deleteProject}from'./src/lib/api/projects';export{clearDeletedProjects}from'./src/lib/projects/deleted-projects';export{clearCreatedProjects}from'./src/lib/projects/created-projects'", resolveDir: frontend, loader: "tsx" },
   plugins: [{ name: "project-list-boundaries", setup(b) {
     b.onResolve({ filter: /^(?:react|react-dom)(?:\/.*)?$/ }, a => ({ path: req.resolve(a.path), external: true }))
     b.onResolve({ filter: /.*/ }, a => Object.hasOwn(mocks, a.path) ? { path: a.path, namespace: "mock" } : undefined)
@@ -31,7 +31,7 @@ for (const name of ["document", "navigator", "HTMLElement", "Element", "Node", "
   Object.defineProperty(globalThis, name, { configurable: true, value: win[name] })
 Object.defineProperty(globalThis, "window", { configurable: true, value: win })
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
-const { act, createElement, createRoot, ProjectHomeClient, clearDeletedProjects, clearCreatedProjects } = createRequire(import.meta.url)(outfile)
+const { ApiException, OUTBOX_FLUSHED_EVENT, act, createElement, createRoot, ProjectHomeClient, clearDeletedProjects, clearCreatedProjects } = createRequire(import.meta.url)(outfile)
 after(() => { stop(); win.happyDOM.close(); rmSync(directory, { recursive: true, force: true }) })
 const sample = (id, name, total, completed, date = null) => ({ id, name, total_task_count: total, completed_task_count: completed, nearest_scheduled_at: date })
 const samples = () => [sample("41", "SNS運用", 6, 2, "2026-11-23T03:00:00Z"), sample("42", "公開を終える", 2, 2), sample("43", "TaskのないProject", 0, 0)]
@@ -93,7 +93,10 @@ test("date update sends existing PATCH payload, prevents duplicate submissions, 
   await f.click('[data-action="plus-day"]')
   const writes=f.state.calls.filter(c=>c.init?.method==="PATCH")
   assert.equal(writes.length,1);assert.equal(writes[0].path,"/api/v1/tasks/1")
-  const sent=JSON.parse(writes[0].init.body).task.scheduled_at
+  const payload=JSON.parse(writes[0].init.body).task
+  assert.equal(payload.expected_project_id,task.project_id)
+  assert.ok(!Object.hasOwn(payload,"project_id"))
+  const sent=payload.scheduled_at
   const before=new Date(task.scheduled_at),afterDate=new Date(sent)
   assert.equal(afterDate.getHours(),before.getHours());assert.equal(afterDate.getDate(),before.getDate()+1)
   await act(async()=>finish({task:{...task,scheduled_at:sent}}))
@@ -173,4 +176,124 @@ test("titles render as text, body fields never appear, and older reads cannot un
   assert.equal(panel(f).querySelector('input[type="date"]').value,'2026-12-29')
   await act(async()=>finishWrite({task:{...task,scheduled_at:sent}}))
   assert.match(panel(f).textContent,/期限を保存しました/)
+})
+
+const flush = sent => act(async () => {
+  window.dispatchEvent(new win.CustomEvent(OUTBOX_FLUSHED_EVENT, { detail: { sent, failed: 1, remaining: 1 } }))
+})
+const reads = f => f.state.calls.filter(call => call.path === "/api/v1/projects/timeline").length
+const unavailableError = status => new ApiException(status, { code: "not_found", message: "private-response-marker" })
+
+test("a task moved between visible projects keeps the destination deadline and requires a fresh selection", async t => {
+  const task = sampleTask("1", "pending", null)
+  const f = await fixture(t, s => { s.tasks = [task] })
+  await f.click('[data-task-id="1"]')
+  const moved = { ...task, project_id: "43", scheduled_at: new Date(2026,11,29,14).toISOString() }
+  f.state.respond = async (path, init) => {
+    if (init?.method === "PATCH") {
+      const patch = JSON.parse(init.body).task
+      if (patch.expected_project_id !== undefined && patch.expected_project_id !== moved.project_id) throw unavailableError(404)
+      moved.scheduled_at = patch.scheduled_at
+      return { task: moved }
+    }
+    return { projects: f.state.projects, tasks: [moved], truncated: false }
+  }
+  await f.click('[data-action="plus-day"]')
+  assert.equal(moved.scheduled_at, new Date(2026,11,29,14).toISOString())
+  assert.equal(reads(f), 2)
+  assert.ok(!panel(f))
+  assert.match(f.container.textContent, /利用できません/)
+  await f.click('[data-task-id="1"]')
+  assert.match(panel(f).textContent, /TaskのないProject/)
+  assert.equal(panel(f).querySelector('input[type="date"]').value, "2026-12-29")
+})
+
+for (const status of [403, 404]) {
+  test("timeline drops unavailable task data before refetch after HTTP " + status, async t => {
+    const f = await fixture(t, s => { s.tasks = [sampleTask("1", "pending", null)] })
+    await f.click('[data-task-id="1"]')
+    let finishRead
+    f.state.respond = async (path, init) => {
+      if (init?.method === "PATCH") throw unavailableError(status)
+      return new Promise(resolve => { finishRead = resolve })
+    }
+    await f.click('[data-action="plus-day"]')
+    assert.ok(!panel(f))
+    assert.equal(reads(f), 2)
+    assert.match(f.container.textContent, /利用できません/)
+    assert.doesNotMatch(f.container.textContent, /期限タスク1|SNS運用|接続を確認|private-response-marker/)
+    await act(async () => finishRead({ projects: [], tasks: [], truncated: false }))
+    assert.ok(!f.container.querySelector('[data-task-id="1"]'))
+    assert.match(f.container.textContent, /プロジェクトはまだありません/)
+  })
+}
+
+test("timeline keeps the deadline available for retry on a temporary HTTP failure", async t => {
+  const f = await fixture(t, s => { s.tasks = [sampleTask("1")] })
+  await f.click('[data-task-id="1"]')
+  f.state.respond = async () => { throw unavailableError(503) }
+  await f.click('[data-action="clear-deadline"]')
+  assert.equal(reads(f), 1)
+  assert.match(panel(f).textContent, /元の期限に戻しました/)
+  assert.equal(panel(f).querySelector('input[type="date"]').value, "2026-12-28")
+})
+
+test("successful outbox flush invalidates the selected deadline, failed-only flush does not", async t => {
+  const f = await fixture(t, s => { s.tasks = [sampleTask("1")] })
+  await f.click('[data-task-id="1"]')
+  await flush(0)
+  assert.equal(reads(f), 1)
+  assert.ok(panel(f))
+  let finishRead
+  f.state.respond = () => new Promise(resolve => { finishRead = resolve })
+  await flush(1)
+  assert.equal(reads(f), 2)
+  assert.ok(!panel(f))
+  const fresh = sampleTask("1", "pending", new Date(2026,11,30,13).toISOString())
+  await act(async () => finishRead({ projects: f.state.projects, tasks: [fresh], truncated: false }))
+  await f.click('[data-task-id="1"]')
+  assert.equal(panel(f).querySelector('input[type="date"]').value, "2026-12-30")
+})
+
+test("outbox successes during a pending deadline write cause one reload after it settles", async t => {
+  const task = sampleTask("1")
+  const f = await fixture(t, s => { s.tasks = [task] })
+  await f.click('[data-task-id="1"]')
+  let finishWrite
+  f.state.respond = (path, init) => {
+    if (init?.method === "PATCH") return new Promise(resolve => {
+      finishWrite = () => resolve({ task: { ...task, scheduled_at: JSON.parse(init.body).task.scheduled_at } })
+    })
+    return { projects: f.state.projects, tasks: [{ ...task, scheduled_at: null }], truncated: false }
+  }
+  await f.click('[data-action="plus-day"]')
+  await flush(1)
+  await flush(2)
+  assert.equal(reads(f), 1)
+  assert.ok(panel(f).querySelector('[data-action="plus-day"]').disabled)
+  await act(async () => finishWrite())
+  assert.equal(reads(f), 2)
+  assert.ok(!panel(f))
+  assert.match(f.container.textContent, /期限未設定（1件）/)
+})
+
+test("Today repositions the three-month grid even when the period is unchanged", async t => {
+  const f = await fixture(t)
+  const clickText = async text => {
+    const button = [...f.container.querySelectorAll("button")].find(el => el.textContent === text)
+    await act(async () => button.click())
+  }
+  await clickText("3か月")
+  const grid = f.container.querySelector('[aria-label="横軸タイムライン"]')
+  Object.defineProperty(grid, "clientWidth", { value: 1000, configurable: true })
+  for (const changePeriod of [false, true, false]) {
+    if (changePeriod) await clickText("次へ")
+    grid.scrollLeft = 2900
+    await clickText("今日")
+    const column = grid.querySelector('[aria-current="date"]')
+    assert.ok(column)
+    const index = [...column.parentElement.children].indexOf(column)
+    const left = 224 + index * 44 - grid.scrollLeft
+    assert.ok(left >= 224 && left + 44 <= grid.clientWidth)
+  }
 })

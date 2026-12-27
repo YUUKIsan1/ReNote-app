@@ -35,6 +35,22 @@ test("task deletion hides an inaccessible task behind not found and rolls back",
   assert.equal(calls.length, 3);
 });
 
+test("task update compares the original project under the row lock before applying changes", async () => {
+  const client = transitionClient({ locked: { id: 10, status: "pending", project_id: 2 } });
+  await assert.rejects(updateTask(client, "7", "10", { expected_project_id: "1", scheduled_at: "" }), TaskNotFoundError);
+  assert.match(client.calls[1].text, /FOR UPDATE/);
+  assert.equal(client.calls.at(-1).text, "ROLLBACK");
+  assert.ok(!client.calls.some(call => call.text.includes("UPDATE tasks")));
+});
+
+test("task update never silently drops a malformed project precondition", async () => {
+  for (const expected_project_id of [null, "", 1, "0", ["1"], "1.0", "x"]) {
+    const client = transitionClient({ locked: { id: 10, status: "pending", project_id: 1 } });
+    await assert.rejects(updateTask(client, "7", "10", { expected_project_id, scheduled_at: "" }), TaskRequestError);
+    assert.ok(!client.calls.some(call => call.text.includes("UPDATE tasks")));
+  }
+});
+
 test("task update changes only supplied editable fields and keeps the write atomic", async () => {
   const client = transitionClient({ locked: { id: 10, status: "pending", project_id: 1, project_status_option_id: 20 } });
   await updateTask(client, "7", "10", { title: " 更新後 ", labels: ["重要", "重要", ""] });

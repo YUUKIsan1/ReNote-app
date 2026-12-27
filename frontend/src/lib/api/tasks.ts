@@ -124,7 +124,10 @@ export interface CreateTaskInput {
   external_url?: string | null
 }
 
-export type UpdateTaskInput = Partial<Omit<CreateTaskInput, "status" | "status_option_id">>
+export type UpdateTaskInput = Partial<Omit<CreateTaskInput, "status" | "status_option_id">> & {
+  /** Reject a stale edit without moving the task back to its former project. */
+  expected_project_id?: string
+}
 
 function taskWritePayload<T extends { scheduled_at?: string }>(input: T) {
   return input.scheduled_at === undefined ? input : { ...input, scheduled_at: serializeTaskScheduledAt(input.scheduled_at) }

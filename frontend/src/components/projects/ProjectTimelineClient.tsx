@@ -1,10 +1,12 @@
 "use client"
 
 import Link from "next/link"
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { CheckCircle2, ChevronDown, ChevronRight, Clock3, Diamond } from "lucide-react"
 import { ProjectListHeader } from "@/components/projects/ProjectListHeader"
 import { TaskStatusBadge } from "@/components/tasks/TaskStatusBadge"
+import { ApiException } from "@/lib/api/client"
+import { OUTBOX_FLUSHED_EVENT } from "@/lib/pwa/outbox-sync"
 import { fetchProjectTimeline } from "@/lib/api/projects"
 import { TASKS_CHANGED_EVENT, updateTask } from "@/lib/api/tasks"
 import { dayKey, WEEKDAY_LABELS } from "@/lib/calendar/dates"
@@ -32,11 +34,14 @@ export function ProjectTimelineClient() {
   const [range, setRange] = useState<TimelineRange>("2w")
   const [anchor, setAnchor] = useState(() => new Date())
   const [today, setToday] = useState(() => new Date())
+  const [todayRequest, setTodayRequest] = useState(0)
+  const [selectionLost, setSelectionLost] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [saveMessage, setSaveMessage] = useState<string | null>(null)
   const savingRef = useRef(false)
+  const refreshAfterSave = useRef(false)
   const requestVersion = useRef(0)
   const mounted = useRef(false)
   const load = useCallback(() => {
@@ -53,12 +58,30 @@ export function ProjectTimelineClient() {
         if (mounted.current && version === requestVersion.current) setLoading(false)
       })
   }, [])
+  // Invalidate the editor immediately so a stale deadline cannot be reused
+  // while the timeline is being fetched, or if that request fails.
+  const reloadTimeline = useCallback(() => {
+    setSelectedId(null)
+    setData(null)
+    setToday(new Date())
+    setError(false)
+    setLoading(true)
+    load()
+  }, [load])
   useEffect(() => {
     mounted.current = true
     void load()
     const refresh = () => { if (savingRef.current) return; setToday(new Date()); setLoading(true); setError(false); void load() }
+    const onFlushed = (event: Event) => {
+      if (!((event as CustomEvent<{ sent: number }>).detail?.sent > 0)) return
+      // mutateTask emits TASKS_CHANGED_EVENT even for our own failed save.
+      // Only queue independent outbox successes while a PATCH is in progress.
+      if (savingRef.current) refreshAfterSave.current = true
+      else reloadTimeline()
+    }
     // Recompute date-only status at midnight, including a tab left open overnight.
     const tick = window.setInterval(() => setToday(new Date()), 60_000)
+    window.addEventListener(OUTBOX_FLUSHED_EVENT, onFlushed)
     window.addEventListener(TASKS_CHANGED_EVENT, refresh)
     window.addEventListener(PROJECTS_CHANGED_EVENT, refresh)
     window.addEventListener("pageshow", refresh)
@@ -66,11 +89,12 @@ export function ProjectTimelineClient() {
       mounted.current = false
       requestVersion.current += 1
       window.clearInterval(tick)
+      window.removeEventListener(OUTBOX_FLUSHED_EVENT, onFlushed)
       window.removeEventListener(TASKS_CHANGED_EVENT, refresh)
       window.removeEventListener(PROJECTS_CHANGED_EVENT, refresh)
       window.removeEventListener("pageshow", refresh)
     }
-  }, [load])
+  }, [load, reloadTimeline])
 
   const projects = data?.projects ?? []
   const active = projects.filter(project => projectStatus(project) === "進行中")
@@ -86,7 +110,7 @@ export function ProjectTimelineClient() {
   const selected = data?.tasks.find(task => task.id === selectedId) ?? null
   const selectedProject = selected ? projects.find(project => project.id === selected.project_id) : null
 
-  function select(task: ProjectTimelineTask) { setSaveError(null); setSaveMessage(null); setSelectedId(task.id) }
+  function select(task: ProjectTimelineTask) { setSelectionLost(false); setSaveError(null); setSaveMessage(null); setSelectedId(task.id) }
   async function saveDeadline(task: ProjectTimelineTask, scheduledAt: string) {
     if (savingRef.current) return
     if (navigator.onLine === false) { setSaveError("オフラインでは期限を保存できません。接続してからお試しください。"); return }
@@ -98,18 +122,38 @@ export function ProjectTimelineClient() {
     setLoading(false)
     const replace = (next: ProjectTimelineTask) => setData(current => current ? { ...current, tasks: current.tasks.map(item => item.id === next.id ? next : item) } : current)
     replace({ ...task, scheduled_at: scheduledAt || null })
+    function invalidateSelection() {
+      setSelectionLost(true)
+      refreshAfterSave.current = true
+    }
     try {
-      const updated = await updateTask(task.id, { scheduled_at: scheduledAt })
+      const updated = await updateTask(task.id, { expected_project_id: task.project_id, scheduled_at: scheduledAt })
       if (!mounted.current) return
-      if (updated.id !== task.id || updated.project_id !== task.project_id || (scheduledAt ? Math.floor(Date.parse(updated.scheduled_at ?? "") / 1000) !== Math.floor(Date.parse(scheduledAt) / 1000) : Boolean(updated.scheduled_at))) throw new Error("Deadline update mismatch")
+      if (updated.id !== task.id || updated.project_id !== task.project_id) {
+        invalidateSelection()
+        return
+      }
+      if (scheduledAt ? Math.floor(Date.parse(updated.scheduled_at ?? "") / 1000) !== Math.floor(Date.parse(scheduledAt) / 1000) : Boolean(updated.scheduled_at)) throw new Error("Deadline update mismatch")
       // The existing PATCH serializer returns seconds; preserve the acknowledged input milliseconds.
       replace({ id: updated.id, project_id: task.project_id, title: updated.title, status: updated.status, status_option: updated.status_option, scheduled_at: scheduledAt || null, approved_at: updated.approved_at })
       setSaveMessage("期限を保存しました")
-    } catch {
-      if (mounted.current) { replace(task); setSaveError("期限を保存できませんでした。元の期限に戻しました。接続を確認して再度お試しください。") }
+    } catch (reason) {
+      if (!mounted.current) return
+      if (reason instanceof ApiException && (reason.status === 403 || reason.status === 404)) {
+        invalidateSelection()
+      } else {
+        replace(task)
+        setSaveError("期限を保存できませんでした。元の期限に戻しました。接続を確認して再度お試しください。")
+      }
     } finally {
       savingRef.current = false
-      if (mounted.current) setSaving(false)
+      if (mounted.current) {
+        setSaving(false)
+        if (refreshAfterSave.current) {
+          refreshAfterSave.current = false
+          reloadTimeline()
+        }
+      }
     }
   }
 
@@ -125,8 +169,9 @@ export function ProjectTimelineClient() {
     </div>
     <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
       <p aria-live="polite" className="text-sm tabular-nums text-text-secondary">{formatOverviewDate(period.start.toISOString())}〜{formatOverviewDate(period.days.at(-1)!.toISOString())}</p>
-      <div className="flex gap-1"><button className={CONTROL} onClick={() => setAnchor(shiftTimeline(period.start, range, -1))} type="button">前へ</button><button className={CONTROL} onClick={() => { const now = new Date(); setAnchor(now); setToday(now) }} type="button">今日</button><button className={CONTROL} onClick={() => setAnchor(shiftTimeline(period.start, range, 1))} type="button">次へ</button></div>
+      <div className="flex gap-1"><button className={CONTROL} onClick={() => setAnchor(shiftTimeline(period.start, range, -1))} type="button">前へ</button><button className={CONTROL} onClick={() => { const now = new Date(); setAnchor(now); setToday(now); setTodayRequest(n => n + 1) }} type="button">今日</button><button className={CONTROL} onClick={() => setAnchor(shiftTimeline(period.start, range, 1))} type="button">次へ</button></div>
     </div>
+    {selectionLost && <p role="alert" className="mt-4 rounded-lg border border-status-failed/30 bg-status-failed/10 p-4 text-sm text-status-failed">このタスクは元のプロジェクトで利用できません。最新の一覧から選び直してください。</p>}
     {loading && <p className="mt-4 rounded-lg border border-border-default bg-card p-4 text-sm text-text-secondary" role="status">タイムラインを読み込んでいます…</p>}
     {error && <div className="mt-4 rounded-lg border border-status-failed/30 bg-status-failed/10 p-4 text-sm text-status-failed" role="alert"><p>タイムラインを読み込めませんでした。</p><button className={`${CONTROL} mt-3`} data-action="retry-timeline" onClick={() => { setLoading(true); setError(false); void load() }} type="button">再試行する</button></div>}
     {data && !loading && !error && <>
@@ -136,7 +181,7 @@ export function ProjectTimelineClient() {
         {!visible.length && <p className="mt-4 text-sm text-text-muted">該当するプロジェクトはありません。</p>}
         {visible.length > 0 && !dated.length && <p className="mt-4 rounded-lg border border-border-default p-4 text-sm text-text-secondary">期限付きのタスクはありません。期限未設定のタスクから期限を設定できます。</p>}
         {visible.length > 0 && <>
-          <TimelineDesktop projects={visible} tasks={dated} window={period} today={today} concentrations={concentrations} onSelect={select} />
+          <TimelineDesktop todayRequest={todayRequest} projects={visible} tasks={dated} window={period} today={today} concentrations={concentrations} onSelect={select} />
           <div aria-label="週ごとのタイムライン" className="mt-4 space-y-5 md:hidden">{mobileTimelineGroups(dated, period, today).map(group => <section aria-label={group.label} key={group.label}><h2 className={`mb-2 text-sm font-semibold ${group.label === "期限切れ" ? "text-status-failed" : "text-text-primary"}`}>{group.label}<span className="ml-2 text-xs tabular-nums text-text-muted">{group.tasks.length}件</span></h2><ul className="space-y-2">{group.tasks.map((task,index) => <li key={task.id}>{(index === 0 || scheduledDay(group.tasks[index-1]) !== scheduledDay(task)) && <Concentration count={concentrations.get(scheduledDay(task)!)} day={scheduledDay(task)!} />}<TimelineTaskButton task={task} project={visible.find(project => project.id === task.project_id)!} today={today} onSelect={select} /></li>)}</ul></section>)}</div>
         </>}
         <details className="mt-5 rounded-lg border border-border-default bg-card"><summary className="min-h-11 cursor-pointer rounded-lg px-4 py-3 text-sm font-medium text-text-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand">期限未設定（{unscheduled.length}件）</summary><div className="space-y-4 px-3 pb-3">{!unscheduled.length && <p className="py-2 text-sm text-text-muted">期限未設定のタスクはありません。</p>}{visible.map(project => { const items = unscheduled.filter(task => task.project_id === project.id); return items.length ? <section key={project.id}><Link className="inline-flex min-h-11 items-center text-sm font-medium text-text-primary underline focus-visible:ring-2 focus-visible:ring-brand" href={projectPath(project.id)}>{project.name}</Link><ul className="space-y-2">{items.map(task => <li key={task.id}><TimelineTaskButton task={task} project={project} today={today} onSelect={select} /></li>)}</ul></section> : null })}</div></details>
@@ -160,21 +205,31 @@ function TimelineTaskButton({ task, project, today, onSelect }: { task: ProjectT
   return <button className="w-full min-w-0 rounded-lg border border-border-default bg-card p-3 text-left hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand" data-task-id={task.id} onClick={() => onSelect(task)} type="button"><span className="flex items-start gap-2"><span className="mt-1"><TaskIcon task={task} today={today} /></span><span className="min-w-0 flex-1"><span className={`block break-words text-sm font-medium ${task.status === "approved" ? "text-text-muted line-through" : "text-text-primary"}`}>{task.title}</span><span className="mt-2 flex flex-wrap items-center gap-2"><span className="max-w-full break-words rounded-md bg-secondary px-2 py-1 text-xs text-text-secondary">{project.name}</span><span className={`text-xs ${taskTone(task,today)}`}>{isOverdue(task,today) && "期限切れ · "}{task.scheduled_at ? formatOverviewDate(task.scheduled_at) : "期限未設定"}</span><TaskStatusBadge option={task.status_option} status={task.status} /></span></span></span></button>
 }
 
-type DesktopProps = { projects: ProjectTimelineProject[]; tasks: ProjectTimelineTask[]; window: ReturnType<typeof timelineWindow>; today: Date; concentrations: Map<string, number>; onSelect: (task: ProjectTimelineTask) => void }
+type DesktopProps = { todayRequest: number; projects: ProjectTimelineProject[]; tasks: ProjectTimelineTask[]; window: ReturnType<typeof timelineWindow>; today: Date; concentrations: Map<string, number>; onSelect: (task: ProjectTimelineTask) => void }
 const DAY_WIDTH = 44
 const LEFT_WIDTH = 224
-function TimelineDesktop({ projects, tasks, window, today, concentrations, onSelect }: DesktopProps) {
+function TimelineDesktop({ todayRequest, projects, tasks, window, today, concentrations, onSelect }: DesktopProps) {
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
   const width = window.days.length * DAY_WIDTH
   const startKey = dayKey(window.start), endKey = dayKey(window.end)
   const positions = new Map(window.days.map((date,index) => [dayKey(date),index * DAY_WIDTH]))
   const todayX = positions.get(dayKey(today))
+  const grid = useRef<HTMLDivElement>(null)
+  const handledTodayRequest = useRef(0)
+  useLayoutEffect(() => {
+    const region = grid.current
+    if (!region || todayRequest === handledTodayRequest.current || todayX === undefined) return
+    handledTodayRequest.current = todayRequest
+    // Only the date columns scroll. The sticky project column covers the left edge.
+    const visibleWidth = region.clientWidth - LEFT_WIDTH
+    if (visibleWidth > 0) region.scrollLeft = Math.max(0, todayX + (DAY_WIDTH - visibleWidth) / 2)
+  }, [todayRequest, todayX])
   const inRange = (task: ProjectTimelineTask) => { const key = scheduledDay(task)!; return key >= startKey && key < endKey }
-  return <div aria-label="横軸タイムライン" className="mt-4 hidden max-h-[65vh] min-w-0 overflow-auto overscroll-contain rounded-lg border border-border-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand md:block" role="region" tabIndex={0}>
+  return <div ref={grid} aria-label="横軸タイムライン" className="mt-4 hidden max-h-[65vh] min-w-0 overflow-auto overscroll-contain rounded-lg border border-border-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand md:block" role="region" tabIndex={0}>
     <div style={{ minWidth: width + LEFT_WIDTH, width: "100%" }}>
       <div className="sticky top-0 z-30 flex border-b border-border-default bg-card">
         <div className="sticky left-0 z-40 flex shrink-0 items-center border-r border-border-default bg-card px-3 text-sm font-medium text-text-secondary" style={{ width: LEFT_WIDTH }}>プロジェクト / 完了率</div>
-        <div className="flex min-w-0 flex-1">{window.days.map(date => <div className={`flex min-h-20 shrink-0 flex-col items-center justify-center border-r border-border-default py-2 text-xs ${dayKey(date) === dayKey(today) ? "bg-brand/10 text-brand" : "text-text-secondary"}`} key={dayKey(date)} style={{ minWidth: DAY_WIDTH, width: `${100 / window.days.length}%` }}><span>{date.getMonth()+1}/{date.getDate()}</span><span className="mt-1 text-text-muted">{WEEKDAY_LABELS[date.getDay()]}</span>{dayKey(date) === dayKey(today) && <span className="mt-1 font-medium">今日</span>}<Concentration compact day={dayKey(date)} count={concentrations.get(dayKey(date))} /></div>)}</div>
+        <div className="flex min-w-0 flex-1">{window.days.map(date => <div aria-current={dayKey(date) === dayKey(today) ? "date" : undefined} className={`flex min-h-20 shrink-0 flex-col items-center justify-center border-r border-border-default py-2 text-xs ${dayKey(date) === dayKey(today) ? "bg-brand/10 text-brand" : "text-text-secondary"}`} key={dayKey(date)} style={{ minWidth: DAY_WIDTH, width: `${100 / window.days.length}%` }}><span>{date.getMonth()+1}/{date.getDate()}</span><span className="mt-1 text-text-muted">{WEEKDAY_LABELS[date.getDay()]}</span>{dayKey(date) === dayKey(today) && <span className="mt-1 font-medium">今日</span>}<Concentration compact day={dayKey(date)} count={concentrations.get(dayKey(date))} /></div>)}</div>
       </div>
       {projects.map(project => {
         const items = tasks.filter(task => task.project_id === project.id)
