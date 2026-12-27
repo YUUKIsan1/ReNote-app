@@ -45,6 +45,7 @@ function ChannelDetail({ slug }: { slug: string }) {
   const [focusState, setFocusState] = useState<FocusState | null>(null)
   const [composerText, setComposerText] = useState("")
   const [posting, setPosting] = useState(false)
+  const [postRefresh, setPostRefresh] = useState<"loading" | "failed" | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [logs, setLogs] = useState<FocusLog[]>([])
@@ -119,8 +120,26 @@ function ChannelDetail({ slug }: { slug: string }) {
     }
   }, [slug])
 
+  // The POST is already acknowledged. A retry here must only read the list.
+  async function reloadPostedMemos() {
+    if (postRefresh === "loading") return
+    setPostRefresh("loading")
+    try {
+      const { data } = await fetchChannelMemos(slug)
+      setMemos(data)
+      setPostRefresh(data.length ? null : "failed")
+    } catch (reason) {
+      if (reason instanceof ApiException && [401, 403, 404].includes(reason.status)) {
+        setChannel(null)
+        setError("送信済みです。チャンネルを表示できません。")
+        return
+      }
+      setPostRefresh("failed")
+    }
+  }
+
   async function handlePost() {
-    if (!channel || !composerText.trim() || posting) return
+    if (!channel || !composerText.trim() || posting || postRefresh === "loading") return
     setPosting(true)
     setError(null)
     try {
@@ -129,9 +148,10 @@ function ChannelDetail({ slug }: { slug: string }) {
         mode: "quick",
         channel_ids: [channel.id],
       })
-      if (memo) setMemos((items) => [memo, ...items])
       setChannel((current) => current && { ...current, memo_count: current.memo_count + 1 })
-      setComposerText("")
+      setComposerText(current => current === composerText ? "" : current)
+      if (memo) setMemos((items) => [memo, ...items])
+      else await reloadPostedMemos()
     } catch (postError) {
       console.error("[channels] failed to create channel note", postError)
       setError("一言を送れませんでした")
@@ -185,7 +205,18 @@ function ChannelDetail({ slug }: { slug: string }) {
           {logError && <p className="text-sm text-status-failed" role="alert">{logError}</p>}
           <section className="min-w-0 overflow-hidden rounded-lg border border-border-default bg-card">
             <div className="min-h-[320px] space-y-2 p-3 sm:p-5">
-              {timeline.length === 0 ? (
+              {postRefresh === "loading" && (
+                <p className="text-sm text-text-secondary" role="status">送信済みです。一覧を更新しています…</p>
+              )}
+              {postRefresh === "failed" && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-sm text-text-secondary" role="status">送信済みです。一覧を更新できませんでした。</p>
+                  <button className="action-secondary" type="button" disabled={posting} onClick={() => void reloadPostedMemos()}>
+                    一覧を再読み込み
+                  </button>
+                </div>
+              )}
+              {!postRefresh && timeline.length === 0 ? (
                 <div className="grid min-h-[280px] place-items-center text-center">
                   <div>
                     <Hash aria-hidden className="mx-auto h-6 w-6 text-text-muted" />
@@ -225,7 +256,7 @@ function ChannelDetail({ slug }: { slug: string }) {
                   aria-busy={posting}
                   aria-label="一言を送る"
                   className="action-icon-primary shrink-0"
-                  disabled={!composerText.trim() || posting}
+                  disabled={!composerText.trim() || posting || postRefresh === "loading"}
                   onClick={() => void handlePost()}
                   type="button"
                 >

@@ -5,7 +5,6 @@ import { ActionLabel, RetryLabel } from "@/components/common/ActionFeedback"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { ArrowLeft, Search, X } from "lucide-react"
 import { useMemoPages } from "@/lib/memos/use-memo-pages"
-import { createMemo, deleteMemo } from "@/lib/api/memos"
 import { listOutbox, QueuedOfflineError } from "@/lib/pwa/outbox"
 import { OUTBOX_FLUSHED_EVENT } from "@/lib/pwa/outbox-sync"
 import { useSessionOwner } from "@/lib/auth/use-session-owner"
@@ -109,7 +108,7 @@ function QuickMemoDialog({ ownerId, onClose, ...props }: DialogProps) {
 
 function OwnedQuickMemoDialog({ onClose, projectId, projectName, owner }: DialogProps & { owner: string }) {
   const [text, setText] = useState("")
-  const { query, setQuery, setComposing, memos, loading, adding, more, error: loadError, reload: loadMemos, commitMutation, verifyOwner, offline } = useMemoPages(owner)
+  const { query, setQuery, setComposing, memos, loading, adding, more, error: loadError, reload: loadMemos, saveQuickMemo, removeMemo, verifyOwner, offline } = useMemoPages(owner)
   const [submitting, setSubmitting] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [queuedNotice, setQueuedNotice] = useState<string | null>(null)
@@ -204,8 +203,7 @@ function OwnedQuickMemoDialog({ onClose, projectId, projectName, owner }: Dialog
     // was in flight belongs to the next memo and must be kept.
     const clearSentText = () => setText((current) => (current.trim() === memoText ? "" : current))
     try {
-      const created = await createMemo({ memo_text: memoText, mode: "quick", ...(projectId ? { project_id: projectId } : {}) }, owner)
-      await commitMutation(created ? current => [created, ...current.filter(memo => memo.id !== created.id)] : null)
+      await saveQuickMemo(memoText, projectId)
       clearSentText()
       setQueuedNotice(null)
       textareaRef.current?.focus()
@@ -229,8 +227,7 @@ function OwnedQuickMemoDialog({ onClose, projectId, projectName, owner }: Dialog
     setDeleting(true)
     setSaveError(null)
     try {
-      await deleteMemo(reading.id, owner)
-      await commitMutation((current) => current.filter((memo) => memo.id !== reading.id))
+      await removeMemo(reading.id)
       setConfirmDelete(false)
       setReadingId(null)
     } catch (error) {

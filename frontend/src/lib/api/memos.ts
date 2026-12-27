@@ -50,12 +50,12 @@ export async function fetchQuickMemoPage(owner: string, q: string, cursor: strin
   }
 }
 
-export async function fetchMemo(id: string, owner?: string): Promise<MemoRecord> {
+export async function fetchMemo(id: string, owner?: string, networkOnly = false): Promise<MemoRecord> {
   const read = () => {
     const path = `/api/v1/memos/${id}`
     return owner === undefined
       ? apiFetch<{ memo: MemoRecord }>(path, { cache: "no-store" })
-      : apiFetchForOwner<{ memo: MemoRecord }>(path, owner, { cache: "no-store" })
+      : apiFetchForOwner<{ memo: MemoRecord }>(path, owner, { cache: "no-store" }, networkOnly)
   }
   const data = await read().catch(error => {
     // Retry a superseded detail once. Never replay the mutation.

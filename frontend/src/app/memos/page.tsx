@@ -9,7 +9,6 @@ import { LoadingRows } from "@/components/common/LoadingRows"
 import { ActionLabel, RetryLabel } from "@/components/common/ActionFeedback"
 import { useEffect, useMemo, useState } from "react"
 import { Search, StickyNote } from "lucide-react"
-import { createMemo, deleteMemo } from "@/lib/api/memos"
 import { useSessionOwner } from "@/lib/auth/use-session-owner"
 import { useMemoPages } from "@/lib/memos/use-memo-pages"
 import { useConfirmDialog } from "@/components/common/ConfirmDialogProvider"
@@ -29,7 +28,7 @@ function OwnedMemos({ owner }: { owner: string }) {
   const confirmDelete = useConfirmDialog()
   const [deleting, setDeleting] = useState(false)
   const [draft, setDraft] = useState("")
-  const { query, setQuery, setComposing, memos, loading, adding, more, error: loadError, reload: loadMemos, commitMutation, verifyOwner, offline } = useMemoPages(owner)
+  const { query, setQuery, setComposing, memos, loading, adding, more, error: loadError, reload: loadMemos, saveQuickMemo, removeMemo, verifyOwner, offline } = useMemoPages(owner)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [readingId, setReadingId] = useState<string | null>(null)
@@ -43,15 +42,15 @@ function OwnedMemos({ owner }: { owner: string }) {
 
     setSaving(true)
     setSaveError(null)
+    const clearSentText = () => setDraft(current => current === draft ? "" : current)
     try {
-      const memo = await createMemo({ memo_text: memoText, mode: "quick" }, owner)
-      await commitMutation(memo ? (items) => [memo, ...items.filter((item) => item.id !== memo.id)] : null)
-      setDraft("")
+      await saveQuickMemo(memoText)
+      clearSentText()
       setReadingId(null)
     } catch (error) {
       if (!await verifyOwner(error)) return
       if (error instanceof QueuedOfflineError) {
-        setDraft("")
+        clearSentText()
         setReadingId(null)
         await loadMemos()
         return
@@ -75,8 +74,7 @@ function OwnedMemos({ owner }: { owner: string }) {
     setDeleting(true)
     setSaveError(null)
     try {
-      await deleteMemo(reading.id, owner)
-      await commitMutation((items) => items.filter((item) => item.id !== reading.id))
+      await removeMemo(reading.id)
       setReadingId(null)
     } catch (error) {
       if (!await verifyOwner(error)) return

@@ -50,6 +50,22 @@ export function subscribeMemoInvalidations(owner: string, onChange?: Listener["o
   }
 }
 
+// Keep an operation-local record until the caller is ready to publish its
+// result. Another transaction can have already persisted and cleared pending.
+export function watchMemoInvalidations(owner: string) {
+  const ids = new Set<string>()
+  const close = subscribeMemoInvalidations(owner, changed => {
+    for (const id of changed) ids.add(id)
+  })
+  return {
+    close,
+    stale(row: unknown) {
+      return !!row && typeof row === "object" && "id" in row && ids.has(String(row.id)) &&
+        !("locked" in row && row.locked) && !("protection_enabled" in row && row.protection_enabled)
+    },
+  }
+}
+
 // Never broadcast text, labels, search terms or cursors.
 export function invalidateMemos(owner: string, ids: string[]) {
   if (!ids.length) return

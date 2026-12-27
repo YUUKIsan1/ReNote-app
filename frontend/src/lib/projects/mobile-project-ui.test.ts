@@ -885,3 +885,29 @@ for (const searching of [false, true]) {
     assert.doesNotMatch(f.container.textContent, /もう一度試す/)
   })
 }
+
+for (const queued of [false, true]) {
+  test(`memo list retains the next draft during a pending save (queued=${queued})`, async t => {
+    const pending = pendingResponse()
+    let writes = 0
+    const f = await fixture(t, s => {
+      s.memosPage = true
+      s.indexed = true
+      s.beforeRequest = async (_url, init) => {
+        if (init.method !== "POST") return jsonResponse({ memos: [] })
+        writes++
+        await pending.promise
+        if (queued) throw new TypeError("Failed to fetch")
+        return jsonResponse({ memo: originalMemo })
+      }
+    })
+    await f.fill("最初のメモ")
+    await f.click("保存する")
+    await f.fill("次のメモ")
+    await act(async () => pending.resolve())
+    await f.flush()
+    assert.equal(writes, 1)
+    assert.equal((await listOutbox("owner-a")).length, queued ? 1 : 0)
+    assert.equal(f.container.querySelector("textarea").value, "次のメモ")
+  })
+}

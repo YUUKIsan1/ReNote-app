@@ -3,8 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { ApiException, isSessionMismatchError, readFreshBrowserSessionUserId } from "@/lib/api/client"
 import { invalidateSessionOwner } from "@/lib/auth/use-session-owner"
-import { invalidateMemos, subscribeMemoInvalidations } from "./memo-invalidation"
-import { fetchQuickMemoPage, type MemoRecord } from "@/lib/api/memos"
+import { invalidateMemos, subscribeMemoInvalidations, watchMemoInvalidations } from "./memo-invalidation"
+import { createMemo, deleteMemo, fetchQuickMemoPage, type MemoRecord } from "@/lib/api/memos"
 
 type MemoList = {
   owner: string | null
@@ -111,15 +111,30 @@ export function useMemoPages(owner: string) {
 
   // Preserve the cursor when editing an already loaded page. If a request
   // overlapped the mutation, replace it with a fresh read instead of reviving a deletion.
-  const commitMutation = async (change: ((items: MemoRecord[]) => MemoRecord[]) | null) => {
-    if (!await verifyOwner()) return
-    if (!change) {
-      // The write succeeded. Clear the sent input even if the refetch stalls.
-      void latestRead.current?.()
-      return
-    }
+  const commitMutation = (change: (items: MemoRecord[]) => MemoRecord[]) => {
     setList(old => old.owner === owner ? { ...old, items: change(old.items) } : old)
     if (!list.owner || inFlight.current) void latestRead.current?.()
+  }
+
+  const saveQuickMemo = async (text: string, projectId?: string) => {
+    const changes = watchMemoInvalidations(owner)
+    try {
+      const memo = await createMemo({ memo_text: text, mode: "quick", ...(projectId ? { project_id: projectId } : {}) }, owner)
+      if (!await verifyOwner()) return
+      if (!memo || changes.stale(memo)) {
+        // Acknowledge the submitted input without waiting for another read.
+        void latestRead.current?.()
+        return
+      }
+      commitMutation(items => [memo, ...items.filter(item => item.id !== memo.id)])
+    } finally {
+      changes.close()
+    }
+  }
+
+  const removeMemo = async (id: string) => {
+    await deleteMemo(id, owner)
+    if (await verifyOwner()) commitMutation(items => items.filter(item => item.id !== id))
   }
 
   // A delayed outbox notification may finish after the user changed search or closed the dialog.
@@ -129,6 +144,6 @@ export function useMemoPages(owner: string) {
   return {
     memos: current ? list.items : [], offline: current && list.offline,
     loading: loading || (!current && !error), adding, error, more,
-    reload, commitMutation, verifyOwner, query: search, setQuery: setSearch, setComposing,
+    reload, saveQuickMemo, removeMemo, verifyOwner, query: search, setQuery: setSearch, setComposing,
   }
 }
