@@ -13,6 +13,7 @@ import type {
   SerwistGlobalConfig,
   StrategyHandler,
 } from "serwist"
+import { reviewNavigation } from "../lib/pwa/review-navigation"
 import { handleShareShell } from "../lib/pwa/share-shell"
 import {
   CACHE_LIMITS,
@@ -51,7 +52,15 @@ class ShellNavigationFirst extends NetworkFirst {
   }
 }
 
+function isReviewUrl(url: URL) {
+  return url.origin === self.location.origin && url.pathname.startsWith("/s/")
+}
+
 const runtimeCaching: RuntimeCaching[] = [
+  {
+    matcher: ({ request, url }) => request.destination === "document" && isReviewUrl(url),
+    handler: reviewNavigation,
+  },
   {
     matcher: ({ request, url }) => routeOf(request, url) === "shell-nav" && /^\/share\/?$/.test(url.pathname),
     handler: async ({ request }) => {
@@ -130,7 +139,7 @@ const serwist = new Serwist({
     entries: [
       {
         url: "/~offline",
-        matcher: ({ request }) => request.destination === "document",
+        matcher: ({ request }) => request.destination === "document" && !isReviewUrl(new URL(request.url)),
       },
     ],
   },
@@ -201,7 +210,9 @@ self.addEventListener("sync", (event) => {
     self.clients
       .matchAll({ type: "window", includeUncontrolled: true })
       .then((clients) => {
-        for (const client of clients) client.postMessage({ type: "RENOTE_OUTBOX_FLUSH" })
+        for (const client of clients) {
+          if (!isReviewUrl(new URL(client.url))) client.postMessage({ type: "RENOTE_OUTBOX_FLUSH" })
+        }
       }),
   )
 })

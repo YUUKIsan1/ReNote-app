@@ -42,7 +42,7 @@ function deferred(){let resolve;const promise=new Promise(r=>{resolve=r});return
 async function fixture(t,configure=()=>{}){
  win.history.replaceState({},"","/documents/1")
  const s={owner:"owner-a",listeners:new Set(),calls:[],blobs:[],downloads:[],copies:[],markdown:"# 日本語の資料\n\n保存済み本文",failure:null,gate:null}
- s.api=async(path,owner)=>{s.calls.push({path,owner});if(path.endsWith("/markdown")){if(s.gate)await s.gate.promise;if(s.failure)throw s.failure;return{markdown:s.markdown,filename:"document-1.md"}}return{document:{id:"1",title:"日本語の資料",document_type:"draft",document_kind:"knowledge",post_format:"article",body:"保存済み本文",excerpt:"保存済み本文",generated_at:"2026-12-01T00:00:00Z",project:null,source_task:null,external_source:null,external_id:null,content_format:"page",slide_url:s.slideUrl??null}}}
+ s.api=async(path,owner)=>{s.calls.push({path,owner});if(path.endsWith("/review_share"))return{share:null,comments:[],unresolved_count:0};if(path.endsWith("/markdown")){if(s.gate)await s.gate.promise;if(s.failure)throw s.failure;return{markdown:s.markdown,filename:"document-1.md"}}return{document:{id:"1",title:"日本語の資料",document_type:"draft",document_kind:"knowledge",post_format:"article",body:"保存済み本文",excerpt:"保存済み本文",generated_at:"2026-12-01T00:00:00Z",project:null,source_task:null,external_source:null,external_id:null,protection_enabled:s.protected??false,content_format:s.contentFormat??"page",slide_url:s.slideUrl??null}}}
  configure(s);globalThis.__mdExport=s
  const create=URL.createObjectURL,revoke=URL.revokeObjectURL,click=win.HTMLAnchorElement.prototype.click
  URL.createObjectURL=blob=>{s.blobs.push(blob);return "blob:fixture"};URL.revokeObjectURL=()=>{}
@@ -291,4 +291,24 @@ test("empty history and conflicts never overwrite a newer document", async t => 
   assert.match(f.container.textContent, /別の端末で更新されています/)
   await f.press("再読み込み")
   assert.match(f.container.textContent, /保存済み本文/)
+})
+
+
+test("review sharing menu is absent for protected and sheet documents",async t=>{
+ for(const options of [{protected:true},{contentFormat:"sheet"}]) {
+  const f=await fixture(t,s=>Object.assign(s,options))
+  assert.ok(![...f.container.querySelectorAll("button")].some(b=>b.textContent.includes("確認用リンクを共有")))
+ }
+})
+
+test("review sharing opens from the ordinary page actions menu", async t => {
+  const f = await fixture(t)
+  const summary = f.container.querySelector('summary[aria-label="その他の操作"]')
+  assert.ok(summary)
+  await act(async () => summary.click())
+  assert.equal(summary.closest("details").open, true)
+  await f.press("確認用リンクを共有")
+  assert.equal(summary.closest("details").open, false)
+  assert.match(f.container.querySelector("dialog[open]").textContent, /確認してリンクを発行/)
+  assert.ok(f.s.calls.some(c => c.path.endsWith("/review_share") && c.owner === "owner-a"))
 })

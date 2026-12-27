@@ -11,7 +11,9 @@ import type { ReactNode } from "react"
 import { DocumentSheetClient } from "@/components/sheets/DocumentSheetClient"
 import { SheetOwner as PrivateOwner } from "@/components/sheets/SheetOwner"
 import { BotRequestPanel } from "@/components/bot/BotRequestPanel"
-import { MarkdownContent } from "@/components/markdown/MarkdownContent"
+import { ReviewMarkdown } from "@/components/documents/review/ReviewMarkdown"
+import { DocumentReviewControls } from "@/components/documents/review/DocumentReviewControls"
+import { canShareForReview } from "@/lib/documents/review-blocks"
 import { useDocumentWikiLinks } from "@/hooks/useDocumentWikiLinks"
 import { useIsOffline } from "@/lib/pwa/online-status"
 import { OFFLINE_ACTION_REASON } from "@/lib/pwa/outbox-status"
@@ -98,6 +100,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup, refresh }: D
   const [document, setDocument] = useState<DocumentDetail | null>(null)
   useProtectionExpiry(document?.unlocked_until, refresh)
   const [showRevisions, setShowRevisions] = useState(false)
+  const [showReviewShare, setShowReviewShare] = useState(false)
   const [botSection, setBotSection] = useState<"request" | "history">("request")
   const [markdownExport, setMarkdownExport] = useState<DocumentMarkdownExport | null>(null)
   const [loading, setLoading] = useState(true)
@@ -485,6 +488,11 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup, refresh }: D
               </button>
             )}
             <DocumentActionsMenu>
+              {canShareForReview(document) && (
+                <button type="button" className={menuActionClassName} onClick={() => setShowReviewShare(true)}>
+                  <Globe2 aria-hidden className="size-4 shrink-0" />確認用リンクを共有
+                </button>
+              )}
               {!document.protection_enabled && (
                 <button type="button" className={menuActionClassName} onClick={() => setShowRevisions(true)}>
                   <History aria-hidden className="size-4 shrink-0" />変更履歴
@@ -633,13 +641,17 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup, refresh }: D
             </div>
           )}
 
+          {canShareForReview(document) && (
+            <DocumentReviewControls id={document.id} owner={owner} markdown={document.body}
+              shareOpen={showReviewShare} onShareClose={() => setShowReviewShare(false)} />
+          )}
           <section className="py-6 md:py-8">
             <div className="hidden items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-text-muted md:flex">
               <FileText className="h-4 w-4" />
               ドキュメント本文
             </div>
             <section aria-label="本文" ref={readingBodyRef}>
-              <MarkdownContent className="md:mt-5" density={PUBLISHED_MARKDOWN_DENSITY} markdown={document.body}
+              <ReviewMarkdown density={PUBLISHED_MARKDOWN_DENSITY} markdown={document.body}
                 obsidian={wikiLinks}
               />
             </section>

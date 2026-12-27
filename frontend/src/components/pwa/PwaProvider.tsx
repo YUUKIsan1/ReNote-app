@@ -1,6 +1,7 @@
 "use client"
 
 import { SerwistProvider } from "@serwist/turbopack/react"
+import { hasSupabasePublicEnv } from "@/lib/supabase/env"
 import { ShareShellWarmup } from "./ShareShellWarmup"
 import { UpdatePrompt } from "./UpdatePrompt"
 // Registers the beforeinstallprompt/appinstalled listeners as part of the
@@ -23,8 +24,13 @@ export function PwaProvider({ children }: { children: React.ReactNode }) {
       options={{ scope: "/", updateViaCache: "none" }}
     >
       {children}
-      <UpdatePrompt />
-      <ShareShellWarmup />
+      {/* Session-only helpers must not interrupt a public reader without auth configuration. */}
+      {hasSupabasePublicEnv() && (
+        <>
+          <UpdatePrompt />
+          <ShareShellWarmup />
+        </>
+      )}
     </SerwistProvider>
   )
 }

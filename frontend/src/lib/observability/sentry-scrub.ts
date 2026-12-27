@@ -28,6 +28,11 @@ const STATIC_PATHS = new Set([
 ])
 
 const ROUTE_TEMPLATES: Array<{ pattern: RegExp; template: string }> = [
+  { pattern: /^\/s\/[^/]+$/, template: "/s/[slug]" },
+  { pattern: /^\/api\/v1\/public\/shares\/[^/]+$/, template: "/api/v1/public/shares/[slug]" },
+  { pattern: /^\/api\/v1\/public\/shares\/[^/]+\/comments$/, template: "/api/v1/public/shares/[slug]/comments" },
+  { pattern: /^\/api\/v1\/documents\/[^/]+\/review_share$/, template: "/api/v1/documents/[id]/review_share" },
+  { pattern: /^\/api\/v1\/documents\/[^/]+\/review_comments\/[^/]+$/, template: "/api/v1/documents/[id]/review_comments/[id]" },
   { pattern: /^\/t\/[^/]+$/, template: "/t/[slug]" },
   { pattern: /^\/api\/v1\/project-templates\/[^/]+$/, template: "/api/v1/project-templates/[slug]" },
   { pattern: /^\/api\/v1\/project-templates$/, template: "/api/v1/project-templates" },
@@ -164,7 +169,7 @@ const ROUTE_TEMPLATES: Array<{ pattern: RegExp; template: string }> = [
 /** 文字列からメール・トークンらしきものを伏せ、長さを切る。 */
 export function redactText(value: string): string {
   const redacted = value
-    .replace(/((?:\/|%2f)(?:e|events|t|templates|project-templates)(?:\/|%2f))[a-z0-9]{24}\b/gi, "$1[slug]")
+    .replace(/((?:\/|%2f)(?:e|events|s|shares|t|templates|project-templates)(?:\/|%2f))[a-z0-9]{24}\b/gi, "$1[slug]")
     .replace(BOT_CREDENTIAL, "[bot-credential]")
     .replace(JWT, "[jwt]")
     .replace(BEARER, "$1 [redacted]")

@@ -21,7 +21,7 @@ const files = readdirSync(dir)
 // The legacy audit migration tests deliberately replace CHECK predicates.
 // Finish those before testing the new schema and public OAuth runtime.
 for (const group of [
-  files.filter(f => !/^(authz-refresh-reuse|bot-oauth-runtime|authz-bot-request-overnight|authz-bot-request-reviews|authz-bot-document-append|authz-bot-style)\.test\.mjs$/.test(path.basename(f))),
+  files.filter(f => !/^(authz-refresh-reuse|bot-oauth-runtime|authz-bot-request-overnight|authz-bot-request-reviews|authz-bot-document-append|authz-bot-style|authz-document-review-shares)\.test\.mjs$/.test(path.basename(f))),
   files.filter(f => path.basename(f) === "authz-refresh-reuse.test.mjs"),
   files.filter(f => path.basename(f) === "bot-oauth-runtime.test.mjs"),
   // applies overnight SQL and legacy scope CHECKs; finish it before append grants exist.
@@ -32,6 +32,8 @@ for (const group of [
   files.filter(f => path.basename(f) === "authz-bot-document-append.test.mjs"),
   // depends on both review and append SQL; installs its private read helpers last.
   files.filter(f => path.basename(f) === "authz-bot-style.test.mjs"),
+  // Replaces the protection cleanup function after all legacy definitions.
+  files.filter(f => path.basename(f) === "authz-document-review-shares.test.mjs"),
 ]) {
   if (!group.length) continue;
   // A fixture lock covers initialization, not the tests that use its schema.

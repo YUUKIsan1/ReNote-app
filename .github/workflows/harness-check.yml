@@ -54,6 +54,8 @@ jobs:
         run: pnpm -C frontend test:share
       - name: Check PWA offline and update behavior
         run: pnpm -C frontend test:pwa
+      - name: Check first visits and offline review links in Chrome
+        run: pnpm -C frontend exec node --test test/review-offline.test.mjs
       - name: Check Bot passkey browser boundaries
         run: pnpm -C frontend test:bot
       - name: Check Bot request owner and assignee browser boundaries
@@ -71,7 +73,7 @@ jobs:
       - name: Check Project list views and overview progress
         run: pnpm -C frontend exec node --experimental-strip-types --test src/lib/projects/timeline.test.ts src/lib/projects/timeline-ui.test.ts src/lib/projects/project-list-meta.test.ts src/lib/projects/overview-summary.test.ts src/lib/projects/home-view.test.ts src/lib/projects/project-list-ui.test.ts src/lib/projects/project-templates.test.ts src/lib/projects/project-deletion-sync.test.ts src/lib/projects/delete-navigation.test.ts
       - name: Check Project Document reader boundaries
-        run: pnpm -C frontend exec node --experimental-strip-types --test src/lib/projects/project-view.test.ts src/lib/projects/document-reader.test.ts src/lib/documents/sheet-save.test.ts src/lib/documents/sheet-import.test.ts src/lib/documents/sheet-columns.test.ts src/lib/documents/sheet-ui.test.ts src/lib/documents/markdown-export-ui.test.ts src/lib/projects/mobile-list-density-contract.test.ts src/lib/projects/mobile-detail.test.ts src/lib/projects/mobile-project-ui.test.ts
+        run: pnpm -C frontend exec node --experimental-strip-types --test src/lib/projects/project-view.test.ts src/lib/projects/document-reader.test.ts src/lib/documents/sheet-save.test.ts src/lib/documents/sheet-import.test.ts src/lib/documents/sheet-columns.test.ts src/lib/documents/sheet-ui.test.ts src/lib/documents/markdown-export-ui.test.ts src/lib/documents/review-blocks.test.ts src/lib/documents/review-routes.test.ts src/lib/documents/review-ui.test.ts src/lib/documents/review-layout.test.ts src/lib/projects/mobile-list-density-contract.test.ts src/lib/projects/mobile-detail.test.ts src/lib/projects/mobile-project-ui.test.ts
       - name: Check Task saving and popup list synchronization
         run: pnpm -C frontend exec node --experimental-strip-types --test src/lib/tasks/create-save.test.ts src/lib/tasks/task-list-sync.test.ts src/lib/tasks/simple-create.test.ts src/lib/tasks/create-draft.test.ts src/lib/tasks/create-form-contract.test.ts src/lib/tasks/status-select.test.ts src/lib/tasks/scheduled-at.test.ts
       - name: Check Workers API contracts and types

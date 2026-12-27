@@ -1,0 +1,223 @@
+import assert from "node:assert/strict"
+import { spawn } from "node:child_process"
+import { once } from "node:events"
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises"
+import { createServer } from "node:http"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { test } from "node:test"
+import { build } from "esbuild"
+
+// Keep the controller page open so it can inspect even a script-free fallback.
+async function checkNavigations() {
+  const check = (ok, message) => { if (!ok) throw new Error(message) }
+  const waitFor = async (ready, message) => {
+    const deadline = Date.now() + 10000
+    while (!ready()) {
+      check(Date.now() < deadline, message)
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
+  }
+  await navigator.serviceWorker.register("/sw.js")
+  await navigator.serviceWorker.ready
+  await waitFor(() => navigator.serviceWorker.controller, "worker did not claim the page")
+  const view = window.open("about:blank")
+  check(view, "test tab unavailable")
+  const navigate = async action => {
+    const previous = view.document
+    action()
+    await waitFor(() => view.document !== previous && view.document.readyState === "complete", "navigation stalled")
+    check(view.navigator.serviceWorker.controller, "uncontrolled navigation")
+  }
+  const path = "/s/ExampleShareToken1234567?source=fixture"
+  const open = url => navigate(() => { view.location.href = url })
+  const mode = name => fetch("/mode/" + name, { method: "POST" })
+  const checkFallback = step => {
+    const doc = view.document
+    check(!doc.querySelector("script, iframe, form") && !doc.body.innerText.includes("PRIVATE"), step + ": private shell")
+    check(doc.querySelector("a")?.href === location.origin + path, step + ": missing retry")
+    check(!doc.body.innerHTML.includes("ExampleShareToken"), step + ": reflected link")
+    check(!sessionStorage.getItem("privateRead"), step + ": read the offline library")
+  }
+  await open(path)
+  checkFallback("direct")
+  await navigate(() => view.location.reload())
+  checkFallback("reload")
+  await mode("slow")
+  const started = Date.now()
+  await navigate(() => view.location.reload())
+  check(Date.now() - started >= 2700, "slow navigation did not wait for the network")
+  checkFallback("timeout")
+  await mode("ready")
+  await navigate(() => view.document.querySelector("a").click())
+  check(view.document.body.innerText === "Online review", "retry failed")
+  await mode("offline")
+  await open("/documents/1")
+  check(view.document.body.innerText.includes("PRIVATE"), "ordinary offline route lost its fallback")
+  check(sessionStorage.getItem("privateRead") === "1", "private read sentinel was not active")
+  view.close()
+}
+
+async function checkInChrome(t, checkPage, setup) {
+  let handle
+  const result = Promise.withResolvers()
+  const server = createServer((req, res) => {
+    const path = new URL(req.url, "http://localhost").pathname
+    res.setHeader("Cache-Control", "no-store")
+    if (path === "/result") {
+      let text = ""
+      req.on("data", chunk => { text += chunk })
+      req.on("end", () => { res.end(); result.resolve(text) })
+      return
+    }
+    if (path === "/") {
+      res.setHeader("Content-Type", "text/html; charset=utf-8")
+      return res.end(`<script>
+        const report = body => fetch("/result", {method:"POST", body});
+        (${checkPage.toString()})().then(() => report("ok"), error => report(error.message))
+      </script>`)
+    }
+    handle(req, res, path)
+  })
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  t.after(() => {
+    server.close()
+    server.closeAllConnections()
+  })
+  handle = await setup(server.address().port, result.reject)
+  const profile = await mkdtemp(join(tmpdir(), "review-offline-"))
+  const chrome = spawn(process.env.CHROME_BIN || "google-chrome", [
+    "--headless", "--disable-background-networking", "--disable-popup-blocking", "--no-first-run",
+    "--user-data-dir=" + profile, "http://127.0.0.1:" + server.address().port,
+  ], { stdio: "ignore" })
+  chrome.on("error", result.reject)
+  chrome.on("exit", code => result.reject(new Error("Chrome exited: " + code)))
+  t.after(async () => {
+    if (chrome.kill()) await once(chrome, "exit")
+    await rm(profile, { recursive: true, force: true, maxRetries: 3 })
+  })
+  assert.equal(await result.promise, "ok")
+}
+
+test("review links under Service Worker control never open the private offline library", { timeout: 45000 }, async t => {
+  // Bundle the real worker and Serwist. Stand in for the private app with a
+  // detectable offline shell so any read or replay attempt fails this test.
+  const worker = await build({
+    entryPoints: ["src/app/sw.ts"], bundle: true, write: false,
+    define: { "process.env.NODE_ENV": '"production"', "self.__SW_MANIFEST": '[{"url":"/~offline","revision":"fixture"}]' },
+  })
+  let mode = "offline"
+  await checkInChrome(t, checkNavigations, (_port, reject) => (req, res, path) => {
+    if (path === "/sw.js") {
+      res.setHeader("Content-Type", "application/javascript")
+      return res.end(worker.outputFiles[0].contents)
+    }
+    if (path.startsWith("/mode/")) {
+      mode = path.slice(6)
+      return res.end()
+    }
+    if (req.method !== "GET" || path.startsWith("/api/")) {
+      reject(new Error("unexpected API request or outbox replay"))
+      return res.writeHead(403).end()
+    }
+    res.setHeader("Content-Type", "text/html; charset=utf-8")
+    if (path === "/~offline") return res.end("<script>opener.sessionStorage.setItem('privateRead','1')</script>PRIVATE")
+    if (path.startsWith("/s/") || path === "/documents/1") {
+      if (mode === "offline") return req.socket.destroy()
+      if (mode === "slow") return
+      return res.end("Online review")
+    }
+    res.writeHead(404).end()
+  })
+})
+
+// No Service Worker on first visit. The HTML must be readable before hydration,
+// even when just the public reader's own script cannot be loaded.
+async function checkFirstLoad() {
+  const view = window.open("about:blank", "_blank", "width=375,height=812")
+  if (!view) throw new Error("test tab unavailable")
+  const read = async navigate => {
+    const previous = view.document
+    navigate()
+    const deadline = Date.now() + 15000
+    while (view.document === previous || view.document.readyState !== "complete") {
+      if (Date.now() > deadline) throw new Error("review navigation stalled")
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
+    const doc = view.document
+    const text = [...doc.querySelectorAll("article p")].find(p => p.textContent === "Visible review text")
+    if (!text) throw new Error("missing server-rendered review")
+    text.scrollIntoView({ block: "center" })
+    const { x, y, width, height } = text.getBoundingClientRect()
+    if (!text.contains(doc.elementFromPoint(x + width / 2, y + height / 2))) {
+      throw new Error("server-rendered review is covered")
+    }
+    if (doc.querySelector(".app-splash")) throw new Error("public review mounted the startup splash")
+  }
+  await read(() => { view.location.href = "/s/ExampleShareToken1234567" })
+  if (view.navigator.serviceWorker.controller) throw new Error("expected an uncontrolled visit")
+  await read(() => view.location.reload())
+  // The response can arrive before hydration. Check the restored reader works, too.
+  const deadline = Date.now() + 10000
+  while (!view.document.querySelector('article button[aria-expanded="true"]')) {
+    const toggle = view.document.querySelector('article button[aria-expanded="false"]')
+    if (!toggle || Date.now() > deadline) throw new Error("review did not recover after reload")
+    toggle.click()
+    await new Promise(resolve => setTimeout(resolve, 50))
+  }
+  view.close()
+}
+
+test("a first visit can read the review when its JavaScript fails once", { timeout: 45000 }, async t => {
+  // Locate the actual production chunk without depending on its build hash.
+  const chunks = ".next/static/chunks"
+  const scripts = []
+  for (const name of await readdir(chunks)) {
+    if (name.endsWith(".js") && (await readFile(join(chunks, name), "utf8")).includes('"PublicReviewPage"')) {
+      scripts.push("/_next/static/chunks/" + name)
+    }
+  }
+  assert.equal(scripts.length, 1, "expected one review client chunk")
+  const responses = []
+  const chunkResponses = []
+  await checkInChrome(t, checkFirstLoad, async port => {
+    // Keep the server-side read local even when a build has an API origin inlined.
+    const original = process.env.NEXT_PUBLIC_WORKERS_API_URL
+    process.env.NEXT_PUBLIC_WORKERS_API_URL = "http://127.0.0.1:" + port
+    t.after(() => {
+      if (original === undefined) delete process.env.NEXT_PUBLIC_WORKERS_API_URL
+      else process.env.NEXT_PUBLIC_WORKERS_API_URL = original
+    })
+    t.mock.method(globalThis, "fetch", async input => {
+      const url = new URL(input instanceof Request ? input.url : input)
+      if (url.pathname !== "/api/v1/public/shares/ExampleShareToken1234567") {
+        throw new Error("unexpected server request")
+      }
+      return Response.json({
+        title: "Review", body: "Visible review text", author: { display_name: "Author" },
+        updated_at: "2026-12-01T00:00:00Z", allow_comments: false, expires_at: null, comments: [],
+      })
+    })
+    const { default: next } = await import("next")
+    const app = next({ dev: false, hostname: "127.0.0.1", port })
+    t.after(() => app.close())
+    await app.prepare()
+    const handle = app.getRequestHandler()
+    return (req, res, path) => {
+      // A real worker may claim the page partway through the first navigation.
+      if (path === "/serwist/sw.js") {
+        res.writeHead(200, { "Content-Type": "application/javascript", "Service-Worker-Allowed": "/" })
+        return res.end()
+      }
+      if (path === scripts[0]) {
+        res.on("finish", () => chunkResponses.push(res.statusCode))
+        if (!chunkResponses.length) return res.writeHead(503).end()
+      }
+      if (path.startsWith("/s/")) res.on("finish", () => responses.push(res.statusCode))
+      return handle(req, res)
+    }
+  })
+  assert.deepEqual(responses, [200, 200])
+  assert.deepEqual(chunkResponses, [503, 200])
+})

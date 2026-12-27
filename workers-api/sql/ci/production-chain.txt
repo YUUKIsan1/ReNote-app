@@ -33,3 +33,4 @@ add-content-protection-production.sql
 create-document-revisions-production.sql
 add-focus-channel-log-production.sql
 create-project-templates-production.sql
+create-document-review-shares-production.sql

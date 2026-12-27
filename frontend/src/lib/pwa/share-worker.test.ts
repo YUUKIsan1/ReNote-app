@@ -31,3 +31,49 @@ test("warmup prepares the first offline share without sending message payload as
  assert.equal(await(await route.handler({request})).text(),"offline shell")
  s.offline=false
 })
+
+test("review navigation never falls back to the private precache or reflects the link", async () => {
+  const url = new URL("https://app.example/s/ExampleShareToken1234567/?source=fixture")
+  const request = new Request(url)
+  const find = request => s.config.runtimeCaching.find(route => route.matcher({ request, url: new URL(request.url) }))
+  request.headers.set("RSC", "1")
+  assert.equal(find(request), undefined)
+  request.headers.delete("RSC")
+  Object.defineProperty(request, "destination", { value: "document" })
+  const route = find(request)
+  assert.ok(route)
+  const fallback = s.config.fallbacks.entries[0]
+  assert.equal(fallback.matcher({ request }), false)
+  const previous = globalThis.fetch
+  try {
+    for (const status of [200, 404]) {
+      const original = new Response("network", { status })
+      globalThis.fetch = async () => original
+      assert.equal(await route.handler({ request }), original)
+    }
+    globalThis.fetch = async () => new Response("upstream failure", { status: 502 })
+    const response = await route.handler({ request })
+    assert.equal(response.status, 503)
+    assert.match(response.headers.get("Cache-Control"), /private, no-store/)
+    assert.match(response.headers.get("X-Robots-Tag"), /noindex/)
+    assert.equal(response.headers.get("Referrer-Policy"), "no-referrer")
+    assert.match(response.headers.get("Content-Security-Policy"), /default-src 'none'/)
+    assert.doesNotMatch(await response.text(), /ExampleShareToken|source=fixture|upstream failure|<script|送信待ち/)
+  } finally {
+    globalThis.fetch = previous
+  }
+})
+
+test("background sync skips review tabs and still notifies private tabs", async () => {
+  const sent = []
+  self.clients = {
+    matchAll: async () => ["/s/ExampleShareToken1234567?source=fixture", "/memos"].map(path => ({
+      url: new URL(path, self.location.origin).href,
+      postMessage: message => sent.push([path, message.type]),
+    })),
+  }
+  let pending
+  listeners.get("sync")({ tag: "renote-outbox", waitUntil: promise => { pending = promise } })
+  await pending
+  assert.deepEqual(sent, [["/memos", "RENOTE_OUTBOX_FLUSH"]])
+})

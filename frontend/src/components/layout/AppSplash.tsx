@@ -10,11 +10,12 @@ import {
   shouldSkipAppSplash,
 } from "@/lib/splash"
 
-// The splash belongs to app startup, never to the public landing or a later navigation.
+// Keep server-rendered reviews readable even if hydration never completes.
 export function StartupSplash() {
   const pathname = usePathname()
-  const [startedOnLanding] = useState(pathname === "/")
-  return startedOnLanding || pathname === "/" ? null : <AppSplash />
+  const skip = pathname === "/" || pathname.startsWith("/s/")
+  const [skippedAtStartup] = useState(skip)
+  return skippedAtStartup || skip ? null : <AppSplash />
 }
 
 export function AppSplash() {
