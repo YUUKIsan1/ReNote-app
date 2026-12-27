@@ -24,12 +24,6 @@ export function readQuickMemoShortcut(): QuickMemoShortcut {
   return isQuickMemoShortcut(stored) ? stored : DEFAULT_QUICK_MEMO_SHORTCUT
 }
 
-export function quickMemoShortcutLabel(shortcut: QuickMemoShortcut, isMac: boolean): string {
-  const option = QUICK_MEMO_SHORTCUT_OPTIONS.find((item) => item.value === shortcut)
-    ?? QUICK_MEMO_SHORTCUT_OPTIONS[0]
-  return isMac ? option.macLabel : option.otherLabel
-}
-
 export function matchesQuickMemoShortcut(event: KeyboardEvent, shortcut: QuickMemoShortcut): boolean {
   if (!(event.metaKey || event.ctrlKey) || !event.shiftKey || event.altKey) return false
   return event.key.toLowerCase() === (shortcut === "mod-shift-n" ? "n" : "m")

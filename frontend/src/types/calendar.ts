@@ -10,9 +10,6 @@ export interface CalendarList {
   memos_enabled?: boolean
 }
 
-/** Alias for UI copy: calendar_lists are shown as event labels. */
-export type CalendarLabel = CalendarList
-
 export type CalendarEventSource = "calendar" | "task" | "busy" | "google_calendar" | "holiday"
 
 export type CalendarParticipantResponseStatus = "needs_action" | "accepted" | "declined"

@@ -66,20 +66,8 @@ export const SETTINGS_WORKSPACE_LINKS: SettingsSectionLink[] = [
   },
 ]
 
-export const SETTINGS_SECTION_LINKS = SETTINGS_WORKSPACE_LINKS
-
 export function settingsWorkspaceLinksForDomain(domainId: SettingsDomainId) {
   return SETTINGS_WORKSPACE_LINKS.filter((item) => item.domainId === domainId)
-}
-
-export function filterSettingsSectionLinks(query: string) {
-  const normalized = query.trim().toLowerCase()
-  if (!normalized) return SETTINGS_SECTION_LINKS
-
-  return SETTINGS_SECTION_LINKS.filter((item) => {
-    const haystack = [item.label, item.description, ...item.keywords].join(" ").toLowerCase()
-    return haystack.includes(normalized)
-  })
 }
 
 export function isSettingsSectionLinkActive(

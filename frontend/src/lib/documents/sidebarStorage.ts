@@ -6,7 +6,6 @@ export interface StoredSidebarFolder {
 
 export type DocumentFolderAssignments = Record<string, string>
 
-export const DOCUMENT_ROOT_FOLDER_ID = "root"
 export const DOCUMENT_SIDEBAR_STORAGE_EVENT = "renote:documents-sidebar-storage"
 
 const FOLDERS_STORAGE_KEY = "renote:documents:sidebar-folders"
@@ -36,10 +35,6 @@ function writeJson<T>(key: string, value: T) {
 
 export function readSidebarFolders(): StoredSidebarFolder[] {
   return readJson<StoredSidebarFolder[]>(FOLDERS_STORAGE_KEY, []).filter((folder) => folder.id && folder.name)
-}
-
-export function writeSidebarFolders(folders: StoredSidebarFolder[]) {
-  writeJson(FOLDERS_STORAGE_KEY, folders)
 }
 
 export function readFavoriteDocumentIds(): string[] {
