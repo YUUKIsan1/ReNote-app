@@ -8,6 +8,7 @@ import {
   makeAuthzDb,
   seedUser,
   seedDocument,
+  seedMemo,
 } from "./helpers/authz-db.mjs"
 import {
   documentReviewShare,
@@ -725,53 +726,214 @@ test(
   },
 )
 
+function reviewHttp({ db, subject }) {
+  const contentKey = crypto.randomUUID()
+  const secret = crypto.randomUUID()
+  const env = {
+    SUPABASE_URL: "https://example.supabase.co",
+    SUPABASE_JWT_SECRET: secret,
+  }
+  const token = async (user, claims = {}) =>
+    new SignJWT({ role: "authenticated", ...claims })
+      .setProtectedHeader({ alg: "HS256" })
+      .setSubject(await subject(user))
+      .setIssuer("https://example.supabase.co/auth/v1")
+      .setAudience("authenticated")
+      .setExpirationTime("15m")
+      .sign(new TextEncoder().encode(secret))
+  const worker = createWorker(
+    async (_env, session) =>
+      new PostgresProjectReader(
+        db,
+        session.subject
+          ? ((
+              await db.query(
+                "SELECT id::text FROM users WHERE supabase_id=$1",
+                [session.subject],
+              )
+            ).rows[0]?.id ?? "")
+          : "",
+        [],
+        { session, secret: contentKey },
+      ),
+  )
+  const call = (method, path, body, bearer, extra = {}) =>
+    worker.fetch(
+      new Request(`https://worker.example${path}`, {
+        method,
+        headers: {
+          "cf-connecting-ip": "192.0.2.47",
+          ...(body ? { "content-type": "application/json" } : {}),
+          ...(bearer ? { authorization: `Bearer ${bearer}` } : {}),
+        },
+        ...(body && method !== "GET" ? { body: JSON.stringify(body) } : {}),
+      }),
+      { ...env, ...extra },
+    )
+  return { call, token }
+}
+
+async function privatePages(t) {
+  const f = await fixture(t)
+  const { call, token } = reviewHttp(f)
+  const issued = Math.floor(Date.now() / 1000)
+  const claims = {
+    session_id: crypto.randomUUID(), aal: "aal2",
+    amr: [{ method: "totp", timestamp: issued }],
+  }
+  const fresh = await token(f.owner, claims)
+  const other = await token(f.other, { ...claims, session_id: crypto.randomUUID() })
+  const request = async (path, { bearer = fresh, body, method = body ? "POST" : "GET", status = 200 } = {}) => {
+    const response = await call(method, "/api/v1/" + path, body, bearer)
+    assert.equal(response.status, status, method + " " + path)
+    // Detail and history responses can carry content even when access is denied.
+    if (status === 200 || path.includes("/revisions") || (method === "GET" && status === 403)) {
+      assert.equal(response.headers.get("cache-control"), "private, no-store", path)
+    }
+    return response.json()
+  }
+  return { ...f, issued, fresh, otherToken: other, basic: await token(f.owner), request }
+}
+
+test("only the owner with a fresh second factor can read protected pages and memos", enabled, async t => {
+  const { db, owner, id, issued, fresh, otherToken, basic, request } = await privatePages(t)
+  const memoId = await seedMemo(db, owner, { text: "Private memo body" })
+  const targets = [
+    [`documents/${id}`, "document", "body", "# Outline\n\nCurrent paragraph."],
+    [`memos/${memoId}`, "memo", "memo_text", "Private memo body"],
+  ]
+  const expires = (issued + 600) * 1000
+  let now = issued * 1000
+  t.mock.method(Date, "now", () => now)
+  for (const [path, kind, field, text] of targets) {
+    now = issued * 1000
+    await request(path + "/protection", { body: { enabled: true, protection_label: "Label" } })
+    const missing = await request(path, { bearer: otherToken, status: 404 })
+    assert.equal(missing.error.code, "not_found")
+    assert.deepEqual(Object.keys(missing), ["error"])
+    assert.doesNotMatch(JSON.stringify(missing), /Current paragraph|Private memo|ciphertext/)
+    now = expires - 1
+    const open = (await request(path))[kind]
+    assert.equal(open[field], text)
+    assert.equal(open.unlocked_until, expires)
+    assert.equal(open.locked, false)
+    now = expires
+    for (const bearer of [basic, fresh]) {
+      const result = await request(path, { bearer, status: 403 })
+      assert.equal(result.error.code, "protection_locked")
+      assert.equal(result[kind].locked, true)
+      assert.equal(result[kind][field], kind === "document" ? "" : "Label")
+      assert.doesNotMatch(JSON.stringify(result), /Current paragraph|Private memo|ciphertext|unlocked_until/)
+    }
+    const denied = await request(path + "/protection", { body: { enabled: false }, status: 403 })
+    assert.deepEqual(Object.keys(denied), ["error"])
+    assert.equal(denied.error.code, "protection_locked")
+    if (kind === "document") {
+      const exportResult = await request(path + "/markdown", { status: 403 })
+      assert.equal(exportResult.markdown, "")
+      assert.doesNotMatch(JSON.stringify(exportResult), /Current paragraph|ciphertext/)
+    }
+  }
+})
+
+test("search stops matching both bodies on protection, including for the unlocked owner", enabled, async t => {
+  const { db, owner, id, request, fresh, otherToken, basic } = await privatePages(t)
+  const memoId = await seedMemo(db, owner, { text: "Current paragraph in a memo" })
+  const search = async (q, bearer) => {
+    const data = await request("search?" + new URLSearchParams({ q }), { bearer })
+    assert.deepEqual(data.failed_types, [])
+    return data.results
+  }
+  const ids = [["document", id], ["memo", memoId]]
+  assert.deepEqual((await search("Current paragraph")).map(r => [r.type, r.id]), ids)
+  await request(`documents/${id}/protection`, { body: { enabled: true } })
+  await request(`memos/${memoId}/protection`, { body: { enabled: true, protection_label: "Production label" } })
+  const { rows: [stored] } = await db.query(
+    "SELECT excerpt_ciphertext, memo_text_ciphertext FROM documents d CROSS JOIN memos m WHERE d.id=$1 AND m.id=$2",
+    [id, memoId],
+  )
+  for (const bearer of [basic, fresh]) {
+    assert.deepEqual(await search("Current paragraph", bearer), [])
+    const rows = await search("Production", bearer)
+    assert.deepEqual(rows.map(r => [r.type, r.id]), ids)
+    assert.deepEqual(rows.map(r => r.title), ["Production plan", "Production label"])
+    for (const row of rows) {
+      assert.equal(row.protected, true)
+      assert.equal(row.matched_in, "title")
+      assert.equal(row.snippet, "")
+    }
+    assert.doesNotMatch(JSON.stringify(rows), /Current paragraph|ciphertext/)
+    for (const encrypted of Object.values(stored)) {
+      assert.ok(encrypted)
+      assert.ok(!JSON.stringify(rows).includes(encrypted))
+    }
+  }
+  assert.deepEqual(await search("Production", otherToken), [])
+})
+
+test("manual history coalesces edits, rejects stale restores and saves the displaced version", enabled, async t => {
+  const { id, request, otherToken } = await privatePages(t)
+  const path = `documents/${id}`
+  const list = path + "/revisions"
+  const edit = excerpt => request(path, { method: "PATCH", body: { document: { excerpt } } })
+  await edit("Second")
+  const { revisions } = await request(list)
+  assert.equal(revisions.length, 1)
+  assert.equal(revisions[0].source, "manual")
+  const detail = list + "/" + revisions[0].id
+  const { revision, current } = await request(detail)
+  assert.equal(revision.excerpt, "# Outline\n\nCurrent paragraph.")
+  assert.equal(current.excerpt, "Second")
+  await request(detail, { bearer: otherToken, status: 404 })
+  await edit("Third")
+  const restore = detail + "/restore"
+  const stale = await request(restore, { body: { expected_updated_at: current.updated_at }, status: 409 })
+  assert.equal(stale.error.code, "document_conflict")
+  assert.deepEqual((await request(list)).revisions, revisions)
+  const latest = (await request(detail)).current
+  assert.equal(latest.excerpt, "Third")
+  const body = { expected_updated_at: latest.updated_at }
+  await request(restore, { body, bearer: otherToken, status: 404 })
+  const { document } = await request(restore, { body })
+  assert.equal(document.body, revision.excerpt)
+  assert.notEqual(document.updated_at, latest.updated_at)
+  const after = (await request(list)).revisions
+  assert.deepEqual(after.map(r => [r.source, r.excerpt_preview]), [
+    ["restore", "Third"], ["manual", revision.excerpt],
+  ])
+  await request(restore, { body: { expected_updated_at: document.updated_at } })
+  assert.deepEqual((await request(list)).revisions, after)
+})
+
+test("protection removes old snapshots and blocks history and restore even while unlocked", enabled, async t => {
+  const { id, request } = await privatePages(t)
+  const path = `documents/${id}`
+  const list = path + "/revisions"
+  const edit = excerpt => request(path, { method: "PATCH", body: { document: { excerpt } } })
+  await edit("Visible before protection")
+  const detail = list + "/" + (await request(list)).revisions[0].id
+  await request(path + "/protection", { body: { enabled: true } })
+  const { document } = await edit("Only while unlocked")
+  const body = { expected_updated_at: document.updated_at }
+  for (const [endpoint, payload] of [[list], [detail], [detail + "/restore", body]]) {
+    const denied = await request(endpoint, { status: 409, body: payload })
+    assert.equal(denied.error.code, "protection_conflict")
+    assert.doesNotMatch(JSON.stringify(denied), /Outline|Visible before|Only while|ciphertext/)
+  }
+  await request(path + "/protection", { body: { enabled: false } })
+  assert.equal((await request(path)).document.body, "Only while unlocked")
+  assert.deepEqual((await request(list)).revisions, [])
+  await request(detail, { status: 404 })
+})
+
 test(
   "review HTTP routes authenticate owner operations and bound public comments without leaking slugs",
   enabled,
   async (t) => {
     const f = await fixture(t),
-      { db, id, owner, other, subject, create } = f
+      { id, owner, other, create } = f
     const slug = await create()
-    const secret = "fictional-review-test-signing-secret"
-    const env = {
-      SUPABASE_URL: "https://example.supabase.co",
-      SUPABASE_JWT_SECRET: secret,
-    }
-    const token = async (user) =>
-      new SignJWT({ role: "authenticated" })
-        .setProtectedHeader({ alg: "HS256" })
-        .setSubject(await subject(user))
-        .setIssuer("https://example.supabase.co/auth/v1")
-        .setAudience("authenticated")
-        .setExpirationTime("5m")
-        .sign(new TextEncoder().encode(secret))
-    const worker = createWorker(
-      async (_env, session) =>
-        new PostgresProjectReader(
-          db,
-          session.subject
-            ? ((
-                await db.query(
-                  "SELECT id::text FROM users WHERE supabase_id=$1",
-                  [session.subject],
-                )
-              ).rows[0]?.id ?? "")
-            : "",
-        ),
-    )
-    const call = (method, path, body, bearer, extra = {}) =>
-      worker.fetch(
-        new Request(`https://worker.example${path}`, {
-          method,
-          headers: {
-            "cf-connecting-ip": "192.0.2.47",
-            ...(body ? { "content-type": "application/json" } : {}),
-            ...(bearer ? { authorization: `Bearer ${bearer}` } : {}),
-          },
-          ...(body && method !== "GET" ? { body: JSON.stringify(body) } : {}),
-        }),
-        { ...env, ...extra },
-      )
+    const { call, token } = reviewHttp(f)
     const path = `/api/v1/public/shares/${slug}`,
       ownerPath = `/api/v1/documents/${id}/review_share`
     for (const method of ["GET", "POST", "PATCH", "DELETE"])

@@ -70,6 +70,37 @@ test("lockout survives reload and applies even to correct guesses during the wai
   assert.equal(readLock(owner), null)
 })
 
+test("a second PIN lockout survives reopening and ends at the exact deadline for this account", async t => {
+  let now = Date.now()
+  t.mock.method(Date, "now", () => now)
+  const owner = "locked-account"
+  const other = "unaffected-account"
+  t.after(() => { clearAppLock(owner); clearAppLock(other) })
+  await enableLock(owner, value)
+  await enableLock(other, value)
+  const { salt } = readLock(owner)!
+  for (const [count, wait] of [[5, 30_000], [10, 60_000]]) {
+    for (let i = 0; i < 5; i++) assert.equal(await checkPin(owner, salt, "111111"), false)
+    const saved = readLock(owner)!
+    assert.equal(saved.failures, count)
+    assert.equal(saved.until, now + wait)
+    now = saved.until - 1
+    let view: LockView
+    const stop = observeLock(owner, next => { view = next })
+    try {
+      assert.equal(view!.locked, true)
+      assert.equal(view!.lock?.until, saved.until)
+      assert.equal(await checkPin(owner, salt, value), false)
+      assert.equal(await checkPin(other, readLock(other)!.salt, value), true)
+      assert.deepEqual(readLock(owner), saved)
+    } finally { stop() }
+    now++
+  }
+  assert.equal(await checkPin(owner, salt, value), true)
+  assert.equal(readLock(owner)?.failures, 0)
+  assert.equal(readLock(owner)?.until, 0)
+})
+
 test("memory-only unlock, pageshow, account isolation, PIN rotation and sign-out cleanup", async t => {
   const owner = "first"
   const other = "second"
