@@ -54,7 +54,7 @@ jobs:
         run: pnpm -C frontend test:share
       - name: Check PWA offline and update behavior
         run: pnpm -C frontend test:pwa
-      - name: Check review links under Service Worker control in Chrome
+      - name: Check first visits and offline review links in Chrome
         run: pnpm -C frontend exec node --test test/review-offline.test.mjs
       - name: Check Bot passkey browser boundaries
         run: pnpm -C frontend test:bot

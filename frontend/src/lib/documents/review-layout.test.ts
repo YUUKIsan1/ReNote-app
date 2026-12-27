@@ -57,7 +57,7 @@ const state = (globalThis.__layout = {
   path: win.location.pathname,
 })
 
-// Keep the root layout, app lock, shell, offline screen, outbox bar and review page real.
+// Keep the root layout, app lock, shell, splash, offline screen, outbox bar and review page real.
 // Render all drawer children so a hidden trigger cannot mask a leaked preview.
 const mocks = {
   "@/app/globals.css": "",
@@ -65,8 +65,6 @@ const mocks = {
   "next/navigation": "export const usePathname=()=>globalThis.__layout.path",
   "next/link": "export default 'a'",
   "next/dynamic": "export default ()=>()=>null",
-  "@/components/layout/AppSplash":
-    "export const AppSplash=()=>null,StartupSplash=AppSplash",
   "@/components/observability/SentryInit": "export const SentryInit=()=>null",
   "@/components/pwa/PwaProvider":
     "export const PwaProvider=({children})=>children",
@@ -132,6 +130,7 @@ await build({
     export {act, createElement} from 'react'
     export {createRoot} from 'react-dom/client'
     export {default as RootLayout} from './src/app/layout'
+    export {StartupSplash} from './src/components/layout/AppSplash'
     export {PublicReviewPage} from './src/components/documents/review/PublicReviewPage'
     export {OutboxStatusBar} from './src/components/common/OutboxStatusBar'
     export {enableLock} from './src/lib/auth/app-lock/store'`,
@@ -163,6 +162,7 @@ const {
   createElement: h,
   createRoot,
   RootLayout,
+  StartupSplash,
   PublicReviewPage,
   OutboxStatusBar,
   enableLock,
@@ -227,6 +227,7 @@ test("locked review layout never reads, displays or flushes private failed and c
   assert.match(container.textContent, /ロックを解除してコメントする/)
   const checkPrivate = () => {
     assert.match(container.textContent, /共有ドキュメント/)
+    assert.ok(!container.querySelector(".app-splash"), "review covered by startup splash")
     assert.doesNotMatch(
       container.textContent,
       /private-failed|private-conflict|送信待ち|未同期|本文をコピー|最新を読み直す|削除|再送/,
@@ -290,4 +291,23 @@ test("navigating to a review cancels an outbox read awaiting its owner", async (
   assert.equal(state.reads, 0)
   assert.equal(state.updates, 0)
   assert.equal(state.flushes, 0)
+})
+
+test("navigating to or from a review does not start a splash", async (t) => {
+  const { container, render } = mount(t)
+  const navigate = async (path) => {
+    state.path = path
+    await render(h(StartupSplash))
+  }
+  await navigate("/settings")
+  assert.ok(container.querySelector(".app-splash"))
+  await navigate(win.location.pathname)
+  assert.ok(!container.querySelector(".app-splash"))
+
+  await render(null)
+  win.sessionStorage.clear()
+  await navigate(win.location.pathname)
+  await navigate("/settings")
+  assert.ok(!container.querySelector(".app-splash"))
+  assert.equal(win.sessionStorage.getItem("renote-splash-shown"), null)
 })
