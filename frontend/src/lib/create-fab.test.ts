@@ -122,3 +122,11 @@ it("reserves mobile Home notice space beside the unchanged FAB and releases it o
   for (const expected of ["h-14", "w-14"])
     assert.ok(tokens(trigger[1]).has(expected), `FAB size must keep ${expected}; review notice clearance if changed`)
 })
+
+
+it("keeps the share capture form clear of floating creation and Bot menus", () => {
+  for (const path of ["/share", "/share/"]) {
+    assert.equal(shouldShowCreateFab(path), false)
+    assert.equal(shouldShowBotRequestMascot(path), false)
+  }
+})

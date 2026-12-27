@@ -9,7 +9,7 @@ export const DAY_SECONDS = 24 * 60 * 60
 export const NETWORK_ONLY_PATH = /^\/(auth|oauth|api|serwist)\/|^\/(?:ads\.txt|manifest\.webmanifest)$|^\/calendar\/google\/callback\/?$|^\/settings\/bots(?:\/|$)/
 
 /** 本文を含まない画面枠だけのページ（/ の allowlist）。 */
-export const OFFLINE_SHELL_PATH = /^\/memos\/?$/
+export const OFFLINE_SHELL_PATH = /^\/(?:memos|share)\/?$/
 
 /**
  * ページを開くときにネットワークを待つ上限（秒）。これを過ぎたら `/~offline` を出す。

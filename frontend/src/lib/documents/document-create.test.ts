@@ -39,3 +39,9 @@ it("sheet reference display extracts only strict IDs and never relaxes server or
     assert.equal(sheetReferenceId(value, "document"), null)
   }
 })
+
+
+it("adds import intent without losing sheet or Project context", () => {
+  assert.equal(sheetCreateHref(undefined, false, true), "/documents/new?format=sheet&import=1")
+  assert.equal(sheetCreateHref("41", true, true), "/documents/new?project_id=41&return_to=project&format=sheet&import=1")
+})

@@ -18,7 +18,7 @@ const STATIC_PATHS = new Set([
   "/", "/~offline", "/dashboard", "/inbox", "/journal", "/people", "/login", "/rejoin",
   "/privacy", "/terms", "/contact", "/auth/update-password", "/oauth/consent",
   "/documents", "/documents/new", "/documents/import",
-  "/memos", "/memos/new", "/tasks", "/tasks/new", "/projects",
+  "/share", "/memos", "/memos/new", "/tasks", "/tasks/new", "/projects",
   "/posts", "/posts/new", "/posts/drafts", "/posts/manage",
   "/channels", "/channels/new",
   "/calendar", "/calendar/events/new", "/calendar/meet/new", "/calendar/google/callback",

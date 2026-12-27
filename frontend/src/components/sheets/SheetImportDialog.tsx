@@ -56,7 +56,7 @@ export function SheetImportDialog({owner,existing,documentId,onApply,onClose}:{o
  }
  return <TaskDetailDialog presentation="modal" size="wide" title="CSV・スプシから取り込む" onClose={()=>{if(!checking)onClose()}}>
   <div className="min-w-0 space-y-5">
-   <p className="text-sm leading-6 text-text-secondary">CSV / TSVを選ぶか、Googleスプレッドシートでコピーした範囲を貼り付けてください。確定するまで保存しません。</p>
+   <p className="text-sm leading-6 text-text-secondary">対応形式は .csv / .tsv（UTF-8・BOM 付き UTF-8・Shift_JIS）です。Google スプレッドシートや Excel は範囲をコピーして貼り付けられます。.xlsx は CSV で保存してから取り込んでください。確定するまで保存しません。</p>
    {offline&&<p role="status" className="text-sm text-text-secondary">オンラインに戻ってから取り込んでください。</p>}
    {error&&<p role="alert" className="break-words text-sm text-status-failed">{error}</p>}
    <fieldset disabled={offline||checking||accountChanged} className="min-w-0 space-y-4">

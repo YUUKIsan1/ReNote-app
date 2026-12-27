@@ -1,6 +1,6 @@
 import { serializeTaskScheduledAt } from "@/lib/tasks/scheduled-at"
 import { PROJECTS_CHANGED_EVENT } from "@/lib/projects/events"
-import { apiFetch, apiFetchForOwner } from "@/lib/api/client"
+import { apiFetch, apiFetchForOwner, ApiException, readFreshBrowserSessionUserId, readPersistedBrowserSessionUserId } from "@/lib/api/client"
 import { createWithOfflineQueue } from "@/lib/pwa/outbox-sync"
 import type { DocumentDetail, DocumentType } from "@/types/document"
 import { queuePatch } from "@/lib/pwa/offline-views"
@@ -130,7 +130,12 @@ function taskWritePayload<T extends { scheduled_at?: string }>(input: T) {
   return input.scheduled_at === undefined ? input : { ...input, scheduled_at: serializeTaskScheduledAt(input.scheduled_at) }
 }
 
-export async function createTask(input: CreateTaskInput): Promise<Task> {
+export async function createTask(input: CreateTaskInput, expectedOwnerId?: string): Promise<Task> {
+  const checkOwner = async (read: () => Promise<string | null>) => {
+    const owner = await read()
+    if (owner !== expectedOwnerId) throw new ApiException(0, { code: "session_mismatch", message: "アカウントが変わりました。タスクを開き直してください。" })
+    return owner
+  }
   const body = JSON.stringify({ task: taskWritePayload(input) })
   return mutateTask(async () => {
     const data = await createWithOfflineQueue(
@@ -147,6 +152,10 @@ export async function createTask(input: CreateTaskInput): Promise<Task> {
               body,
               headers: { "Idempotency-Key": idempotencyKey },
             }),
+      expectedOwnerId === undefined ? undefined : {
+        readUserId: () => checkOwner(readFreshBrowserSessionUserId),
+        readOfflineUserId: () => checkOwner(readPersistedBrowserSessionUserId),
+      },
     )
     return data.task
   })

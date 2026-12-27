@@ -8,6 +8,7 @@ import {fileURLToPath} from 'node:url'
 const frontend=fileURLToPath(new URL('../../../',import.meta.url)),req=createRequire(join(frontend,'package.json'))
 const {build,stop}=req('esbuild'),{Window}=req('happy-dom'),dir=mkdtempSync(join(tmpdir(),'renote-sheet-ui-'))
 const mocks={
+ '@/lib/documents/events':"export const useDocumentListRevision=()=>0;export const notifyDocumentsChanged=()=>{}",
  '@/components/sheets/SheetBotRequests':"import React from 'react';export function SheetBotRequests(props){globalThis.__sheetUI.botProps=props;return null}",
  'next/link':"import React from 'react';export default function Link({children,...props}){return <a {...props}>{children}</a>}",
  'next/navigation':"export const useRouter=()=>({push:path=>globalThis.__sheetUI.paths.push(path)});export const usePathname=()=>'/documents/1';export const useSearchParams=()=>new URLSearchParams()",
@@ -16,21 +17,21 @@ const mocks={
  '@/lib/pwa/online-status':"export const useIsOffline=()=>globalThis.__sheetUI.offline??false",
  '@/components/common/ConfirmDialogProvider':"export const useConfirmDialog=()=>async options=>{globalThis.__sheetUI.confirmations.push(options);return globalThis.__sheetUI.confirm}",
  '@/lib/api/projects':"export const fetchProjects=async()=>[{id:'41',name:'試験Project'}]",
- '@/lib/api/documents':"export const createDocument=()=>{throw Error('not used')}",
+ '@/lib/api/documents':"export const createDocument=()=>{throw Error('not used')};export const fetchDocumentPage=async()=>({documents:[],next_cursor:null})",
  '@/components/documents/DocumentBodyEditor':"import React from'react';export const DocumentBodyEditor=()=>React.createElement('textarea',{'aria-label':'本文'})",
  '@/components/documents/DocumentEditToolbar':"export const DocumentEditToolbar=()=>null;export const useUnsavedChangesGuard=(dirty,key,value)=>{globalThis.__sheetUI.backup={dirty,key,value};return {markSaved(){}}};export const readUnsavedDraftRecord=async()=>null;export const readUnsavedDraft=key=>globalThis.__sheetUI.draft(key);export const clearUnsavedDraft=key=>globalThis.__sheetUI.clears.push(key)",
 }
-await build({absWorkingDir:frontend,outfile:join(dir,'fixture.cjs'),platform:'node',format:'cjs',bundle:true,logLevel:'silent',stdin:{resolveDir:frontend,loader:'tsx',contents:`export{act,createElement}from'react';export{createRoot}from'react-dom/client';export{DocumentSheetClient}from'./src/components/sheets/DocumentSheetClient';export{NewSheetClient}from'./src/components/sheets/NewSheetClient';export{NewDocumentClient}from'./src/components/documents/NewDocumentClient';export{SheetCreateLink}from'./src/components/sheets/SheetCreateLink';export{createSheetTemplate,SHEET_LINK_COLUMNS}from'../shared/document-sheet.ts';export{ApiException}from'@/lib/api/client'`},plugins:[{name:'mock',setup(b){b.onResolve({filter:/^(react|react-dom)(\/.*)?$/},a=>({path:req.resolve(a.path),external:true}));b.onResolve({filter:/.*/},a=>Object.hasOwn(mocks,a.path)?{path:a.path,namespace:'mock'}:undefined);b.onLoad({filter:/.*/,namespace:'mock'},a=>({contents:mocks[a.path],loader:'tsx'}));}}]})
+await build({absWorkingDir:frontend,outfile:join(dir,'fixture.cjs'),platform:'node',format:'cjs',bundle:true,logLevel:'silent',stdin:{resolveDir:frontend,loader:'tsx',contents:`export{act,createElement}from'react';export{createRoot}from'react-dom/client';export{DocumentSheetClient}from'./src/components/sheets/DocumentSheetClient';export{NewSheetClient}from'./src/components/sheets/NewSheetClient';export{NewDocumentClient}from'./src/components/documents/NewDocumentClient';export{SheetCreateLink}from'./src/components/sheets/SheetCreateLink';export{DocumentsClient}from'./src/components/documents/DocumentsClient';export{default as NewDocumentPage}from'./src/app/documents/new/page';export{createSheetTemplate,SHEET_LINK_COLUMNS}from'../shared/document-sheet.ts';export{ApiException}from'@/lib/api/client'`},plugins:[{name:'mock',setup(b){b.onResolve({filter:/^(react|react-dom)(\/.*)?$/},a=>({path:req.resolve(a.path),external:true}));b.onResolve({filter:/.*/},a=>Object.hasOwn(mocks,a.path)?{path:a.path,namespace:'mock'}:undefined);b.onLoad({filter:/.*/,namespace:'mock'},a=>({contents:mocks[a.path],loader:'tsx'}));}}]})
 const win=new Window({url:'https://app.example/documents/1'});for(const n of ['window','document','navigator','Node','Element','HTMLElement','HTMLInputElement','HTMLTextAreaElement','Event','KeyboardEvent','MouseEvent'])Object.defineProperty(globalThis,n,{configurable:true,value:n==='window'?win:win[n]});globalThis.IS_REACT_ACT_ENVIRONMENT=true
-const {act,createElement,createRoot,DocumentSheetClient,NewSheetClient,NewDocumentClient,SheetCreateLink,createSheetTemplate,SHEET_LINK_COLUMNS,ApiException}=createRequire(import.meta.url)(join(dir,'fixture.cjs'))
+const {act,createElement,createRoot,DocumentSheetClient,NewSheetClient,NewDocumentClient,SheetCreateLink,DocumentsClient,NewDocumentPage,createSheetTemplate,SHEET_LINK_COLUMNS,ApiException}=createRequire(import.meta.url)(join(dir,'fixture.cjs'))
 after(()=>{stop();win.happyDOM.close();rmSync(dir,{recursive:true,force:true})})
 function deferred(){let resolve;const promise=new Promise(r=>{resolve=r});return {promise,resolve}}
-async function fixture(t,mode='sheet',configure=()=>{}){
+async function fixture(t,mode='sheet',configure=()=>{},props={}){
  const data=createSheetTemplate('instagram'),row={id:crypto.randomUUID(),cells:Object.fromEntries(data.columns.map(c=>[c.id,c.role==='title'?'投稿案':c.role==='status'?'未着手':null]))};data.rows=[row]
  const s={owner:'owner-a',listeners:new Set(),paths:[],calls:[],clears:[],confirm:true,confirmations:[],draft:async()=>null,data,revision:0,fail:false,capability:true,doc:{id:'1',title:'運用シート',content_format:'sheet',project:{id:'41',name:'試験Project'},body:'本文の控え',excerpt:'本文の控え',closed_at:null}}
  s.api=async(path,owner,options={})=>{s.calls.push({path,owner,options});if(path.includes('capabilities'))return s.capability===undefined?{documents:[]}:{sheet_capabilities:{enabled:s.capability}};if(path.startsWith('/api/v1/documents?'))return {documents:[{id:'2',title:'台本'}],next_cursor:null};if(path.startsWith('/api/v1/projects/41/tasks'))return {tasks:[{id:'3',title:'制作Task',can_link_from_sheet:true},{id:'4',title:'他人のTask',can_link_from_sheet:false}],next_cursor:null};if(path==='/api/v1/projects')return {projects:[{id:'41',name:'試験Project'}]};if(options.method==='POST')return {document:s.doc,sheet:{data:JSON.parse(options.body).document.sheet,revision:0}};if(options.method==='PATCH'){if(s.fail)throw Error('接続を確認して再試行してください');const body=JSON.parse(options.body).document;s.data=body.sheet;s.revision++;return {document:s.doc,sheet:{data:s.data,revision:s.revision}}}return {document:s.doc,sheet:{data:s.data,revision:s.revision}}};configure(s);globalThis.__sheetUI=s
  const container=document.createElement('div');document.body.append(container);const root=createRoot(container)
- await act(async()=>root.render(createElement(mode==='page'?NewDocumentClient:mode==='entry'?SheetCreateLink:mode==='new'?NewSheetClient:DocumentSheetClient,mode==='new'||mode==='page'?{initialProjectId:'41',returnToProject:true}:mode==='entry'?{projectId:'41',returnToProject:true,children:'スプシを作成'}:{documentId:'1',embedded:mode==='embedded',...(mode==='owned'?{owner:'owner-a'}:{})})))
+ await act(async()=>root.render(createElement(mode==='list'?DocumentsClient:mode==='page'?NewDocumentClient:mode==='entry'?SheetCreateLink:mode==='new'?NewSheetClient:DocumentSheetClient,mode==='new'||mode==='page'?{initialProjectId:'41',returnToProject:true,...props}:mode==='entry'?{projectId:'41',returnToProject:true,children:'スプシを作成'}:{documentId:'1',embedded:mode==='embedded',...(mode==='owned'?{owner:'owner-a'}:{})})))
  t.after(async()=>{await act(async()=>root.unmount());container.remove()})
  const flush=()=>act(async()=>{await new Promise(r=>setTimeout(r,10))})
  const click=async name=>{const button=[...document.querySelectorAll('button')].find(b=>b.textContent===name);assert.ok(button,name);await act(async()=>button.click());await flush()}
@@ -334,4 +335,20 @@ test('forcing a lossy numeric type blocks import until text is selected, without
  const f=await fixture(t,'new');await f.click('CSV・スプシから取り込む');const source='項目,高精度\nA,0.12345678901234567890';await f.input(document.querySelector('textarea'),source);await f.input(document.querySelector('select[aria-label="2列目の型"]'),'number')
  assert.match(document.body.textContent,/精度が失われます/);assert.equal([...document.querySelectorAll('button')].find(b=>b.textContent==='この内容を使う').disabled,true);assert.equal(document.querySelector('textarea').value,source);assert.equal(f.s.calls.some(c=>c.options.method==='POST'),false)
  await f.input(document.querySelector('select[aria-label="2列目の型"]'),'text');await f.click('この内容を使う');assert.equal(f.s.backup.value.data.rows[0].cells[f.s.backup.value.data.columns[1].id],'0.12345678901234567890')
+})
+
+
+test('document list exposes the import entry only for the enabled account',async t=>{
+ const f=await fixture(t,'list');await f.flush();const entry=[...f.container.querySelectorAll('a')].find(a=>a.textContent==='CSV・スプシから取り込む');assert.ok(entry);assert.equal(entry.getAttribute('href'),'/documents/new?format=sheet&import=1')
+ f.s.owner='owner-b';f.s.capability=false;await act(async()=>{for(const cb of f.s.listeners)cb('SIGNED_IN',{user:{id:'owner-b'}})});await f.flush();assert.equal([...f.container.querySelectorAll('a')].some(a=>a.textContent==='CSV・スプシから取り込む'),false)
+})
+test('document list keeps optional import hidden without sheet capability',async t=>{
+ const f=await fixture(t,'list',s=>{s.capability=false});await f.flush();assert.equal([...f.container.querySelectorAll('a')].some(a=>a.textContent==='CSV・スプシから取り込む'),false)
+})
+test('import query opens the existing dialog only after sheet readiness',async t=>{
+ const page=await NewDocumentPage({searchParams:Promise.resolve({format:'sheet',import:'1'})});assert.equal(page.type,NewSheetClient);assert.equal(page.props.initialImportOpen,true)
+ const f=await fixture(t,'new',()=>{},{initialImportOpen:true});await f.flush();assert.ok(f.container.querySelector('[role="dialog"]'));assert.ok(f.container.querySelector('input[type="file"]'));assert.match(f.container.textContent,/BOM 付き UTF-8・Shift_JIS/);assert.match(f.container.textContent,/Excel/);assert.match(f.container.textContent,/\.xlsx は CSV/)
+})
+test('import query does not open a dialog for an unavailable account',async t=>{
+ const f=await fixture(t,'new',s=>{s.capability=false},{initialImportOpen:true});await f.flush();assert.equal(f.container.querySelector('[role="dialog"]'),null)
 })
