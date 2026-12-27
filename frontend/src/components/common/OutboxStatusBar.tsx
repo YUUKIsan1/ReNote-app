@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { usePathname } from "next/navigation"
 import { Drawer } from "@heroui/react/drawer"
 import { AlertTriangle, ChevronRight, CloudUpload, Copy, RotateCcw, Trash2, WifiOff } from "lucide-react"
-import { clearOutboxFailed, listOutbox, removeOutbox, type OutboxItem } from "@/lib/pwa/outbox"
+import { listOutbox, updateFailedOutbox, type OutboxItem } from "@/lib/pwa/outbox"
 import {
   loadConflict,
   getSendingOutboxId,
@@ -94,6 +94,9 @@ function OutboxStatusBarInner({ placement }: { placement: "inline" | "fixed" }) 
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void reload()
     const onChange = () => void reload()
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === OUTBOX_FLUSHED_EVENT && event.newValue === "1") void reload()
+    }
     const onOnline = () => {
       setNotice(null)
       void reload()
@@ -106,6 +109,7 @@ function OutboxStatusBarInner({ placement }: { placement: "inline" | "fixed" }) 
     window.addEventListener(CACHE_NOTICE, onCache)
     window.addEventListener(OUTBOX_FLUSHED_EVENT, onChange)
     window.addEventListener(OUTBOX_CHANGED_EVENT, onChange)
+    window.addEventListener("storage", onStorage)
     window.addEventListener("online", onOnline)
     const { data: authListener } = supabase().auth.onAuthStateChange((_event, session) => {
       // サインアウト・別アカウントへの切り替えでは、前の人の行・送信中表示・シートを先に消す。
@@ -117,6 +121,7 @@ function OutboxStatusBarInner({ placement }: { placement: "inline" | "fixed" }) 
       window.removeEventListener(CACHE_NOTICE, onCache)
       window.removeEventListener(OUTBOX_FLUSHED_EVENT, onChange)
       window.removeEventListener(OUTBOX_CHANGED_EVENT, onChange)
+      window.removeEventListener("storage", onStorage)
       window.removeEventListener("online", onOnline)
       authListener.subscription.unsubscribe()
     }
@@ -144,18 +149,12 @@ function OutboxStatusBarInner({ placement }: { placement: "inline" | "fixed" }) 
       // クリップボードが使えない環境では何もしない。
     }
   }
-  const retryItem = async (id: number) => {
-    const item = findItem(id)
-    if (!item || !(await guardOwner(item))) return
-    await clearOutboxFailed(id)
+  const handleFailure = async (item: OutboxItem, action: "retry" | "discard") => {
+    if (!(await guardOwner(item))) return
+    const changed = await updateFailedOutbox(item, action)
+    // Also refresh stale rows when another tab has already acted on them.
     notifyOutboxChanged()
-    void flushUserOutbox()
-  }
-  const discardItem = async (id: number) => {
-    const item = findItem(id)
-    if (!item || !(await guardOwner(item))) return
-    await removeOutbox(id, item.idempotencyKey)
-    notifyOutboxChanged()
+    if (changed && action === "retry") void flushUserOutbox()
   }
 
   const hasFailed = summary.failed + summary.conflicts > 0
@@ -215,10 +214,10 @@ function OutboxStatusBarInner({ placement }: { placement: "inline" | "fixed" }) 
                           </div>
                           <p className="mt-1 break-all text-text-secondary">{row.preview || "（本文なし）"}</p>
                           {row.status === "conflict" && <ConflictReview item={items[index]} guard={guardOwner}
-                            copy={() => copyItem(row.id)} copied={copiedId === row.id} discard={() => discardItem(row.id)} />}
+                            copy={() => copyItem(row.id)} copied={copiedId === row.id} discard={() => handleFailure(items[index], "discard")} />}
                           {row.status === "failed" ? (
                             <div className="mt-2 flex flex-wrap gap-2">
-                              <button className="action-secondary min-h-11" onClick={() => void retryItem(row.id)} type="button">
+                              <button className="action-secondary min-h-11" onClick={() => void handleFailure(items[index], "retry")} type="button">
                                 <RotateCcw aria-hidden className="h-3.5 w-3.5" />
                                 再送
                               </button>
@@ -226,7 +225,7 @@ function OutboxStatusBarInner({ placement }: { placement: "inline" | "fixed" }) 
                                 <Copy aria-hidden className="h-3.5 w-3.5" />
                                 {copiedId === row.id ? "コピーしました" : "本文をコピー"}
                               </button>
-                              <button className="action-danger min-h-11" onClick={() => void discardItem(row.id)} type="button">
+                              <button className="action-danger min-h-11" onClick={() => void handleFailure(items[index], "discard")} type="button">
                                 <Trash2 aria-hidden className="h-3.5 w-3.5" />
                                 削除
                               </button>

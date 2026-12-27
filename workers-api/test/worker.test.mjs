@@ -2278,3 +2278,16 @@ test("focus completion accepts empty bodies and optional notes and routes timeli
   assert.equal((await send("channels/room/focus_logs/1", "DELETE")).status, 204);
   assert.deepEqual(calls, [["1", "complete", undefined], ["1", "complete", "Done"], ["room"], ["room", "1"]]);
 });
+
+test("project timeline authenticates and dispatches only its dedicated GET route", async () => {
+  let calls=0;
+  const timelineWorker=createWorker(async()=>({timeline:async()=>{calls+=1;return {projects:[],tasks:[],truncated:false};}}));
+  const url="https://worker.example/api/v1/projects/timeline";
+  assert.equal((await timelineWorker.fetch(new Request(url),env)).status,401);
+  assert.equal(calls,0);
+  const response=await timelineWorker.fetch(new Request(url,{headers:{authorization:`Bearer ${await token()}`}}),env);
+  assert.equal(response.status,200);
+  assert.deepEqual(await response.json(),{projects:[],tasks:[],truncated:false});
+  for(const method of ["POST","PATCH","DELETE"]) assert.equal((await timelineWorker.fetch(new Request(url,{method,headers:{authorization:`Bearer ${await token()}`}}),env)).status,404);
+  assert.equal(calls,1);
+});

@@ -124,7 +124,13 @@ export interface CreateTaskInput {
   external_url?: string | null
 }
 
-export type UpdateTaskInput = Partial<Omit<CreateTaskInput, "status" | "status_option_id">>
+export type UpdateTaskInput = Partial<Omit<CreateTaskInput, "status" | "status_option_id">> & {
+  expected_project_id?: never
+}
+
+// The project precondition selects the deadline-only PATCH contract.
+type TimelineDeadlineInput = { expected_project_id: string; scheduled_at: string }
+type TimelineDeadline = Pick<Task, "id" | "scheduled_at"> & { project_id: string }
 
 function taskWritePayload<T extends { scheduled_at?: string }>(input: T) {
   return input.scheduled_at === undefined ? input : { ...input, scheduled_at: serializeTaskScheduledAt(input.scheduled_at) }
@@ -161,12 +167,15 @@ export async function createTask(input: CreateTaskInput, expectedOwnerId?: strin
   })
 }
 
-export async function updateTask(id: string, input: UpdateTaskInput): Promise<Task> {
+export function updateTask(id: string, input: TimelineDeadlineInput, owner: string): Promise<TimelineDeadline>
+export function updateTask(id: string, input: UpdateTaskInput): Promise<Task>
+export async function updateTask(id: string, input: UpdateTaskInput | TimelineDeadlineInput, owner?: string): Promise<Task | TimelineDeadline> {
   return mutateTask(async () => {
-    const data = await apiFetch<{ task: Task }>(`/api/v1/tasks/${id}`, {
-      method: "PATCH",
-      body: JSON.stringify({ task: taskWritePayload(input) }),
-    })
+    const path = `/api/v1/tasks/${id}`
+    const body = JSON.stringify({ task: taskWritePayload(input) })
+    const data = owner
+      ? await apiFetchForOwner<{ task: TimelineDeadline }>(path, owner, { method: "PATCH", body })
+      : await apiFetch<{ task: Task }>(path, { method: "PATCH", body })
     return data.task
   })
 }
