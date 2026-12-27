@@ -4,6 +4,7 @@ import { RetryLabel } from "@/components/common/ActionFeedback"
 import { useSearchParams } from "next/navigation"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { ProjectListClient } from "@/components/projects/ProjectListClient"
+import { DetachedTemplates } from "@/components/templates/TemplateControls"
 import { ProjectEmptyState } from "@/components/projects/ProjectEmptyState"
 import { fetchProjects } from "@/lib/api/projects"
 import { PROJECTS_CHANGED_EVENT } from "@/lib/projects/events"
@@ -105,5 +106,8 @@ export function ProjectHomeClient() {
     )
   }
 
-  return <ProjectListClient initialProjects={projects} />
+  return <>
+    <ProjectListClient initialProjects={projects} />
+    <DetachedTemplates />
+  </>
 }

@@ -303,3 +303,21 @@ for (const view of ["list", "board"]) {
     assert.equal(f.state.projects.length, 3, "古いAPI応答は削除前の3件のまま")
   })
 }
+
+test("deleted Project share links are fetched only when the owner opens their controls", async t => {
+  const f = await fixture(t, state => {
+    state.respond = async path => path === "/api/v1/project-templates"
+      ? [{ public_slug: "a".repeat(24), title: "公開中の型", clone_count: 2, is_published: true }]
+      : { projects: state.projects }
+  })
+  assert.deepEqual(f.state.calls.map(call => call.path), ["/api/v1/projects"])
+  const panel = [...f.container.querySelectorAll("details")].find(el => el.textContent.includes("削除したProject"))
+  assert.ok(panel)
+  await act(async () => {
+    panel.open = true
+    await new Promise(resolve => setTimeout(resolve, 10))
+  })
+  assert.deepEqual(f.state.calls.map(call => call.path), ["/api/v1/projects", "/api/v1/project-templates"])
+  assert.match(panel.textContent, /公開中の型/)
+  assert.match(panel.textContent, /公開を停止/)
+})

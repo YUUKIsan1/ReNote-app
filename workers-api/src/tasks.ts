@@ -398,13 +398,8 @@ async function initialTaskStatus(client: PoolClient, projectId: string | null, i
   return { status, optionId: rows[0]?.id ?? null };
 }
 
-/**
- * Runs the whole create (usage-count update, task + status-event inserts,
- * show query) inside the caller's transaction. Callers that own the
- * transaction — including runIdempotentCreate — must not wrap this in
- * another BEGIN/COMMIT.
- */
-export async function createTaskInTransaction(client: PoolClient, userId: string, input: TaskCreateInput): Promise<CreatedTask> {
+// Serialize the monthly usage rollover for both individual and bulk creation.
+export async function prepareTaskUsage(client: PoolClient, userId: string) {
   const userResult = await client.query(
     `SELECT task_usage_count, task_usage_period_start,
        task_usage_period_start = date_trunc('month', CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Tokyo')::date AS period_current
@@ -422,6 +417,16 @@ export async function createTaskInTransaction(client: PoolClient, userId: string
     await client.query(`UPDATE users SET task_usage_period_start = date_trunc('month', CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Tokyo')::date,
       task_usage_count = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $1::bigint`, [userId, usageCount]);
   }
+}
+
+/**
+ * Runs the whole create (usage-count update, task + status-event inserts,
+ * show query) inside the caller's transaction. Callers that own the
+ * transaction — including runIdempotentCreate — must not wrap this in
+ * another BEGIN/COMMIT.
+ */
+export async function createTaskInTransaction(client: PoolClient, userId: string, input: TaskCreateInput): Promise<CreatedTask> {
+  await prepareTaskUsage(client, userId);
   const title = String(input.title ?? "").trim();
   if (!title) throw new TaskValidationError("Title can't be blank", { title: ["can't be blank"] });
   const projectId = input.project_id == null || String(input.project_id).trim() === "" ? null : String(input.project_id).trim();

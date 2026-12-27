@@ -87,7 +87,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   // A streaming fallback would send HTTP 200 before the event lookup can
   // return notFound(). Keep the loading skeleton for all other routes.
-  const content = pathname.startsWith("/e/") ? children : (
+  const content = pathname.startsWith("/t/") || pathname.startsWith("/e/") ? children : (
     <Suspense fallback={<RouteLoadingSkeleton />}>{children}</Suspense>
   )
   if (isShelllessPage) {

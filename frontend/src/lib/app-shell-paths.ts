@@ -6,6 +6,6 @@ export const SHELLLESS_PATHS = ["/", "/login", "/auth", "/oauth", "/rejoin", "/~
 export function isShelllessPath(pathname: string): boolean {
   return (
     SHELLLESS_PATHS.some((p) => (p === "/" ? pathname === "/" : pathname.startsWith(p))) ||
-    pathname.startsWith("/e/") || isPublicPolicyPath(pathname)
+    pathname.startsWith("/t/") || pathname.startsWith("/e/") || isPublicPolicyPath(pathname)
   )
 }

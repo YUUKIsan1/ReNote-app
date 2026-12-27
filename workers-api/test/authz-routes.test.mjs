@@ -20,6 +20,12 @@ import test from "node:test";
 const CLASSES = new Set(["internal", "public", "authenticated", "owner", "member", "boundary"]);
 
 const ROUTE_CLASSES = new Map([
+  ["/api/v1/public/templates/:param", "public"],
+  ["/api/v1/public/templates/:param/clone", "authenticated"],
+  ["/api/v1/projects/:id/template", "owner"],
+  ["/api/v1/projects/:id/template/preview", "owner"],
+  ["/api/v1/project-templates", "owner"],
+  ["/api/v1/project-templates/:param", "owner"],
   ["/api/v1/events/:param", "public"],
   ["/api/v1/events/:param/registrations", "authenticated"],
   ["/api/v1/calendar/events/:id/registration", "owner"],
@@ -169,6 +175,12 @@ test("every classification uses a known class", () => {
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 const ROUTE_CONTRACTS = new Map([
+  ["/api/v1/public/templates/:param", ["authz-project-templates.test.mjs: project templates enforce ownership, anonymous projection and atomic cloning"]],
+  ["/api/v1/public/templates/:param/clone", ["authz-project-templates.test.mjs: project templates enforce ownership, anonymous projection and atomic cloning"]],
+  ["/api/v1/projects/:id/template", ["authz-project-templates.test.mjs: project templates enforce ownership, anonymous projection and atomic cloning"]],
+  ["/api/v1/projects/:id/template/preview", ["authz-project-templates.test.mjs: project templates enforce ownership, anonymous projection and atomic cloning"]],
+  ["/api/v1/project-templates", ["authz-project-templates.test.mjs: project templates enforce ownership, anonymous projection and atomic cloning"]],
+  ["/api/v1/project-templates/:param", ["authz-project-templates.test.mjs: project templates enforce ownership, anonymous projection and atomic cloning"]],
   ["/api/v1/events/:param", ["authz-event-registrations.test.mjs: publication is creator-only and disabled links stop working without losing seats"]],
   ["/api/v1/events/:param/registrations", ["authz-event-registrations.test.mjs: concurrent last seat, idempotence, cancellation, reactivation, cutoff and withdrawal"]],
   ["/api/v1/calendar/events/:id/registration", ["authz-event-registrations.test.mjs: publication is creator-only and disabled links stop working without losing seats"]],
