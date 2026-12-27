@@ -18,6 +18,7 @@ import {
 } from "./outbox"
 import { flushOutbox, type OutboxEntry, type FlushStore, type FlushSend } from "./outbox-flush"
 
+import { matchView } from "./offline-views"
 import { latestVersion, replay, type Latest } from "./replay"
 
 // Bypass snapshots for comparisons, including when the connection drops mid-request.
@@ -36,25 +37,26 @@ export const OUTBOX_CHANGED_EVENT = "renote-outbox-changed"
 let sendingOutboxId: number | null = null
 
 // A sent row is removed before the batch's refresh event. Keep just its
-// owner and path until then, so the timeline cannot edit a stale deadline.
-let activeFlush: { owner: string; deadlinePaths: Set<string> } | null = null
+// owner and task ID until then, so the timeline cannot edit a stale deadline.
+let activeFlush: { owner: string; deadlineTaskIds: Set<string> } | null = null
 
-function changesTaskDeadline(item: OutboxEntry) {
-  if (item.method !== "PATCH" || !/^\/api\/v1\/tasks\/\d+\/transition$/.test(item.path)) return false
+function deadlineTaskId(item: OutboxEntry) {
+  if (item.method !== "PATCH") return null
+  const target = matchView(item.path)
+  if (target?.kind !== "tasks" || target.action !== "transition" || !target.id) return null
   try {
     // An explicit null clears the deadline. Status-only transitions omit it.
-    return Object.hasOwn(JSON.parse(item.body), "scheduled_at")
+    return Object.hasOwn(JSON.parse(item.body), "scheduled_at") ? target.id : null
   } catch {
     // A damaged transition must not unblock an edit or break the drain.
-    return true
+    return target.id
   }
 }
 
 export async function hasPendingTaskDeadline(owner: string, taskId: string) {
-  const path = `/api/v1/tasks/${taskId}/transition`
   const items = typeof indexedDB === "undefined" ? [] : await listOutbox(owner)
-  return (activeFlush?.owner === owner && activeFlush.deadlinePaths.has(path))
-    || items.some(item => item.path === path && changesTaskDeadline(item))
+  return (activeFlush?.owner === owner && activeFlush.deadlineTaskIds.has(taskId))
+    || items.some(item => deadlineTaskId(item) === taskId)
 }
 
 export const TASK_DEADLINE_SYNCED_KEY = "renote:task-deadline-synced"
@@ -160,8 +162,8 @@ export async function flushUserOutbox(deps: FlushUserOutboxDeps = {}): Promise<v
   const readUserId = deps.readUserId ?? readFreshBrowserSessionUserId
   const userId = await readUserId()
   if (!userId || activeFlush || flushAborted) return
-  const deadlinePaths = new Set<string>()
-  activeFlush = { owner: userId, deadlinePaths }
+  const deadlineTaskIds = new Set<string>()
+  activeFlush = { owner: userId, deadlineTaskIds }
   try {
     const store: FlushStore = deps.store ?? {
       list: () => listOutbox(userId),
@@ -199,13 +201,13 @@ export async function flushUserOutbox(deps: FlushUserOutboxDeps = {}): Promise<v
       }
     })
     const send: FlushSend = async (item) => {
-      const changesDeadline = changesTaskDeadline(item)
-      if (changesDeadline) deadlinePaths.add(item.path)
+      const taskId = deadlineTaskId(item)
+      if (taskId) deadlineTaskIds.add(taskId)
       sendingOutboxId = item.id
       notifyOutboxChanged()
       try {
         const result = await baseSend(item)
-        if (result.ok && changesDeadline) notifyOtherTabsOfDeadlineSync()
+        if (result.ok && taskId) notifyOtherTabsOfDeadlineSync()
         return result
       } finally {
         sendingOutboxId = null

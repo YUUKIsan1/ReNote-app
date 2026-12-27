@@ -172,10 +172,10 @@ export function updateTask(id: string, input: UpdateTaskInput): Promise<Task>
 export async function updateTask(id: string, input: UpdateTaskInput | TimelineDeadlineInput, owner?: string): Promise<Task | TimelineDeadline> {
   return mutateTask(async () => {
     const path = `/api/v1/tasks/${id}`
-    const init = { method: "PATCH", body: JSON.stringify({ task: taskWritePayload(input) }) }
+    const body = JSON.stringify({ task: taskWritePayload(input) })
     const data = owner
-      ? await apiFetchForOwner<{ task: TimelineDeadline }>(path, owner, init)
-      : await apiFetch<{ task: Task }>(path, init)
+      ? await apiFetchForOwner<{ task: TimelineDeadline }>(path, owner, { method: "PATCH", body })
+      : await apiFetch<{ task: Task }>(path, { method: "PATCH", body })
     return data.task
   })
 }
