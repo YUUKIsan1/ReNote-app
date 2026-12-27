@@ -20,8 +20,10 @@ import { taskPostCreatePath } from "@/lib/tasks/post-create-navigation"
 import { SIMPLE_TASK_CREATE, simpleTaskCreatePayload } from "@/lib/tasks/simple-create"
 import {
   emptyTaskCreateDraft,
+  ensureTaskDraftEpoch,
   isTaskCreateDraftDirty,
   readTaskCreateDraft,
+  taskDraftEpoch,
   writeTaskCreateDraft,
 } from "@/lib/tasks/create-draft"
 import { parseProjectView, projectViewPath } from "@/lib/projects/project-view"
@@ -55,7 +57,8 @@ export function NewTaskClient({
   const [labelDraft, setLabelDraft] = useState("")
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [draftHydrated, setDraftHydrated] = useState(false)
+  const [draftEpoch, setDraftEpoch] = useState<string | null>()
+  const draftHydrated = draftEpoch !== undefined
   const formId = useId()
   const saveInFlight = useRef(false)
   const clearSavedDraft = useRef<(() => void) | undefined>(undefined)
@@ -75,7 +78,8 @@ export function NewTaskClient({
 
   useEffect(() => {
     const frame = window.requestAnimationFrame(() => {
-      const draft = readTaskCreateDraft(owner)
+      const epoch = ensureTaskDraftEpoch()
+      const draft = epoch === null ? null : readTaskCreateDraft(owner)
       if (draft && draft.projectId === fixedProjectId) {
         setTitle(draft.title)
         setSourceMemoText(draft.sourceMemoText)
@@ -87,14 +91,14 @@ export function NewTaskClient({
         setExternalUrl(draft.externalUrl)
         setLabelDraft(draft.labelDraft)
       }
-      setDraftHydrated(true)
+      setDraftEpoch(epoch)
     })
 
     return () => window.cancelAnimationFrame(frame)
   }, [fixedProjectId, owner, setStatusValue])
 
   useEffect(() => {
-    if (!draftHydrated) return
+    if (draftEpoch === undefined) return
     clearSavedDraft.current = writeTaskCreateDraft(
       {
         ...emptyTaskCreateDraft(fixedProjectId, returnView),
@@ -109,9 +113,11 @@ export function NewTaskClient({
         labelDraft,
       },
       owner,
+      undefined,
+      draftEpoch,
     )
   }, [
-    draftHydrated,
+    draftEpoch,
     checklistRows,
     externalUrl,
     fixedProjectId,
@@ -147,6 +153,9 @@ export function NewTaskClient({
     event.preventDefault()
     if (saveInFlight.current || !draftHydrated || !valid || !title.trim()) return
 
+    // A storage-disabled form has no restored data and still allows online creation.
+    const isCurrent = () => draftEpoch === null || draftEpoch === taskDraftEpoch()
+    if (!isCurrent()) return
     const clearSubmittedDraft = clearSavedDraft.current
     saveInFlight.current = true
     setSubmitting(true)
@@ -167,7 +176,7 @@ export function NewTaskClient({
         }),
       }, owner)
       clearSubmittedDraft?.()
-      if (!saveInFlight.current) return
+      if (!saveInFlight.current || !isCurrent()) return
       if (onCreated) {
         onCreated(task)
         saveInFlight.current = false
@@ -181,10 +190,10 @@ export function NewTaskClient({
     } catch (submitError) {
       if (submitError instanceof QueuedOfflineError) {
         clearSubmittedDraft?.()
-        if (saveInFlight.current) router.push(cancelHref)
+        if (saveInFlight.current && isCurrent()) router.push(cancelHref)
         return
       }
-      if (!saveInFlight.current) return
+      if (!saveInFlight.current || !isCurrent()) return
       saveInFlight.current = false
       setSubmitting(false)
       setError(submitError instanceof Error ? submitError.message : "作業を作成できませんでした")

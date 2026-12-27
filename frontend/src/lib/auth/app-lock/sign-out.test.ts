@@ -3,6 +3,7 @@ import { test } from "node:test"
 import { build, stop } from "esbuild"
 import { Window } from "happy-dom"
 import { fileURLToPath } from "node:url"
+import { emptyTaskCreateDraft, readTaskCreateDraft, writeTaskCreateDraft } from "../../tasks/create-draft.ts"
 import { enableLock, readLock } from "./store.ts"
 
 test("the sign-out flow clears local locks and the task draft, including the offline recovery path", async t => {
@@ -28,7 +29,17 @@ test("the sign-out flow clears local locks and the task draft, including the off
     } }],
   })
   const { signOutAndRedirect } = await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"))
+  // The other tab shares localStorage but has its own sessionStorage.
+  // It is away from the app and misses all auth and storage events.
+  const other = new Window()
+  t.after(() => other.happyDOM.close())
+  const draft = { ...emptyTaskCreateDraft("12"), title: "作業", sourceMemoText: "説明", checklist: ["確認"] }
+  const saveInOtherTab = () => writeTaskCreateDraft(draft, "first", other.sessionStorage)
+  const resumeInOtherTab = () => readTaskCreateDraft("first", other.sessionStorage)
   const storage = win.localStorage
+  const epochKey = "renote.task.create-draft.epoch"
+  saveInOtherTab()
+  assert.deepEqual(resumeInOtherTab(), draft)
   await enableLock("first", "5691")
   await enableLock("second", "4578")
   storage.setItem("renote:search-history:v1:first", "[]")
@@ -41,6 +52,12 @@ test("the sign-out flow clears local locks and the task draft, including the off
   assert.equal(storage.getItem("renote:search-history:v1:first"), null)
   assert.equal(win.sessionStorage.getItem(draftKey), null)
   assert.equal(win.sessionStorage.getItem("unrelated"), "keep")
+  const epoch = storage.getItem(epochKey)
+  assert.ok(epoch)
+  assert.doesNotMatch(epoch, /first|作業|説明|確認/)
+  assert.equal(resumeInOtherTab(), null)
+  saveInOtherTab()
+  assert.deepEqual(resumeInOtherTab(), draft)
   assert.equal(readLock("first"), null)
   assert.ok(readLock("second"))
   window.owner = null
@@ -48,7 +65,11 @@ test("the sign-out flow clears local locks and the task draft, including the off
   win.sessionStorage.setItem(draftKey, "legacy")
   await assert.rejects(signOutAndRedirect("/"), /offline/)
   assert.equal(win.sessionStorage.getItem(draftKey), "legacy")
-  await signOutAndRedirect("/", { redirectOnFailure: true })
+  assert.equal(storage.getItem(epochKey), epoch)
+  assert.deepEqual(resumeInOtherTab(), draft)
+  await signOutAndRedirect("/login?withdrawn=1", { redirectOnFailure: true })
+  assert.notEqual(storage.getItem(epochKey), epoch)
+  assert.equal(resumeInOtherTab(), null)
   assert.equal(win.sessionStorage.getItem(draftKey), null)
   assert.equal(readLock("second"), null)
 })

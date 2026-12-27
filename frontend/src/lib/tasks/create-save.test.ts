@@ -39,6 +39,7 @@ after(() => { stop(); win.happyDOM.close(); rmSync(dir, { recursive: true, force
 
 async function fixture(t, component = NewTaskClient, props = { fixedProjectId: "12", initialStatusLabel: "着手前" }, setup = () => {}) {
   win.sessionStorage.clear()
+  win.localStorage.removeItem("renote.task.create-draft.epoch")
   const state = {
     owner: "first", projectOwners: [], taskOwners: [],
     writes: 0, fail: false, offline: false, pending: null, paths: [], replacements: [], inputs: [], scrolls: [], listReads: 0, detailReads: 0, projectList: [{id: "12"}], listPending: null, detailError: null,
@@ -138,6 +139,18 @@ for (const offline of [false, true]) {
     assert.equal(JSON.parse(win.sessionStorage.getItem("renote.task.create-draft")).title, title)
   })
 }
+
+test("失効前のフォームで再入力しても新しい世代の下書きとして保存・送信しない", async t => {
+  const key = "renote.task.create-draft"
+  t.after(() => win.localStorage.removeItem(key + ".epoch"))
+  const f = await fixture(t)
+  await f.title("入力中")
+  win.localStorage.setItem(key + ".epoch", "signed-out")
+  await f.title("入力中の追記")
+  await act(async () => f.submit())
+  assert.equal(f.state.writes, 0)
+  assert.equal(win.sessionStorage.getItem(key), null)
+})
 
 test("新規作成: 新規タスクとフッターの追加ボタンを表示し、未入力では送信しない", async t => {
   const f = await fixture(t)

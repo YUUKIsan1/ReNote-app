@@ -145,6 +145,9 @@ async function checkFirstLoad() {
       if (Date.now() > deadline) throw new Error("review navigation stalled")
       await new Promise(resolve => setTimeout(resolve, 25))
     }
+    checkText()
+  }
+  const checkText = () => {
     const doc = view.document
     const text = [...doc.querySelectorAll("article p")].find(p => p.textContent === "Visible review text")
     if (!text) throw new Error("missing server-rendered review")
@@ -155,21 +158,44 @@ async function checkFirstLoad() {
     }
     if (doc.querySelector(".app-splash")) throw new Error("public review mounted the startup splash")
   }
-  await read(() => { view.location.href = "/s/ExampleShareToken1234567" })
+  // Wait for the client to respond, then recheck the text. A failure in an
+  // auth effect can replace an otherwise readable server-rendered article.
+  const checkInteractive = async () => {
+    const deadline = Date.now() + 10000
+    while (!view.document.querySelector('article button[aria-expanded="true"]')) {
+      const toggle = view.document.querySelector('article button[aria-expanded="false"]')
+      if (!toggle || Date.now() > deadline) throw new Error("review did not hydrate")
+      toggle.click()
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    checkText()
+    if (view.document.body.innerText.includes("Private task")) throw new Error("private draft exposed")
+  }
+  const visit = () => { view.location.href = "/s/ExampleShareToken1234567" }
+  const reload = () => view.location.reload()
+  await read(visit)
   if (view.navigator.serviceWorker.controller) throw new Error("expected an uncontrolled visit")
-  await read(() => view.location.reload())
-  // The response can arrive before hydration. Check the restored reader works, too.
-  const deadline = Date.now() + 10000
-  while (!view.document.querySelector('article button[aria-expanded="true"]')) {
-    const toggle = view.document.querySelector('article button[aria-expanded="false"]')
-    if (!toggle || Date.now() > deadline) throw new Error("review did not recover after reload")
-    toggle.click()
-    await new Promise(resolve => setTimeout(resolve, 50))
+  await read(reload)
+  await checkInteractive()
+
+  // CI builds without Supabase settings. Even a tab with a private task
+  // draft must keep the public article readable after auth effects run.
+  for (const fields of [{}, { ownerId: "fixture-owner", epoch: "" }]) {
+    const draft = JSON.stringify({ ...fields, projectId: "12", title: "Private task" })
+    for (const navigate of [visit, reload]) {
+      view.sessionStorage.setItem("renote.task.create-draft", draft)
+      try {
+        await read(navigate)
+        await checkInteractive()
+      } catch (error) {
+        throw new Error(`${fields.ownerId ? "owned" : "legacy"} task draft on ${navigate.name}: ${error.message}`)
+      }
+    }
   }
   view.close()
 }
 
-test("a first visit can read the review when its JavaScript fails once", { timeout: 45000 }, async t => {
+test("a first visit survives a script failure and task drafts do not break the public reader", { timeout: 45000 }, async t => {
   // Locate the actual production chunk without depending on its build hash.
   const chunks = ".next/static/chunks"
   const scripts = []
@@ -210,7 +236,8 @@ test("a first visit can read the review when its JavaScript fails once", { timeo
         res.writeHead(200, { "Content-Type": "application/javascript", "Service-Worker-Allowed": "/" })
         return res.end()
       }
-      if (path === scripts[0]) {
+      // Only the first visit and its retry exercise the failed script.
+      if (path === scripts[0] && responses.length <= 2) {
         res.on("finish", () => chunkResponses.push(res.statusCode))
         if (!chunkResponses.length) return res.writeHead(503).end()
       }
@@ -218,6 +245,6 @@ test("a first visit can read the review when its JavaScript fails once", { timeo
       return handle(req, res)
     }
   })
-  assert.deepEqual(responses, [200, 200])
+  assert.deepEqual(responses, [200, 200, 200, 200, 200, 200])
   assert.deepEqual(chunkResponses, [503, 200])
 })

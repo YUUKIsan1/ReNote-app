@@ -17,14 +17,15 @@ const mocks: Record<string, string> = {
   "next/link": "import React from 'react';export default function Link({children,prefetch,...p}){return React.createElement('a',p,children)}",
   "next/dynamic": "import React from 'react';export default function dynamic(load){let C;return function Dynamic(props){const [,set]=React.useState(0);React.useEffect(()=>{if(!C)void load().then(value=>{C=value;set(1)})},[]);return C?React.createElement(C,props):null}}",
   "next/navigation": "const router={push(){},replace(){}};const search=new URLSearchParams();export const useRouter=()=>router;export const usePathname=()=>window.location.pathname;export const useSearchParams=()=>search",
+  "@/lib/supabase/env": "export const hasSupabasePublicEnv=()=>window.authConfigured!==false",
   "@/lib/supabase/client": `
     const session={user:{id:'fixture-owner'}}
     const listeners=new Set()
     window.authEvent=(event,value)=>listeners.forEach(fn=>fn(event,value))
-    export const createSupabaseBrowserClient=()=>({auth:{
+    export const createSupabaseBrowserClient=()=>{if(window.authInitFails)throw Error("auth unavailable");return {auth:{
       getSession:async()=>({data:{session:await(window.pendingSession??session)}}),
       onAuthStateChange(fn){listeners.add(fn);return{data:{subscription:{unsubscribe(){listeners.delete(fn)}}}}}
-    }})
+    }}}
   `,
   "@/lib/api/client": "export class ApiException extends Error{};export const readBrowserSessionUserId=async()=>'fixture-owner';export const readFreshBrowserSessionUserId=readBrowserSessionUserId;export const apiFetchForOwner=async()=>{throw new Error('offline')}",
   "@/components/layout/Sidebar": "export const Sidebar=()=>null;export const TopBar=()=>null",
@@ -73,7 +74,7 @@ async function fixture(t, width: number) {
   const style = document.createElement("style"); style.textContent = keyboardCss(); document.head.append(style)
   const container = document.createElement("div"); document.body.append(container)
   const root = createRoot(container)
-  t.after(async () => { await act(async () => root.unmount()); container.remove(); style.remove(); sessionStorage.clear() })
+  t.after(async () => { await act(async () => root.unmount()); container.remove(); style.remove(); sessionStorage.clear(); localStorage.removeItem("renote.task.create-draft.epoch") })
   const inbox = { items: [{ id: "r1", source_kind: "task", source_id: "1", source_href: "/tasks/1", source_title: "対象", result_href: null, result_title: "合成の結果", completed_at: "2026-12-03T00:00:00Z", bot_name: "合成Bot", task: null }], count: 1, limit: 20, next_cursor: null }
   await act(async () => root.render(h(AppShell, null,
     h("textarea", { "aria-label": "本文" }),
@@ -152,6 +153,9 @@ async function draftShell(t) {
     await act(async () => root.unmount())
     container.remove()
     sessionStorage.clear()
+    localStorage.removeItem("renote.task.create-draft.epoch")
+    delete window.authConfigured
+    delete window.authInitFails
     delete window.pendingSession
   })
   const show = async (path: string) => {
@@ -204,4 +208,60 @@ test("a cached page must recheck the session before showing a task draft again",
   await act(async () => finish({ user: { id: "second" } }))
   assert.ok(!container.querySelector(DOCK))
   assert.equal(sessionStorage.getItem("renote.task.create-draft"), null)
+})
+
+test("a missed sign-out expires the tab's stored task even on the login page and after history restoration", async t => {
+  const { show, container } = await draftShell(t)
+  const key = "renote.task.create-draft"
+  const draft = { ...emptyTaskCreateDraft("12"), title: "作業", sourceMemoText: "説明", checklist: ["確認"] }
+  writeTaskCreateDraft(draft, "fixture-owner")
+  // No auth or storage event is delivered while this tab is on another origin.
+  localStorage.setItem(key + ".epoch", "logout")
+  window.authConfigured = false
+  await show("/login")
+  assert.equal(sessionStorage.getItem(key), null)
+  await show("/dashboard")
+  assert.ok(!container.querySelector(DOCK))
+
+  await act(async () => { writeTaskCreateDraft(draft, "fixture-owner") })
+  assert.ok(container.querySelector(DOCK))
+  await show("/s/example")
+  localStorage.setItem(key + ".epoch", "withdrawal")
+  await act(async () => { win.dispatchEvent(Object.assign(new win.Event("pageshow"), { persisted: true })) })
+  assert.equal(sessionStorage.getItem(key), null)
+  await show("/dashboard")
+  assert.ok(!container.querySelector(DOCK))
+})
+
+test("transient auth errors and an unavailable public auth client do not discard a current draft", async t => {
+  const { show, container } = await draftShell(t)
+  writeTaskCreateDraft({ ...emptyTaskCreateDraft(), title: "作業" }, "fixture-owner")
+  window.authInitFails = true
+  await show("/s/example")
+  assert.match(container.textContent, /画面/)
+  window.authInitFails = false
+  window.pendingSession = Promise.resolve(null)
+  await show("/dashboard")
+  assert.ok(!container.querySelector(DOCK))
+  await act(async () => window.authEvent("SIGNED_IN", { user: { id: "fixture-owner" } }))
+  assert.match(container.querySelector(DOCK)!.textContent, /作業/)
+})
+
+test("a live tab drops an expired draft but a delayed event cannot remove a new one", async t => {
+  const { show, container } = await draftShell(t)
+  const draft = { ...emptyTaskCreateDraft(), title: "作業" }
+  const key = "renote.task.create-draft"
+  const changed = () => act(async () => {
+    win.dispatchEvent(new win.StorageEvent("storage", { key: key + ".epoch" }))
+  })
+  writeTaskCreateDraft(draft, "fixture-owner")
+  await show("/dashboard")
+  assert.ok(container.querySelector(DOCK))
+  localStorage.setItem(key + ".epoch", "logout")
+  await changed()
+  assert.equal(sessionStorage.getItem(key), null)
+  assert.ok(!container.querySelector(DOCK))
+  await act(async () => { writeTaskCreateDraft(draft, "fixture-owner") })
+  await changed()
+  assert.ok(container.querySelector(DOCK))
 })

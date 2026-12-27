@@ -3,6 +3,7 @@ import { describe, it } from "node:test"
 import {
   clearTaskCreateDraft,
   emptyTaskCreateDraft,
+  invalidateTaskCreateDrafts,
   isTaskCreateDraftDirty,
   readTaskCreateDraft,
   shouldShowTaskCreateDock,
@@ -106,4 +107,23 @@ it("restores subtask-only drafts and safely reads old or malformed checklist", (
   assert.deepEqual(readTaskCreateDraft("first", storage)?.checklist, [])
   storage.setItem("renote.task.create-draft", JSON.stringify({ ownerId: "first", projectId: "42", title: "draft", checklist: [null, {}, "x".repeat(150)] }))
   assert.deepEqual(readTaskCreateDraft("first", storage)?.checklist, ["x".repeat(120)])
+})
+
+it("cannot resurrect a task draft if shared storage fills up before logout", t => {
+  const tab = memoryStorage()
+  const shared = memoryStorage()
+  const draft = { ...emptyTaskCreateDraft("42"), title: "作業" }
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: { sessionStorage: memoryStorage(), localStorage: shared, dispatchEvent() {} },
+  })
+  t.after(() => Reflect.deleteProperty(globalThis, "window"))
+  writeTaskCreateDraft(draft, "first", tab)
+  assert.deepEqual(readTaskCreateDraft("first", tab), draft)
+  shared.setItem = () => { throw new Error("quota exceeded") }
+  invalidateTaskCreateDrafts()
+  assert.equal(readTaskCreateDraft("first", tab), null)
+  const another = memoryStorage()
+  writeTaskCreateDraft(draft, "first", another)
+  assert.equal(another.getItem("renote.task.create-draft"), null)
 })

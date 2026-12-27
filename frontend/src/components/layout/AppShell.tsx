@@ -16,8 +16,9 @@ import { OnboardingGate } from "@/components/onboarding/OnboardingGate"
 import { NotificationsProvider } from "@/lib/notifications-context"
 import { GuestGateProvider } from "@/lib/auth/guest-gate"
 import { TaskCreateDock } from "@/components/tasks/TaskCreateDock"
-import { hasTaskCreateDraft, reconcileTaskCreateDraft } from "@/lib/tasks/create-draft"
+import { watchTaskDraftExpiry, reconcileTaskCreateDraft } from "@/lib/tasks/create-draft"
 import { isPublicReaderPath } from "@/lib/auth/redirects"
+import { hasSupabasePublicEnv } from "@/lib/supabase/env"
 import { createSupabaseBrowserClient } from "@/lib/supabase/client"
 import { FocusNavigationContext } from "@/lib/channels/focus-navigation"
 import { useIsDesktop } from "@/lib/use-is-desktop"
@@ -69,9 +70,22 @@ function AppFrame({ children, pathname, isShelllessPage }: {
     !isFocusPage
 
   useEffect(() => {
-    // sessionStorage is tab-local. Observe sign-out even on a public page
-    // if this tab has a pending draft.
-    if (isShelllessPage && !hasTaskCreateDraft()) return
+    if (isShelllessPage) {
+      const expiry = watchTaskDraftExpiry()
+      if (!expiry.hasDraft || !hasSupabasePublicEnv()) return expiry.stop
+      try {
+        const { data } = createSupabaseBrowserClient().auth.onAuthStateChange((event, session) => {
+          if (event === "SIGNED_OUT" || session) reconcileTaskCreateDraft(session?.user.id ?? null)
+        })
+        return () => {
+          expiry.stop()
+          data.subscription.unsubscribe()
+        }
+      } catch {
+        // Optional auth must not replace a public article with an error.
+        return expiry.stop
+      }
+    }
     let active = true
     const supabase = createSupabaseBrowserClient()
 
@@ -82,7 +96,6 @@ function AppFrame({ children, pathname, isShelllessPage }: {
       revision++
       const next = session?.user.id ?? null
       if (signedOut || (next && displayed !== next)) reconcileTaskCreateDraft(next)
-      if (isShelllessPage) return
       if (displayed !== undefined && displayed !== next) setAccountRevision(n => n + 1)
       displayed = next
       setHasSession(Boolean(session))
@@ -106,22 +119,20 @@ function AppFrame({ children, pathname, isShelllessPage }: {
       revision++
       flushSync(() => setDraftSuspended(true))
     }
-    function resume(event: PageTransitionEvent) {
-      if (event.persisted) readSession()
-    }
-    if (!isShelllessPage) {
-      window.addEventListener("pagehide", suspend)
-      window.addEventListener("pageshow", resume)
+    const expiry = watchTaskDraftExpiry(() => {
+      flushSync(() => setDraftSuspended(true))
       readSession()
-    }
+    })
+    window.addEventListener("pagehide", suspend)
+    readSession()
     const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
       updateSession(session, event === "SIGNED_OUT")
     })
 
     return () => {
       active = false
+      expiry.stop()
       window.removeEventListener("pagehide", suspend)
-      window.removeEventListener("pageshow", resume)
       authListener.subscription.unsubscribe()
     }
   }, [isShelllessPage])
