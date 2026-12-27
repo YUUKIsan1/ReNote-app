@@ -58,6 +58,7 @@ export function safeRecord(kind: Kind, input: RecordData): RecordData | null {
 }
 
 export function matchView(path: string) {
+  if (path === "/api/v1/memos/search") return { kind: "memos" as const, id: undefined, action: "search" }
   const match = /^\/api\/v1\/(memos|tasks|journal_entries|documents)(?:\/(\d+)(?:\/(transition|protection))?)?(?:\?.*)?$/.exec(path)
   if (!match || path.includes("summary=dates") || path.includes("summary=counts")) return null
   return { kind: match[1] as Kind, id: match[2], action: match[3] }
@@ -115,6 +116,9 @@ export async function remember(owner: string, path: string, data: unknown, metho
   const target = matchView(path)
   if (!target || stopped) return
   const { kind, id, action } = target
+  // Search uses POST for privacy. It reads existing rows and must never create
+  // an index for the query or prepend its results to another cached list.
+  const read = method === "GET" || action === "search"
   const payload = data as Record<string, unknown> | undefined
   const list = payload?.[kind]
   const one = payload?.[singular[kind]]
@@ -160,12 +164,12 @@ export async function remember(owner: string, path: string, data: unknown, metho
       // A slower GET may carry a pre-protection body. Keep the newer label
       // and also omit the stale row from the response delivered to the UI.
       if (kind === "memos" && Array.isArray(list) && old && old.savedAt >= started &&
-          (!old.record || old.record.locked) && method === "GET" && !record?.locked) {
+          (!old.record || old.record.locked) && read && !record?.locked) {
         staleMemos.add(String(raw.id))
         if (old.record) ids.push(old.record.id)
         continue
       }
-      if (old && old.savedAt > started && method === "GET" && record && !record.locked) {
+      if (old && old.savedAt > started && read && record && !record.locked) {
         if (old.record) ids.push(old.record.id)
         continue
       }
@@ -181,11 +185,11 @@ export async function remember(owner: string, path: string, data: unknown, metho
         ? { ...old.record, ...record } : record
       save({ key, userId: owner, kind, record: value, savedAt: now, detail })
     }
-    if (Array.isArray(list)) {
+    if (Array.isArray(list) && action !== "search") {
       const key = queryKey(owner, kind, path)
       if (key && (map.get(key)?.savedAt ?? 0) <= started) save({ key, userId: owner, kind, savedAt: now, ids: ids.slice(0, MAX_VIEWS) })
     }
-    if (method === "POST" && !id && ids.length) {
+    if (method === "POST" && !id && !action && ids.length) {
       for (const view of rows) {
         if (view.kind !== kind || !view.ids) continue
         const params = new URLSearchParams(view.key.split("list:")[1])
@@ -248,7 +252,7 @@ export async function readViews(owner: string, kind: Kind, path?: string) {
 
 export async function readCachedResponse(owner: string, path: string, memoQuery?: string) {
   const target = matchView(path)
-  if (!target) return
+  if (!target || target.action === "search") return
   const { kind, id } = target
   const params = new URLSearchParams(path.split("?")[1])
   const quick = kind === "memos" && !id && params.get("scope") === "quick"

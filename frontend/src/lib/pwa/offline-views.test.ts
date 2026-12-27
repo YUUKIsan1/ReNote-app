@@ -240,3 +240,20 @@ test("quick memo search works on saved pages without storing terms, cursors or a
   assert.doesNotMatch(await rawCache(), /cursor-secret|private-term/)
   assert.equal(await readCachedResponse(owner, "/api/v1/journal_entries?summary=counts"), undefined)
 })
+
+test("memo POST search updates protection without replacing or extending existing list indexes", async () => {
+  const list = "/api/v1/memos"
+  const search = list + "/search"
+  const first = { id: "1", memo_text: "old private text", status: "stored" }
+  await remember(owner, list, { memos: [first] })
+  await remember(owner, search, { memos: [
+    { id: "1", protection_enabled: true, locked: true, protection_label: "label" },
+    { id: "2", status: "stored", memo_text: "unrelated" },
+  ], next_cursor: "secret-cursor" }, "POST")
+  assert.doesNotMatch(await rawCache(), /old private text|secret-cursor/)
+  const cached = await readCachedResponse(owner, list)
+  assert.deepEqual(cached.data.memos.map(m => m.id), ["1"])
+  assert.equal(cached.data.memos[0].memo_text, "label")
+  assert.equal(await readCachedResponse(owner, search), undefined)
+  assert.deepEqual(await listOutbox(owner), [])
+})
