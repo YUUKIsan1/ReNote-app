@@ -98,7 +98,7 @@ async function available(db: DB) {
 const commentFields = `c.id::text,c.section_key,c.section_excerpt,c.author_name,c.body,c.status,c.created_at,
   COALESCE(c.author_user_id=d.user_id,false) AS is_owner`
 const shareFields =
-  "share_slug,allow_comments,expires_at,created_at,(expires_at IS NOT NULL AND expires_at <= clock_timestamp()) AS expired"
+  "id::text AS version,share_slug,allow_comments,expires_at,created_at,(expires_at IS NOT NULL AND expires_at <= clock_timestamp()) AS expired"
 const active =
   "s.is_active AND (s.expires_at IS NULL OR s.expires_at > clock_timestamp()) AND NOT d.protection_enabled AND d.content_format='page'"
 
@@ -138,6 +138,35 @@ async function ownerState(db: DB, user: string, id: string) {
     unresolved_count: comments.filter((c) => c.status === "open").length,
   }
 }
+// Called after taking the document lock. Each issuance gets a new identity,
+// exposed only to the owner. Never use the capability URL as a precondition.
+async function checkShareVersion(db: DB, action: ReviewShareAction) {
+  const input = object(action.input ?? {})
+  const {
+    rows: [current],
+  } = await db.query(
+    "SELECT id::text AS version FROM document_review_shares WHERE document_id=$1 AND is_active FOR UPDATE",
+    [action.id],
+  )
+  if (action.method === "POST" && input.reissue !== true) {
+    if (input.expected_version !== undefined) return invalid()
+    if (current)
+      throw new ReviewShareError(
+        409,
+        "review_exists",
+        "確認用リンクは発行済みです",
+      )
+    return
+  }
+  if (!current || current.version !== input.expected_version) {
+    throw new ReviewShareError(
+      409,
+      "review_stale",
+      "リンクが変更されました。最新の状態を確認してください",
+    )
+  }
+}
+
 export async function documentReviewShare(
   db: DB,
   user: string,
@@ -164,6 +193,7 @@ export async function documentReviewShare(
         "review_unavailable",
         "このドキュメントでは確認用リンクを利用できません",
       )
+    if (writing && !action.commentId) await checkShareVersion(db, action)
     if (action.commentId) {
       let result
       if (action.method === "DELETE")
@@ -182,20 +212,12 @@ export async function documentReviewShare(
       if (!result.rowCount) throw new ReviewShareError()
     } else if (action.method === "POST") {
       const input = parseReviewSettings(action.input)
-      const old = await db.query(
-        "SELECT id FROM document_review_shares WHERE document_id=$1 AND is_active",
-        [action.id],
-      )
-      if (old.rowCount && !input.reissue)
-        throw new ReviewShareError(
-          409,
-          "review_exists",
-          "確認用リンクは発行済みです",
+      if (input.reissue) {
+        await db.query(
+          "UPDATE document_review_shares SET is_active=false,updated_at=clock_timestamp() WHERE document_id=$1 AND is_active",
+          [action.id],
         )
-      await db.query(
-        "UPDATE document_review_shares SET is_active=false,updated_at=clock_timestamp() WHERE document_id=$1 AND is_active",
-        [action.id],
-      )
+      }
       let created = false
       for (let attempt = 0; attempt < 5 && !created; attempt++) {
         const result = await db.query(

@@ -38,6 +38,7 @@ export function DocumentReviewControls({
     [busy, setBusy] = useState(false),
     [panel, setPanel] = useState(false),
     [reload, setReload] = useState(0)
+  const [recheck, setRecheck] = useState(false)
   const [unsupported, setUnsupported] = useState(false)
   const alive = useRef(true),
     inflight = useRef(false),
@@ -74,18 +75,31 @@ export function DocumentReviewControls({
     if (inflight.current) return false
     inflight.current = true
     setBusy(true)
+    setRecheck(false)
     setError("")
     try {
       const result = await fn()
       if (alive.current) setState(result)
       return true
     } catch (reason) {
-      if (alive.current)
+      if (!alive.current) return false
+      if (
+        reason instanceof ApiException &&
+        reason.status === 409 &&
+        (reason.error.code === "review_stale" ||
+          reason.error.code === "review_exists")
+      ) {
+        // Drop the stale URL and confirmation. Never replay this action on the new link.
+        setState(undefined)
+        setRecheck(true)
+        setReload((n) => n + 1)
+      } else {
         setError(
           reason instanceof ApiException
             ? reason.message
             : "保存できませんでした。再度お試しください",
         )
+      }
       return false
     } finally {
       inflight.current = false
@@ -247,13 +261,30 @@ export function DocumentReviewControls({
       )}
       {shareOpen && (
         <ReviewShareDialog
+          key={reload}
           state={state}
           busy={busy}
-          error={unsupported ? "確認用リンクは準備中です" : error}
+          error={
+            unsupported
+              ? "確認用リンクは準備中です"
+              : error ||
+                (state && recheck
+                  ? "リンクが変更されました。最新の状態を確認してから、もう一度操作してください。"
+                  : "")
+          }
           onClose={onShareClose}
           onRetry={() => setReload((n) => n + 1)}
           onChange={(method, input) =>
-            update(() => changeReviewShare(id, owner, method, input))
+            update(() =>
+              changeReviewShare(
+                id,
+                owner,
+                method,
+                state?.share
+                  ? { ...input, expected_version: state.share.version }
+                  : input,
+              ),
+            )
           }
         />
       )}

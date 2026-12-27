@@ -76,14 +76,17 @@ async function fixture(t) {
       .rows[0].supabase_id
   const run = (user, method = "GET", input, commentId) =>
     documentReviewShare(db, user, { id, method, input, commentId })
-  const create = async (input) =>
-    (
-      await run(owner, "POST", {
-        expires_in: "7d",
-        allow_comments: true,
-        ...input,
-      })
-    ).share.share_slug
+  let issuedVersion
+  const create = async (input) => {
+    const { share } = await run(owner, "POST", {
+      expires_in: "7d",
+      allow_comments: true,
+      ...(input?.reissue ? { expected_version: issuedVersion } : {}),
+      ...input,
+    })
+    issuedVersion = share.version
+    return share.share_slug
+  }
   return { db, pool, id, owner, other, subject, run, create }
 }
 const status = (code) => (e) => e.status === code
@@ -120,7 +123,10 @@ for (const reissue of [false, true]) {
         },
         null,
       )
-      if (!reissue) await run(owner, "DELETE")
+      if (!reissue)
+        await run(owner, "DELETE", {
+          expected_version: (await run(owner)).share.version,
+        })
       await db.query("UPDATE documents SET excerpt='New text' WHERE id=$1", [
         id,
       ])
@@ -161,16 +167,20 @@ test(
       "UPDATE document_review_shares SET expires_at=clock_timestamp() WHERE share_slug=$1",
       [slug],
     )
+    const expected_version = (await run(owner)).share.version
     for (const patch of [
       { expires_in: "never" },
       { expires_in: "30d" },
       { allow_comments: false },
     ]) {
-      await assert.rejects(run(owner, "PATCH", patch), status(404))
+      await assert.rejects(
+        run(owner, "PATCH", { ...patch, expected_version }),
+        status(404),
+      )
       await assert.rejects(publicReviewShare(db, slug), status(404))
     }
     assert.equal((await run(owner)).share.allow_comments, true)
-    assert.equal((await run(owner, "DELETE")).share, null)
+    assert.equal((await run(owner, "DELETE", { expected_version })).share, null)
   },
 )
 
@@ -243,16 +253,21 @@ test(
       (await publicReviewShare(db, slug)).body,
       "Edited after sharing",
     )
+    const expected_version = (await run(owner)).share.version
     const changed = await run(owner, "PATCH", {
+      expected_version,
       expires_in: "30d",
       allow_comments: false,
     })
     assert.equal(changed.share.share_slug, slug)
     assert.equal(changed.share.allow_comments, false)
     assert.ok(Date.parse(changed.share.expires_at) > Date.now() + 29 * 86400000)
-    const never = await run(owner, "PATCH", { expires_in: "never" })
+    const never = await run(owner, "PATCH", {
+      expected_version,
+      expires_in: "never",
+    })
     assert.equal(never.share.expires_at, null)
-    await run(owner, "PATCH", { expires_in: "7d" })
+    await run(owner, "PATCH", { expected_version, expires_in: "7d" })
     const comment = await postReviewComment(db, slug, input, null).catch(
       (e) => {
         assert.equal(e.status, 403)
@@ -271,7 +286,9 @@ test(
     await assert.rejects(publicReviewShare(db, slug), status(404))
     await assert.rejects(postReviewComment(db, slug, input, null), status(404))
     slug = await create({ reissue: true })
-    await run(owner, "DELETE")
+    await run(owner, "DELETE", {
+      expected_version: (await run(owner)).share.version,
+    })
     for (const value of [slug, "bad", "Z".repeat(24)])
       await assert.rejects(publicReviewShare(db, value), status(404))
   },
@@ -376,7 +393,12 @@ test(
         documentReviewShare(c, owner, {
           id,
           method: "POST",
-          input: { expires_in: "7d", allow_comments: true, reissue: true },
+          input: {
+            expires_in: "7d",
+            allow_comments: true,
+            reissue: true,
+            expected_version: String(share.id),
+          },
         }),
       ),
       concurrent((c) => postReviewComment(c, slug, input, null)),
@@ -844,7 +866,70 @@ test(
       ).status,
       429,
     )
-    await f.run(owner, "DELETE")
+    const bearer = await token(owner)
+    const ownerShare = async () =>
+      (await (await call("GET", ownerPath, undefined, bearer)).json()).share
+    const first = await ownerShare()
+    const reissue = {
+      reissue: true,
+      allow_comments: false,
+      expires_in: "7d",
+      expected_version: first.version,
+    }
+    const replacement = await call("POST", ownerPath, reissue, bearer)
+    assert.equal(replacement.status, 200)
+    const second = (await replacement.json()).share
+    assert.notEqual(second.share_slug, first.share_slug)
+    for (const [method, body] of [
+      ["PATCH", { expires_in: "never", expected_version: first.version }],
+      ["PATCH", { allow_comments: true, expected_version: first.version }],
+      ["DELETE", { expected_version: first.version }],
+      ["POST", reissue],
+    ]) {
+      const stale = await call(method, ownerPath, body, bearer)
+      assert.equal(stale.status, 409)
+      const response = await stale.json()
+      assert.equal(response.error.code, "review_stale")
+      assert.ok(!JSON.stringify(response).includes(second.share_slug))
+      assert.deepEqual(await ownerShare(), second)
+    }
+    assert.match(first.version, /^[1-9][0-9]*$/)
+    assert.notEqual(second.version, first.version)
+    assert.equal(
+      (
+        await call(
+          "PATCH",
+          ownerPath,
+          { expected_version: second.version, allow_comments: true },
+          bearer,
+        )
+      ).status,
+      200,
+    )
+    assert.equal(
+      (
+        await call(
+          "DELETE",
+          ownerPath,
+          { expected_version: second.version },
+          bearer,
+        )
+      ).status,
+      200,
+    )
+    assert.equal(await ownerShare(), null)
+    assert.equal(
+      (
+        await call(
+          "POST",
+          ownerPath,
+          { ...reissue, expected_version: second.version },
+          bearer,
+        )
+      ).status,
+      409,
+    )
+    assert.equal(await ownerShare(), null)
     const unavailable = await call("GET", path)
     const missing = await call("GET", "/api/v1/public/shares/invalid")
     assert.equal(unavailable.status, 404)
@@ -883,5 +968,93 @@ test(
     await assert.rejects(create({ reissue: true }), status(409))
     assert.equal((await run(owner)).share.share_slug, fresh)
     assert.ok(await publicReviewShare(db, fresh))
+  },
+)
+
+test(
+  "review stale and missing versions cannot change a replacement under the writer role",
+  enabled,
+  async (t) => {
+    const { db, owner, run, create } = await fixture(t)
+    await role(db, "renote_prod_workers_writer", async () => {
+      await create()
+      const previous = (await run(owner)).share
+      await create({ reissue: true, allow_comments: false })
+      const current = (await run(owner)).share
+      for (const expected_version of [
+        previous.version,
+        undefined,
+        null,
+        Number(current.version),
+        "",
+        ["1"],
+      ]) {
+        for (const [method, settings] of [
+          ["PATCH", { expires_in: "never" }],
+          ["PATCH", { allow_comments: true }],
+          ["DELETE", {}],
+          [
+            "POST",
+            { reissue: true, expires_in: "never", allow_comments: true },
+          ],
+        ]) {
+          const payload =
+            expected_version === undefined
+              ? settings
+              : { ...settings, expected_version }
+          await assert.rejects(
+            run(owner, method, payload),
+            (e) => e.status === 409 && e.code === "review_stale",
+          )
+          assert.deepEqual((await run(owner)).share, current)
+        }
+      }
+      assert.equal(
+        (await publicReviewShare(db, current.share_slug)).allow_comments,
+        false,
+      )
+    })
+  },
+)
+
+test(
+  "review only one concurrent reissue can replace the displayed version",
+  enabled,
+  async (t) => {
+    const { pool, id, owner, run, create } = await fixture(t)
+    await create()
+    const expected_version = (await run(owner)).share.version
+    async function replace() {
+      const client = await pool.connect()
+      try {
+        return await role(client, "renote_prod_workers_writer", () =>
+          documentReviewShare(client, owner, {
+            id,
+            method: "POST",
+            input: {
+              expires_in: "7d",
+              allow_comments: true,
+              reissue: true,
+              expected_version,
+            },
+          }),
+        )
+      } finally {
+        client.release()
+      }
+    }
+    const results = await Promise.allSettled([replace(), replace()])
+    assert.equal(
+      results.filter((result) => result.status === "fulfilled").length,
+      1,
+    )
+    assert.equal(
+      results.find((result) => result.status === "rejected").reason.code,
+      "review_stale",
+    )
+    assert.deepEqual(
+      (await run(owner)).share,
+      results.find((result) => result.status === "fulfilled").value.share,
+    )
   },
 )

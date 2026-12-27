@@ -293,7 +293,9 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
       const owner = reviewOwner ?? reviewCommentOwner;
       if (owner && (reviewOwner ? ["GET","POST","PATCH","DELETE"] : ["PATCH","DELETE"]).includes(request.method)) {
         const session = await authenticate(request,env);
-        const input = ["POST","PATCH"].includes(request.method) ? await readJsonBody(request,4096) : undefined;
+        const revokeShare = Boolean(reviewOwner && request.method === "DELETE");
+        const input = revokeShare || ["POST","PATCH"].includes(request.method)
+          ? await readJsonBody(request,4096,revokeShare) : undefined;
         if (input instanceof Response) return privateResponse(input);
         const run = (reader: ProjectReader) => reader.reviewShare({id:owner[1]!,method:request.method,commentId:reviewCommentOwner?.[2],input});
         const data = readerFactory ? await run(await readerFactory(env,session)) : request.method==="GET"

@@ -13,6 +13,7 @@ export type ReviewComment = {
   resolved_at?: string | null
 }
 export type ReviewShare = {
+  version: string
   share_slug: string
   allow_comments: boolean
   expires_at: string | null
@@ -34,6 +35,7 @@ export type PublicReview = {
   comments: ReviewComment[]
 }
 export type ReviewSettings = {
+  expected_version?: string
   expires_in?: "7d" | "30d" | "never"
   allow_comments?: boolean
   reissue?: boolean
@@ -72,6 +74,7 @@ export function changeReviewShare(
   return apiFetchForOwner<ReviewState>(reviewOwnerPath(id), owner, {
     method: "DELETE",
     cache: "no-store",
+    body: JSON.stringify(input),
   })
 }
 export function changeReviewComment(

@@ -73,6 +73,7 @@ function OutboxStatusBarInner({ placement }: { placement: "inline" | "fixed" }) 
   const reload = useCallback(async () => {
     const gen = ++readGenRef.current
     const userId = await currentUserId()
+    if (readGenRef.current !== gen) return
     let next: OutboxItem[] = []
     try {
       next = userId ? await listOutbox(userId) : []
@@ -112,6 +113,7 @@ function OutboxStatusBarInner({ placement }: { placement: "inline" | "fixed" }) 
       void reload()
     })
     return () => {
+      readGenRef.current += 1
       window.removeEventListener(CACHE_NOTICE, onCache)
       window.removeEventListener(OUTBOX_FLUSHED_EVENT, onChange)
       window.removeEventListener(OUTBOX_CHANGED_EVENT, onChange)

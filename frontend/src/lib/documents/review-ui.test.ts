@@ -17,13 +17,13 @@ const mocks = {
   "next/link":
     "import React from'react';export default function Link({children,...props}){return React.createElement('a',props,children)}",
   "@/lib/api/client":
-    "export const apiFetchForOwner=(path,owner,init)=>globalThis.__reviewUI.send(owner,JSON.parse(init.body),init.signal);export class ApiException extends Error{constructor(status,error){super(error.message);this.status=status;this.error=error}}",
+    "export const readFreshBrowserSessionUserId=async()=>globalThis.__reviewUI.viewer;export const apiFetchForOwner=(path,owner,init)=>path.endsWith('/review_share')?globalThis.__reviewUI.change(init.method, JSON.parse(init.body??'{}')):globalThis.__reviewUI.send(owner,JSON.parse(init.body),init.signal);export class ApiException extends Error{constructor(status,error){super(error.message);this.status=status;this.error=error}}",
   "@/components/common/ConfirmDialogProvider":
     "export const useConfirmDialog=()=>async()=>true",
   "@/lib/supabase/client":
     "export const createSupabaseBrowserClient=()=>({auth:{onAuthStateChange(cb){const s=globalThis.__reviewUI;s.listeners.add(cb);queueMicrotask(()=>{if(s.listeners.has(cb))cb('INITIAL_SESSION',s.viewer?{user:{id:s.viewer}}:null)});return{data:{subscription:{unsubscribe(){s.listeners.delete(cb)}}}}}}})",
   "@/lib/api/document-review":
-    "export const fetchReviewState=async()=>globalThis.__reviewUI.state;export const changeReviewShare=(id,owner,method,input)=>globalThis.__reviewUI.change(method,input);export const changeReviewComment=async(id,owner,commentId,status)=>globalThis.__reviewUI.comment(commentId,status);export const sendReviewComment=(slug,viewer,input,permit)=>globalThis.__reviewUI.send(viewer,input,permit)",
+    "export const fetchReviewState=async()=>globalThis.__reviewUI.read();export {changeReviewShare} from './src/lib/api/document-review';export const changeReviewComment=async(id,owner,commentId,status)=>globalThis.__reviewUI.comment(commentId,status);export const sendReviewComment=(slug,viewer,input,permit)=>globalThis.__reviewUI.send(viewer,input,permit)",
 }
 await build({
   absWorkingDir: frontend,
@@ -36,7 +36,7 @@ await build({
     resolveDir: frontend,
     loader: "tsx",
     contents:
-      "export {enableLock,readLock,updateLock,lockKey} from './src/lib/auth/app-lock/store';export {sendReviewComment as realSend} from './src/lib/api/document-review';export{StrictMode,act,createElement}from'react';export{createRoot}from'react-dom/client';export{PublicReviewPage}from'./src/components/documents/review/PublicReviewPage';export{DocumentReviewControls}from'./src/components/documents/review/DocumentReviewControls';export{ReviewMarkdown}from'./src/components/documents/review/ReviewMarkdown'",
+      "export {ApiException} from '@/lib/api/client';export {enableLock,readLock,updateLock,lockKey} from './src/lib/auth/app-lock/store';export {sendReviewComment as realSend} from './src/lib/api/document-review';export{StrictMode,act,createElement}from'react';export{createRoot}from'react-dom/client';export{PublicReviewPage}from'./src/components/documents/review/PublicReviewPage';export{DocumentReviewControls}from'./src/components/documents/review/DocumentReviewControls';export{ReviewMarkdown}from'./src/components/documents/review/ReviewMarkdown'",
   },
   plugins: [
     {
@@ -54,6 +54,7 @@ await build({
         b.onLoad({ filter: /.*/, namespace: "mock" }, (a) => ({
           contents: mocks[a.path],
           loader: "js",
+          resolveDir: frontend,
         }))
       },
     },
@@ -79,6 +80,7 @@ for (const key of [
   })
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 const {
+  ApiException,
   enableLock,
   readLock,
   updateLock,
@@ -137,6 +139,7 @@ async function fixture(t, Component, props, configure = () => {}) {
     state: { share: null, comments: [], unresolved_count: 0 },
     sent: [],
   }
+  s.read = async () => s.state
   s.change = async (method, input) => {
     s.calls.push({ method, input })
     s.state = {
@@ -145,6 +148,7 @@ async function fixture(t, Component, props, configure = () => {}) {
         method === "DELETE"
           ? null
           : {
+              version: "17",
               share_slug: "ExampleShareToken1234567",
               allow_comments: input?.allow_comments ?? true,
               expires_at: null,
@@ -365,17 +369,20 @@ test("review owner confirms visibility and expiry before issuing and confirms be
   await act(async () => toggle.click())
   assert.deepEqual(f.s.calls.at(-1), {
     method: "PATCH",
-    input: { allow_comments: true },
+    input: { allow_comments: true, expected_version: "17" },
   })
   await f.press("期限を変更")
   assert.deepEqual(f.s.calls.at(-1), {
     method: "PATCH",
-    input: { expires_in: "30d" },
+    input: { expires_in: "30d", expected_version: "17" },
   })
   await f.press("リンクを失効")
   assert.equal(f.s.calls.length, 3)
   await f.press("失効する")
-  assert.equal(f.s.calls[3].method, "DELETE")
+  assert.deepEqual(f.s.calls[3], {
+    method: "DELETE",
+    input: { expected_version: "17" },
+  })
 })
 test("review owner resolves, reopens and deletes comments, retaining moved positions", async (t) => {
   const f = await fixture(
@@ -428,6 +435,7 @@ test("review expired links show their status and require confirmed reissue", asy
     (s) => {
       s.state = {
         share: {
+          version: "17",
           share_slug: "ExampleShareToken1234567",
           allow_comments: true,
           expires_at: "2000-01-01T00:00:00Z",
@@ -448,6 +456,7 @@ test("review expired links show their status and require confirmed reissue", asy
   assert.equal(f.s.calls.length, 0)
   await f.press("再発行する")
   assert.equal(f.s.calls[0].input.reissue, true)
+  assert.equal(f.s.calls[0].input.expected_version, "17")
 })
 
 test("review owner post documents preserve existing HTTP images when Obsidian is absent", async (t) => {
@@ -478,6 +487,7 @@ const shareProps = {
 }
 function activeShare(expires_at = null) {
   return {
+    version: "17",
     share_slug: "ExampleShareToken1234567",
     allow_comments: true,
     expires_at,
@@ -622,4 +632,89 @@ test("review account API refuses missing, wrong-account and revoked permits befo
   await post({ owner: "reader", signal: valid.signal })
   assert.equal(calls.length, 1)
   assert.equal(calls[0][2], valid.signal)
+})
+
+for (const [action, method] of [
+  ["期限を変更", "PATCH"],
+  ["コメントを受け付ける", "PATCH"],
+  ["リンクを失効", "DELETE"],
+  ["リンクを再発行", "POST"],
+]) {
+  test(
+    "review owner must recheck the replacement after stale " + action,
+    async (t) => {
+      const f = await fixture(t, DocumentReviewControls, shareProps, (s) => {
+        s.state.share = activeShare()
+      })
+      const next = {
+        ...activeShare(),
+        share_slug: "ReplacementToken12345678",
+        version: "18",
+        allow_comments: false,
+      }
+      f.s.change = async (method, input) => {
+        f.s.calls.push({ method, input })
+        f.s.state = { ...f.s.state, share: next }
+        throw new ApiException(409, { code: "review_stale", message: "stale" })
+      }
+      const select = f.container.querySelector("select")
+      await act(async () => {
+        select.value = "never"
+        select.dispatchEvent(new win.Event("change", { bubbles: true }))
+      })
+      if (action === "コメントを受け付ける") {
+        await act(async () =>
+          f.container.querySelector('input[type="checkbox"]').click(),
+        )
+      } else {
+        await f.press(action)
+        if (method === "DELETE") await f.press("失効する")
+        if (method === "POST") await f.press("再発行する")
+      }
+      await f.flush()
+      assert.equal(f.s.calls.length, 1)
+      assert.equal(f.s.calls[0].method, method)
+      assert.equal(f.s.calls[0].input.expected_version, "17")
+      assert.equal(
+        f.container.querySelector("input[readonly]").value,
+        "https://app.example/s/" + next.share_slug,
+      )
+      assert.equal(f.container.querySelector("select").value, "7d")
+      assert.equal(
+        f.container.querySelector('input[type="checkbox"]').checked,
+        false,
+      )
+      assert.match(f.container.textContent, /最新の状態を確認/)
+      assert.ok(!f.button("失効する") && !f.button("再発行する"))
+      assert.ok(!f.s.calls.some((c) => c.input.expected_version === "18"))
+      await f.press("リンクを失効")
+      assert.equal(f.s.calls.length, 1)
+      await f.press("失効する")
+      assert.deepEqual(f.s.calls[1], {
+        method: "DELETE",
+        input: { expected_version: "18" },
+      })
+    },
+  )
+}
+
+test("review stale settings stay unavailable on failed reload; retry reads without mutating", async (t) => {
+  const f = await fixture(t, DocumentReviewControls, shareProps, (s) => {
+    s.state.share = activeShare()
+  })
+  f.s.read = async () => {
+    throw Error("network")
+  }
+  f.s.change = async (method, input) => {
+    f.s.calls.push({ method, input })
+    throw new ApiException(409, { code: "review_stale", message: "stale" })
+  }
+  await f.press("リンクを再発行")
+  await f.press("再発行する")
+  assert.ok(!f.container.querySelector("input[readonly]"))
+  assert.ok(!f.button("再発行する"))
+  f.s.read = async () => ({ ...f.s.state, share: null })
+  await f.press("再読み込み")
+  assert.ok(f.button("確認してリンクを発行").disabled)
+  assert.equal(f.s.calls.length, 1)
 })
