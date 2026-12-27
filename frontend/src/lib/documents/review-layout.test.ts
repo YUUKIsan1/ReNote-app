@@ -52,6 +52,7 @@ const state = (globalThis.__layout = {
   user: async () => owner,
   items,
   reads: 0,
+  updates: 0,
   flushes: 0,
   path: win.location.pathname,
 })
@@ -102,7 +103,9 @@ const mocks = {
     }}})`,
   "@/lib/pwa/outbox": `
     export const listOutbox=async()=>{const s=globalThis.__layout;s.reads++;return s.items}
-    export const clearOutboxFailed=()=>{},removeOutbox=()=>{}`,
+    export const updateFailedOutbox=async()=>{globalThis.__layout.updates++;return false}
+    // The standalone branch still imports the two actions separately.
+    export {updateFailedOutbox as clearOutboxFailed, updateFailedOutbox as removeOutbox}`,
   "@/lib/pwa/outbox-sync": `
     export const flushUserOutbox=()=>{globalThis.__layout.flushes++}
     export const OUTBOX_CHANGED_EVENT='renote-outbox-changed',OUTBOX_FLUSHED_EVENT='renote-outbox-flushed'
@@ -205,8 +208,16 @@ test("locked review layout never reads, displays or flushes private failed and c
   await render(h(OutboxStatusBar, { placement: "inline" }))
   assert.match(container.textContent, /private-failed/)
   assert.match(container.textContent, /private-conflict/)
+  // Prove the private action reaches the spy before checking the public page.
+  const discard = [...container.querySelectorAll("button")].find(
+    (b) => b.textContent === "削除",
+  )
+  assert.ok(discard)
+  await act(async () => discard.click())
+  assert.equal(state.updates, 1)
   state.path = win.location.pathname
   state.reads = 0
+  state.updates = 0
   await render(layoutBody())
   const comment = [...container.querySelectorAll("button")].find(
     (b) => b.textContent === "コメント",
@@ -220,6 +231,7 @@ test("locked review layout never reads, displays or flushes private failed and c
       /private-failed|private-conflict|送信待ち|未同期|本文をコピー|最新を読み直す|削除|再送/,
     )
     assert.equal(state.reads, 0)
+    assert.equal(state.updates, 0)
     assert.equal(state.flushes, 0)
   }
   checkPrivate()
@@ -246,6 +258,12 @@ test("locked review layout never reads, displays or flushes private failed and c
     )
     win.dispatchEvent(new Event("renote-outbox-changed"))
     win.dispatchEvent(new Event("renote-outbox-flushed"))
+    win.dispatchEvent(
+      new win.StorageEvent("storage", {
+        key: "renote-outbox-flushed",
+        newValue: "1",
+      }),
+    )
   })
   assert.doesNotMatch(container.textContent, /オフラインです/)
   checkPrivate()
@@ -255,6 +273,8 @@ test("navigating to a review cancels an outbox read awaiting its owner", async (
   const { render } = mount(t)
   state.path = "/projects"
   state.reads = 0
+  state.updates = 0
+  state.flushes = 0
   let release
   state.user = () =>
     new Promise((resolve) => {
@@ -267,4 +287,6 @@ test("navigating to a review cancels an outbox read awaiting its owner", async (
   await render(layoutBody())
   await act(async () => release(owner))
   assert.equal(state.reads, 0)
+  assert.equal(state.updates, 0)
+  assert.equal(state.flushes, 0)
 })
