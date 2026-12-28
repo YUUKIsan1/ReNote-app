@@ -194,6 +194,8 @@ function checkEnrollment(container) {
   assert.equal(document.activeElement, qr.closest("form").querySelector("h2"))
   // Supabase leaves the QR margin transparent. It must stay white on the dark card.
   assert.ok(qr.classList.contains("bg-white"), "white QR margin")
+  assert.ok(qr.classList.contains("p-2"), "QR padding on all four sides")
+  assert.ok(qr.classList.contains("forced-color-adjust-none"), "preserve the white QR background in forced colors")
   assert.ok(qr.classList.contains("max-w-full"), "fits narrow screens")
   assert.ok(Number(qr.getAttribute("width")) >= 256)
   assert.equal(qr.getAttribute("width"), qr.getAttribute("height"))
