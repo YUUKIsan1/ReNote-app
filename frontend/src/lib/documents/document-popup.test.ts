@@ -65,6 +65,7 @@ async function fixture(t, { path = "/documents", confirm = false } = {}) {
       if (!id) return path.includes("capabilities") ? { sheet_capabilities: { enabled: true } } : { documents: s.docs.map(d => ({ ...d })), next_cursor: null }
       const found = s.docs.find(d => d.id === id)
       if (!found) throw Error("not found")
+      if (method === "GET" && path === `/api/v1/documents/${id}/revisions`) return { revisions: [] }
       if (method !== "GET") s.writes.push({ method, path, body: init.body && JSON.parse(init.body) })
       if (method === "DELETE") { s.docs = s.docs.filter(d => d !== found); return undefined }
       if (method === "PATCH") {
@@ -211,6 +212,40 @@ test("links inside the popup confirm first, then switch popup or leave for the p
   await f.press(inner)
   assert.equal(f.here(), "/documents?doc=2")
   assert.match(f.dialog()!.textContent!, /別の資料/)
+})
+
+test("a WebKit tap can open revision history even when the summary loses focus before click", async t => {
+  const f = await fixture(t)
+  await f.press(f.link("/documents/1"))
+  const menu = f.dialog()!.querySelector("details")!
+  const summary = menu.querySelector("summary")!
+  await f.press(summary)
+  summary.focus()
+  const history = f.button("変更履歴")!
+  history.dispatchEvent(new win.MouseEvent("mousedown", { bubbles: true }))
+  summary.blur()
+  assert.equal(menu.open, true, "the tapped button must stay visible until click")
+  await f.press(history)
+  assert.match(f.dialog()!.textContent!, /まだ変更履歴はありません/)
+  await f.press(f.button("ドキュメントに戻る"))
+  assert.match(f.dialog()!.textContent!, /保存済み本文/)
+  assert.deepEqual(f.s.writes, [])
+})
+
+test("the actions menu closes on outside focus or pointer input without closing the popup", async t => {
+  const f = await fixture(t)
+  await f.press(f.link("/documents/1"))
+  const menu = f.dialog()!.querySelector("details")!
+  const outside = f.button("閉じる")!
+  menu.open = true
+  f.button("変更履歴")!.focus()
+  assert.equal(menu.open, true)
+  outside.focus()
+  assert.equal(menu.open, false)
+  menu.open = true
+  outside.dispatchEvent(new win.PointerEvent("pointerdown", { bubbles: true }))
+  assert.equal(menu.open, false)
+  assert.ok(f.dialog())
 })
 
 test("Escape closes an open actions menu before the popup, and delete closes the popup", async t => {
