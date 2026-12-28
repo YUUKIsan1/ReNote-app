@@ -66,7 +66,10 @@ export function ContentProtection({ kind, id, owner, enabled, lockedTitle, refre
   useImperativeHandle(menuAction, () => () => { void prepare() })
   const form = useRef<HTMLFormElement>(null)
   useEffect(() => {
-    if (setup) form.current?.querySelector("input")?.focus()
+    if (!setup) return
+    // Keep the QR visible above the mobile keyboard during initial enrollment.
+    const target = setup.factor.mode === "enroll" ? "h2" : "input"
+    form.current?.querySelector<HTMLElement>(target)?.focus()
   }, [setup])
 
   async function submit() {
@@ -119,7 +122,7 @@ export function ContentProtection({ kind, id, owner, enabled, lockedTitle, refre
       <ActionLabel busy={busy} pendingText="準備中…">{action}</ActionLabel>
     </button> : <form ref={form} className="grid min-w-0 gap-3 rounded-lg border border-border-default bg-card p-3 text-sm"
       onSubmit={event => { event.preventDefault(); void submit() }}>
-      <h2 className="font-semibold text-text-primary">{action}</h2>
+      <h2 tabIndex={-1} className="font-semibold text-text-primary">{action}</h2>
       <p className="leading-6 text-text-secondary">{locked ? "認証から10分間、保護中の本文を開けます。" : enabled
         ? "解除すると本文が暗号化されずに保存されます。" : "タイトルは暗号化されません。機密情報は本文にのみ記入してください。"}</p>
       {needsLabel && <label>保護用のタイトル
@@ -127,10 +130,18 @@ export function ContentProtection({ kind, id, owner, enabled, lockedTitle, refre
           value={label} onChange={event => setLabel(event.target.value)} required />
       </label>}
       {setup.factor.mode === "enroll" && <>
-        <p>認証アプリでQRコードを読み取り、2段階認証を登録してください。</p>
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        {qr && <img alt="認証アプリ登録用QRコード" src={qr} className="mx-auto w-40 max-w-full" />}
-        <details><summary>手動で登録する</summary><code className="break-all">{setup.factor.secret}</code></details>
+        {qr ? <>
+          <p className="leading-6">認証アプリでQRコードを読み取り、アプリに表示された6桁のコードを下に入力してください。</p>
+          {/* Supabase's SVG has a transparent quiet zone. Keep it white in dark mode. */}
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img alt="認証アプリ登録用QRコード" src={qr} width={288} height={288}
+            className="mx-auto h-auto min-w-0 max-w-full bg-white p-2 forced-color-adjust-none" />
+        </> : <p>QRコードを表示できません。手動で登録してください。</p>}
+        <details className="min-w-0">
+          <summary className="min-h-11 cursor-pointer rounded-md py-3 font-medium text-brand focus-visible:ring-2 focus-visible:ring-brand/50">手動で登録する</summary>
+          <p className="leading-6 text-text-secondary">同じ端末で登録する場合や読み取れない場合は、認証アプリで次のセットアップキーを「時間ベース」で登録してください。</p>
+          <code className="mt-2 block break-all select-all">{setup.factor.secret}</code>
+        </details>
       </>}
       <label>認証アプリの6桁のコード
         <input className="mt-1 min-h-11 w-full rounded-md border border-border-default bg-primary px-3 text-base tracking-widest"

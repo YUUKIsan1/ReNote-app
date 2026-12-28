@@ -12,7 +12,12 @@ const { build, stop } = req("esbuild"), { Window } = req("happy-dom"), dir = mkd
 const mocks = {
   "next/link": "import React from 'react';export default function Link({children,...p}){return React.createElement('a',p,children)}",
   "next/navigation": "export const useRouter=()=>({push(){},refresh(){}})",
-  "@/lib/bot/passkey-totp": "export const prepareBotTotp=async()=>globalThis.__mdExport.enroll?{mode:'enroll',factorId:'sample',qrCode:'<svg></svg>'}:{mode:'verify',factorId:'sample'};export const verifyBotTotp=async()=>({dispose(){}})",
+  "@/lib/bot/passkey-totp": `
+    export const prepareBotTotp = async () => globalThis.__mdExport.enroll
+      ? {mode:'enroll', factorId:'sample', qrCode:globalThis.__mdExport.qrCode ?? 'data:image/svg+xml;utf-8,<svg></svg>', secret:'TEST-ONLY'}
+      : {mode:'verify', factorId:'sample'}
+    export const verifyBotTotp = async () => ({dispose(){}})
+  `,
   "@/lib/api/client": "export const invalidateBrowserSessionCache=()=>{};export class ApiException extends Error{constructor(status,error){super(error.message);this.status=status;this.error=error}};export const apiFetch=(p,i)=>globalThis.__mdExport.api(p,undefined,i);export const apiFetchForOwner=(p,o,i)=>{if(o!==globalThis.__mdExport.owner)throw new ApiException(0,{code:'session_mismatch',message:'account changed'});return globalThis.__mdExport.api(p,o,i)};export const readFreshBrowserSessionUserId=async()=>globalThis.__mdExport.owner",
   "@/lib/supabase/client": "export const createSupabaseBrowserClient=()=>({auth:{onAuthStateChange(cb){globalThis.__mdExport.listeners.add(cb);return{data:{subscription:{unsubscribe(){globalThis.__mdExport.listeners.delete(cb)}}}}}}})",
   "@/components/sheets/DocumentSheetClient": "export const DocumentSheetClient=()=>null",
@@ -158,7 +163,9 @@ test("locked details offer TOTP instead of body actions, then reload after verif
   assert.match(f.container.textContent, /星空の観察/)
   assert.doesNotMatch(f.container.textContent, /架空の本文|編集|削除|Markdown|Notion|公開/)
   await f.press("認証アプリ（2FA）でロック解除")
+  assert.equal(f.container.querySelector('img[alt="認証アプリ登録用QRコード"]'), null)
   const input = f.container.querySelector('input[autocomplete="one-time-code"]')
+  assert.equal(document.activeElement, input)
   await act(async () => {
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value").set.call(input,"123456")
     input.dispatchEvent(new win.Event("input",{bubbles:true}))
@@ -181,6 +188,41 @@ test("security settings link to both kinds by title only", async t => {
   assert.match(f.container.querySelector('a[href="/memos/2"]').textContent,/持ち物/)
 })
 
+function checkEnrollment(container) {
+  const qr = container.querySelector('img[alt="認証アプリ登録用QRコード"]')
+  assert.ok(qr)
+  assert.equal(document.activeElement, qr.closest("form").querySelector("h2"))
+  // Supabase leaves the QR margin transparent. It must stay white on the dark card.
+  assert.ok(qr.classList.contains("bg-white"), "white QR margin")
+  assert.ok(qr.classList.contains("p-2"), "QR padding on all four sides")
+  assert.ok(qr.classList.contains("forced-color-adjust-none"), "preserve the white QR background in forced colors")
+  assert.ok(qr.classList.contains("max-w-full"), "fits narrow screens")
+  assert.ok(Number(qr.getAttribute("width")) >= 256)
+  assert.equal(qr.getAttribute("width"), qr.getAttribute("height"))
+  assert.match(qr.getAttribute("src"), /^data:image\/svg\+xml/)
+  const manual = qr.closest("form").querySelector("details")
+  assert.equal(manual.hasAttribute("open"), false)
+  assert.equal(manual.querySelector("code").textContent, "TEST-ONLY")
+}
+
+test("document protection keeps a light QR margin and clears enrollment on cancel", async t => {
+  const f = await fixture(t, s => { s.enroll = true })
+  await f.press("暗号化して保護")
+  checkEnrollment(f.container)
+  await f.press("キャンセル")
+  assert.equal(f.container.querySelector('img[alt="認証アプリ登録用QRコード"]'), null)
+  assert.doesNotMatch(f.container.textContent, /TEST-ONLY/)
+})
+
+test("a rejected QR source still offers manual setup without loading an external image", async t => {
+  const f = await fixture(t, s => { s.enroll = true; s.qrCode = "https://example.invalid/qr.svg" })
+  await f.press("暗号化して保護")
+  const form = f.container.querySelector('section[aria-label="本文の保護"] form')
+  assert.equal(form.querySelector("img"), null)
+  assert.match(form.textContent, /QRコードを表示できません/)
+  assert.equal(form.querySelector("details code").textContent, "TEST-ONLY")
+})
+
 test("memo protection offers enrollment and sends only the label after confirmation", async t => {
   const f = await fixture(t)
   f.s.enroll = true
@@ -194,7 +236,7 @@ test("memo protection offers enrollment and sends only the label after confirmat
     kind: "memo", id: "3", owner: f.s.owner, refresh() { refreshed = true },
   })))
   await f.press("暗号化して保護")
-  assert.ok(f.container.querySelector('img[alt="認証アプリ登録用QRコード"]'))
+  checkEnrollment(f.container)
   const [label, code] = f.container.querySelectorAll("input")
   const enter = (input, text) => act(async () => {
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input),"value").set.call(input,text)
