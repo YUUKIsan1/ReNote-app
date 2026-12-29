@@ -296,6 +296,7 @@ function BotRequestForm({ referenceSelection, active = true, agentPicker, histor
   const expand = canExpand && expandAttachment
   const includeSource = !followUp || priorAttachment === "body" || (sourceKind === "task" && priorAttachment === "title") || expand
   const includesTaskBody = sourceKind === "task" && typeof taskBodyBytes === "number" && (!followUp || priorAttachment === "body" || expand)
+  const attachmentLabel = !includeSource ? "添付なし" : sourceKind === "task" && !includesTaskBody ? "タイトルのみ" : "タイトルと本文"
   const attachmentBytes = !includeSource ? 0 : includesTaskBody ? taskBodyBytes : preview?.attachment_bytes ?? 0
   const oversized = Boolean(preview && attachmentBytes > preview.attachment_limit)
   const conversations = preview?.request_options?.enabled === true
@@ -407,7 +408,12 @@ function BotRequestForm({ referenceSelection, active = true, agentPicker, histor
         <h2 id={titleId} className="text-base font-semibold text-text-primary">{reissue ? "依頼を出し直す" : "Botに頼む"}</h2>
         <button ref={opener} className="action-secondary" disabled={Boolean((replyToRequestId || reissue) && pending) || otherPending} onClick={onClose} type="button">閉じる</button>
       </div>}
-      {!embedded && (!error || preview) && <p className="mt-3 text-sm leading-6 text-text-secondary">依頼文と対象の保存済みの内容をBotへ渡します。公開・承認はしません。</p>}
+      {!embedded && (!error || preview) && <p className="mt-3 text-sm leading-6 text-text-secondary">
+        {preview && (includeSource
+          ? `依頼文に対象の${attachmentLabel}を添付します。`
+          : references.length ? "依頼文と選んだ参考資料のリンクを渡します。" : "依頼文のみを渡します。")}
+        公開・承認はしません。
+      </p>}
       {!preview && pending && <p role="status" className="text-sm leading-6 text-text-secondary">対象とBot接続を確認しています…</p>}
       {error && <div className="mt-3">
         <BotRequestNotice {...error} separate={separateSettings}
@@ -503,12 +509,19 @@ function BotRequestForm({ referenceSelection, active = true, agentPicker, histor
           </DeferredBotRequestUi>
           {mode !== "overnight" && <BotInstructionEditor id={titleId} value={instruction} disabled={!active || pending || otherPending} inputRef={instructionRef} onChange={changeInstruction} canUndo={instructionUndo.length > 0} onUndo={() => { if (pending || otherPending) return; const previous = instructionUndo.at(-1); if (previous !== undefined) { setInstructionUndo(current => current.slice(0, -1)); onInstructionChange(previous) } }} />}
           <div className="space-y-3">
-            <div className="flex items-center justify-between gap-2"><h3 className="flex items-center gap-2 text-sm font-semibold text-text-primary"><Paperclip aria-hidden className="h-4 w-4 text-text-secondary" />参照するドキュメント・資料</h3>{preview && <span className="shrink-0 text-xs text-text-secondary">{1 + references.length}件</span>}</div>
+            <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="flex items-center gap-2 text-sm font-semibold text-text-primary"><Paperclip aria-hidden className="h-4 w-4 text-text-secondary" />参照するドキュメント・資料</h3>{preview && <span className="shrink-0 text-xs text-text-secondary">添付 {references.length + (includeSource ? 1 : 0)}件</span>}</div>
             <div className="rounded-xl border border-border-default bg-card p-4">
+              <p className="mb-2 text-xs font-semibold text-text-secondary">依頼対象</p>
               <div className="flex min-w-0 items-center gap-3">
                 <FileText aria-hidden className="h-5 w-5 shrink-0 text-brand" />
-                <div className="min-w-0 flex-1"><p className="break-words text-sm font-medium text-text-primary">{preview ? preview.title_preview || "無題" : "対象を確認しています…"}</p><p className="mt-1 text-xs text-text-secondary">対象の内容: {(attachmentBytes / 1024).toFixed(1)} KB / 上限 {((preview?.attachment_limit ?? 16384) / 1024).toFixed(0)} KB</p></div>
-                {preview && !oversized && <Check aria-hidden className="h-4 w-4 shrink-0 text-brand" />}
+                <div className="min-w-0 flex-1">
+                  <p className="break-words text-sm font-medium text-text-primary">{preview ? preview.title_preview || "無題" : "対象を確認しています…"}</p>
+                  {preview && <p className="mt-1 text-xs text-text-secondary">
+                    {attachmentLabel}
+                    {includeSource && ` · ${(attachmentBytes / 1024).toFixed(1)} KB / 上限 ${((preview.attachment_limit ?? 16384) / 1024).toFixed(0)} KB`}
+                  </p>}
+                </div>
+                {preview && includeSource && !oversized && <Check aria-hidden className="h-4 w-4 shrink-0 text-brand" />}
               </div>
               {canExpand && <label className="mt-2 flex min-h-11 items-center gap-2 text-sm text-text-primary">
                 <input type="checkbox" disabled={pending || otherPending} checked={expand} onChange={event => setExpandAttachment(event.target.checked)}

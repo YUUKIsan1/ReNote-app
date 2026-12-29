@@ -52,3 +52,59 @@ test("consecutive quoted words are separate constraints and malformed specificat
   }
   assert.equal(checkRules("禁止語：「内密」「極秘」","案内").forbidden,"ok");
 });
+
+test("dates require their own time and durations are not times of day",()=>{
+  const wrong="1月2日 18:30、1月3日 8:30";
+  assert.equal(checkRules("1月2日 8:30",wrong).date,"attention");
+  assert.equal(checkRules("日付：1月2日　時刻：8:30",wrong).date,"attention");
+  assert.equal(checkRules("1月2日8時30分、1月3日18時30分",wrong).date,"attention");
+  assert.equal(checkRules("1月2日 8:30","2027/01/02 08時30分").date,"ok");
+  assert.equal(checkRules("8時","所要時間は8時間").date,"attention");
+  assert.deepEqual(checkRules("所要時間は8時間","本文"),{});
+  assert.equal(checkRules("1月2日8時","1月2日8時間").date,"attention");
+  assert.equal(checkRules("1月2日 午後8時半","1月2日 20:30から30分").date,"ok");
+  for (const value of ["8:3","8:xx","8:60","25:00","8時99分","8時xx分","8時半ごろに変更予定のため未定","xx:30","午前八時","時間未定"]) {
+    assert.equal(checkRules("1月2日 "+value,"1月2日 8:00").date,"unchecked",value);
+  }
+});
+
+test("same-line requirements stop at the next unquoted heading",()=>{
+  const prompt="禁止語：極秘　必須語：公開日";
+  assert.deepEqual(checkRules(prompt,"極秘"),{forbidden:"attention",required:"attention"});
+  assert.deepEqual(checkRules(prompt,"公開日"),{forbidden:"ok",required:"ok"});
+  assert.deepEqual(checkRules("禁止語：「日時：1月3日」 必須語：「文字数：3文字」","文字数：3文字"),{forbidden:"ok",required:"ok"});
+  assert.deepEqual(checkRules('必須語:「禁止語：秘密」 禁止ワード:"社外" 日時：1月2日 文字数：20文字以内',"禁止語：秘密 1月2日"),
+    {required:"ok",forbidden:"ok",date:"ok",length:"ok"});
+  assert.deepEqual(checkRules("禁止語：「極秘　必須語：公開日」 必須語：予告","予告"),{forbidden:"ok",required:"ok"});
+  assert.deepEqual(checkRules("禁止語：　必須語：公開日","公開日"),{forbidden:"unchecked",required:"ok"});
+  assert.deepEqual(checkRules("禁止語：「極秘　必須語：公開日","本文"),{forbidden:"unchecked"});
+});
+
+test("redo replaces the revised check and keeps untouched constraints across both request formats",async()=>{
+  const {redoInstruction}=await import("../src/bot-inbox.ts");
+  const {draftCorrection}=await import("../../frontend/src/lib/bot/conversations.ts");
+  const {appendOvernightNote,OVERNIGHT_INSTRUCTION}=await import("../../shared/bot-overnight.ts");
+  const first="10文字以内。必須語：旅費";
+  const edit="文字数を20文字以内に変更";
+  const turn={instruction:first,state:"completed",result_href:"/documents/1",draft_check:{state:"done",items:{length:"attention"}}};
+  const task=draftCorrection(turn).replace(/：.*\n/u,"："+edit+"\n");
+  const inbox=redoInstruction(edit,first);
+  assert.equal(task,inbox);
+  for (const prompt of [inbox,task,appendOvernightNote(OVERNIGHT_INSTRUCTION,task)]) {
+    assert.deepEqual(checkRules(prompt,"旅費の目安をお知らせします"),{length:"ok",required:"ok"});
+    assert.equal(checkRules(prompt,"目安をお知らせします").required,"attention");
+    assert.equal(checkRules(prompt,"旅費"+"あ".repeat(19)).length,"attention");
+  }
+  assert.equal(checkRules(draftCorrection(turn),"旅費の目安をお知らせします").length,"attention");
+  const parent="日時：1月2日 8:30。禁止語：極秘\n"+first;
+  const revised=redoInstruction("日時を1月4日 9:30に変更",redoInstruction(edit,parent));
+  assert.deepEqual(checkRules(revised,"旅費 1月4日 9:30"),{length:"ok",date:"ok",required:"ok",forbidden:"ok"});
+  assert.equal(checkRules(revised,"旅費 1月2日 8:30").date,"attention");
+  assert.equal(checkRules(redoInstruction("時刻を9:30に変更",parent),"1月5日 9:30").date,"attention");
+  assert.equal(checkRules(redoInstruction("日時を1月2日 9:30に変更","1月1日 8:xx"),"1月2日 9:30").date,"ok");
+  assert.equal(checkRules(redoInstruction("文字数を10文字以内から20文字以内に変更",first),"旅費の目安をお知らせします").length,"ok");
+  assert.equal(checkRules(redoInstruction("日時を1月2日 8:30から1月3日 9:15に変更",parent),"1月3日 9:15").date,"ok");
+  assert.equal(checkRules(redoInstruction("時刻を9:30に変更",parent),"1月2日 9:30").date,"ok");
+  assert.equal(checkRules(redoInstruction("日時を1月4日 8:xxに変更",parent),"1月4日").date,"unchecked");
+  assert.equal(checkRules(redoInstruction("前回の参照条件を守り、見出しを見直してください。","見出しは不要"),"本文").heading,"ok");
+});

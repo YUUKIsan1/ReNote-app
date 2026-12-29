@@ -1018,7 +1018,7 @@ test("semantic receipts combine the delivered page and pack without tracking a l
   assert.equal(links.filter(r=>r.parent_kind==="memo"&&r.parent_id===extra).length,1);
 });
 
-async function qualityFixture(t, {enabled=true, install=true, pack=true,link=false,memo=false,redo=false,missing=""}={}) {
+async function qualityFixture(t, {enabled=true, install=true, pack=true,link=false,memo=false,redo=false,missing="",instruction="必須語：旅費\n見出しを付ける。",body="旅費を公開",change="前稿の「据え置き」を変更しない"}={}) {
   const f=await semanticFixture(t);
   const {c,owner,page,task,project}=f;
   await c.query(`GRANT INSERT(user_id,project_id,title,excerpt,source_task_id,document_type,document_kind,post_format,publication_status,generated_at,created_at,updated_at)
@@ -1040,13 +1040,21 @@ async function qualityFixture(t, {enabled=true, install=true, pack=true,link=fal
   await f.save({style_document_id:note});
   const memoId=memo?await seedMemo(c,owner.id,{projectId:project,text:"旅費の原本"}):null;
   if (missing) await c.query("UPDATE tasks SET objective='旅費' WHERE id=$1",[task]);
-  let request=await f.create(task,{instruction:"必須語：旅費\n見出しを付ける。",...(link?{reference_document_ids:[page]}:{})});
+  let request=await f.create(task,{instruction,...(link?{reference_document_ids:[page]}:{})});
   let previous;
   if (redo) {
     previous=await completeDraft(f,request.id,"旅費は据え置き");
-    const review=await f.as(()=>reviewBrowserBotRequest(c,f.session,request.id,
-      {decision:"redo",note:"前稿の「据え置き」を変更しない",client_operation_id:crypto.randomUUID()},{overnight:false,canNotify:()=>false}));
-    request=review.reply;
+    if (redo==="task") {
+      const {draftCorrection}=await import("../../frontend/src/lib/bot/conversations.ts");
+      const prompt=draftCorrection({instruction,state:"completed",result_href:"/documents/"+previous,
+        draft_check:{state:"done",items:{length:"attention"}}});
+      request=await f.create(task,{request_mode:"deadline",due_at:new Date(Date.now()+86400000).toISOString(),
+        reply_to_request_id:request.id,instruction:prompt.replace(/：.*\n/u,"："+change+"\n")});
+    } else {
+      const review=await f.as(()=>reviewBrowserBotRequest(c,f.session,request.id,
+        {decision:"redo",note:change,client_operation_id:crypto.randomUUID()},{overnight:false,canNotify:()=>false}));
+      request=review.reply;
+    }
   }
   const item=await f.as(()=>useBotConnection(c,f.token,["bot_requests:read"],async(s,db)=>
     (await queryBotRequests(db,s,{view:"pending",limit:20},null,{draftChecks:enabled,conversations:true})).items[0]));
@@ -1068,12 +1076,12 @@ async function qualityFixture(t, {enabled=true, install=true, pack=true,link=fal
     }
   } else if(pack) await f.read({bot_request_id:request.id},env);
   const save=()=>f.as(()=>useBotConnection(c,f.token,["documents:draft:create"],(actor,db)=>runBotWrite(db,actor,"create_document_draft",
-    {request_id:item.write_request_id,bot_request_id:item.id,project_id:project,title:"結果",body:"旅費を公開"},
+    {request_id:item.write_request_id,bot_request_id:item.id,project_id:project,title:"結果",body},
     crypto.randomUUID(),new AbortController().signal,undefined,{botRequestsEnabled:true,draftChecks:enabled})));
   const draft=await save();
   const inbox=(session=f.session,on=enabled)=>f.as(async()=>(await readBrowserBotInbox(c,session,undefined,on)).items[0]?.draft_check);
   const history=()=>f.as(async()=>(await listBrowserBotRequests(c,f.session,undefined,true,true)).requests[0]?.draft_check);
-  const thread=()=>f.as(async()=>(await readBrowserBotConversation(c,f.session,request.id,true))?.requests[0]?.draft_check);
+  const thread=()=>f.as(async()=>(await readBrowserBotConversation(c,f.session,item.conversation_id,true))?.requests.at(-1)?.draft_check);
   const received=(grant=f.token)=>f.as(()=>useBotConnection(c,grant,["bot_requests:read"],async(s,db)=>
     (await queryBotRequests(db,s,{view:"completed",limit:20},null,{draftChecks:true})).items[0]?.draft_check));
   const run=async(opts=env)=>{const {processDraftCheck}=await import("../src/draft-quality.ts");return f.as(()=>processDraftCheck(c,opts));};
@@ -1269,4 +1277,25 @@ for(const mode of ["none","title","body","legacy","expanded"]) test("quality pre
   const repeated=await fetch();
   assert.equal(repeated.id,browserReply.id);
   assert.equal(repeated.source_snapshot,mode==="expanded"?"出張の計画\n\n判断・問題・成果\n本人だけの本文":redo.source_snapshot);
+});
+
+for (const redo of ["inbox","task"]) test("quality revised checks agree across inbox, history and MCP "+redo,{skip:!READY},async t=>{
+  const f=await qualityFixture(t,{redo,pack:false,
+    instruction:"10文字以内。日時：1月1日 8:30。禁止語：極秘　必須語：公開日",
+    change:"文字数を40文字以内に変更。日時を1月2日 8:30に変更。",
+    body:"極秘 1月2日 18:30、1月3日 8:30"});
+  await f.run();
+  for (const read of [f.inbox,f.history,f.thread,f.received]) {
+    assert.deepEqual(await read(),{state:"done",items:{length:"ok",date:"attention",forbidden:"attention",required:"attention"}});
+  }
+  assert.deepEqual(f.sent,[]);
+  await protectDoc(f.c,f.previous);
+  for (const read of [f.inbox,f.history,f.thread,f.received]) assert.equal(await read(),undefined);
+});
+
+test("quality paired dates reach all readers without inference",{skip:!READY},async t=>{
+  const f=await qualityFixture(t,{pack:false,instruction:"日時：1月2日 8:30",body:"1月2日 18:30、1月3日 8:30"});
+  await f.run();
+  for (const read of [f.inbox,f.history,f.thread,f.received]) assert.equal((await read()).items.date,"attention");
+  assert.deepEqual(f.sent,[]);
 });

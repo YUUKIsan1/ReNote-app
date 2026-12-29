@@ -1624,6 +1624,19 @@ for (const mode of ["none","title","body","unknown","expand","normal","refresh",
     await clickInside(mode==="normal"?"続けて依頼する":"注意点を添えて")
     const editor=ui.container.querySelector("li textarea")!
     assert.ok(editor)
+    const formText=()=>editor.closest("section")!.textContent!
+    assert.match(formText(),/依頼対象/)
+    if (mode==="none" || mode==="unknown") {
+      assert.match(formText(),/添付 0件/)
+      assert.match(formText(),/タイトルと本文は添付しません/)
+      assert.doesNotMatch(formText(),/保存済みの内容をBotへ渡します|添付 1件/)
+    } else {
+      assert.match(formText(),/添付 1件/)
+      if (mode!=="body") {
+        assert.match(formText(),/タイトルのみ/)
+        assert.doesNotMatch(formText(),/保存済みの内容をBotへ渡します/)
+      }
+    }
     if (mode==="normal") assert.equal(editor.value,"")
     else assert.match(editor.value,/見出し[\s\S]*前稿だけ参照する/)
     if (mode==="revision" || mode==="offline") {
@@ -1650,6 +1663,7 @@ for (const mode of ["none","title","body","unknown","expand","normal","refresh",
       return
     }
     if (mode==="expand") await act(async()=>ui.container.querySelector('li input[type="checkbox"][aria-label="タスクのタイトルと本文を添付する"]')!.click())
+    if (mode==="body" || mode==="expand") assert.match(formText(),/保存済みの目的・判断・問題・成果・説明/)
     await act(async()=>{
       Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype,"value")!.set!.call(editor,"編集済み。前稿だけ参照する")
       editor.dispatchEvent(new win.Event("input",{bubbles:true}))
