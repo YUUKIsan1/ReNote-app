@@ -4,6 +4,7 @@ import test from "node:test";
 import { authzDbUrl, authzInitOnce, makeAuthzDb, seedUser, seedProject, seedTask, seedDocument } from "./helpers/authz-db.mjs";
 import { createBrowserBotRequest, listBrowserBotRequests, BotRequestError, queryBotRequests, readBrowserOvernightQueue,
   overnightBotRequestReadSchema, OVERNIGHT_INSTRUCTION, overnightStorageReady, createMcpBotRequest, bindAssigneeRoute, cancelBrowserBotRequest } from "../src/bot-requests.ts";
+import { requestFingerprint } from "../src/idempotency.ts";
 import { useBotConnection } from "../src/bot-connections.ts";
 import { runBotWrite } from "../src/bot-writes.ts";
 import { notifySavedBotRequest } from "../src/bot-request-wake.ts";
@@ -77,9 +78,15 @@ for (const role of ["renote_workers_writer", "renote_prod_workers_writer"]) test
   const due = new Date(saved.due_at);
   assert.equal(due.getUTCHours(), 22); assert.equal(due.getUTCMinutes(), 0);
   assert.ok(due.getTime() - before >= 4 * 3600_000 - 5000 && due.getTime() - before <= 28 * 3600_000 + 5000);
-  const row = (await f.admin("SELECT instruction, source_snapshot IS NOT NULL AS attached FROM bot_requests WHERE id=$1", [saved.id])).rows[0];
+  const row = (await f.admin("SELECT instruction, fingerprint, source_snapshot IS NOT NULL AS attached FROM bot_requests WHERE id=$1", [saved.id])).rows[0];
   assert.equal(row.instruction, `${OVERNIGHT_INSTRUCTION}\n\n本人の一言：\n明るめの口調で`);
   assert.equal(row.attached, true);
+  // A retry sent across the template upgrade must still match the existing receipt.
+  const legacy = OVERNIGHT_INSTRUCTION.split("\n").slice(0, 5).concat(
+    "最初に get_style_note が使えるなら読み、口調とNGを守ってください。学びは許可済みの append_document_section でスタイルノートに「Botの学び（提案）」として追記し、上書きしないでください。使えないtoolは飛ばし、公開・承認はしないでください。",
+  ).join("\n");
+  assert.equal(row.fingerprint, requestFingerprint({ ...first, overnight_note: "明るめの口調で",
+    instruction: legacy + "\n\n本人の一言：\n明るめの口調で" }));
   // Same operation id and content replays; changed content conflicts.
   const replay = await f.create({ ...first });
   assert.equal(replay.id, saved.id); assert.equal(replay.replayed, true);

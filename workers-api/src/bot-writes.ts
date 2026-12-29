@@ -39,8 +39,9 @@ const statusFields = {
 export const draftWriteSchema = z.strictObject(draftFields);
 export const statusWriteSchema = z.strictObject(statusFields);
 export const linkedRequestIdHint = "bot_request_idを付けて依頼を完了するときは、request_idにlist_bot_requestsで取得したその依頼のwrite_request_idを渡してください。";
+export const linkedProjectHint = "依頼の下書きは同じ項目のproject_idをそのまま渡し、nullのときだけ省略する。再試行でもbot_request_idとrequest_idの組を維持し、単独の下書きとして保存しない。";
 const linkedRequestId = requestId.describe(linkedRequestIdHint);
-export const linkedDraftWriteSchema = z.strictObject({ ...draftFields, request_id: linkedRequestId, bot_request_id: requestId.optional() });
+export const linkedDraftWriteSchema = z.strictObject({ ...draftFields, project_id: draftFields.project_id.describe(linkedProjectHint), request_id: linkedRequestId, bot_request_id: requestId.optional() });
 export const linkedStatusWriteSchema = z.strictObject({ ...statusFields, request_id: linkedRequestId, bot_request_id: requestId.optional() });
 // append-only tools. Cell values are re-validated by the shared sheet parser against the stored columns.
 const SECTION_BODY_BYTES = 16 * 1024;
@@ -83,6 +84,11 @@ export class BotWriteError extends Error {
     this.code = code;
   }
 }
+class LinkedProjectMismatch extends BotWriteError {
+  constructor() {
+    super("request_id_conflict");
+  }
+}
 export class LinkedRequestIdMismatch extends BotWriteError {
   constructor() {
     super("request_id_conflict");
@@ -96,6 +102,7 @@ export type AppendTool = "append_sheet_rows" | "append_document_section";
 export function botWriteHint(error: BotWriteError, tool: Tool | AppendTool,
   available: { documents: boolean; tasks: boolean; received: boolean }): string | undefined {
   if (error instanceof LinkedRequestIdMismatch) return linkedRequestIdHint;
+  if (error instanceof LinkedProjectMismatch) return linkedProjectHint;
   switch (error.code) {
     case "version_conflict": {
       const task = tool === "set_task_status";
@@ -254,7 +261,7 @@ export async function runBotWrite(
           request.target_status !== input.status || request.source_version !== input.expected_version)
           throw new BotWriteError("request_id_conflict");
       } else if ((request.project_id ?? null) !== (input.project_id ?? null)) {
-        throw new BotWriteError("request_id_conflict");
+        throw new LinkedProjectMismatch();
       }
     }
     const found = await client.query(

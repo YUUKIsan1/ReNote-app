@@ -755,6 +755,65 @@ async function discover(f) {
   return { instructions: result.instructions, tools };
 }
 
+test("a linked project mismatch keeps the request pair instead of suggesting an unlinked draft", async () => {
+  const f = workflowFixture(["bot_requests:read", "documents:draft:create"]);
+  const { instructions, tools } = await discover(f);
+  const draft = tools.find(tool => tool.name === "create_document_draft");
+  const request_id = crypto.randomUUID(), bot_request_id = crypto.randomUUID();
+  for (const [project, supplied] of [["12345", {}], [null, {project_id: "12345"}]]) {
+    f.client.query = async sql => ({ rows: sql.includes("FROM bot_requests WHERE")
+      ? [{ operation: draft.name, write_request_id: request_id, project_id: project, state: "pending" }] : [] });
+    const args = { request_id, bot_request_id, title: "テスト", body: "本文", ...supplied };
+    const { result } = await message(await handleBotMcp(rpc("tools/call", {name: draft.name, arguments: args}), f.env, f.run));
+    assert.equal(result.isError, true);
+    assert.equal(result.content[0].text, "request_id_conflict");
+    const hint = result.content[1].text;
+    assert.doesNotMatch(hint, /別のUUID|12345/);
+    assert.ok(!hint.includes(request_id) && !hint.includes(bot_request_id));
+    for (const text of [instructions, draft.description, draft.inputSchema.properties.project_id.description, hint]) {
+      assert.match(text, /project_id.*null.*省略/);
+      assert.match(text, /bot_request_id.*request_id.*維持/);
+    }
+  }
+});
+
+test("draft guidance checks reference limits before style and verifies unchanged requirements on redo", async () => {
+  const f = workflowFixture(["documents:read", "bot_requests:read", "documents:draft:create"]);
+  const { instructions, tools } = await discover(f);
+  const describe = name => tools.find(tool => tool.name === name).description;
+  assert.match(instructions, /list_bot_requests[\s\S]*参照範囲[\s\S]*get_style_note/);
+  for (const text of [instructions, describe("get_style_note"), describe("list_bot_requests")]) {
+    assert.match(text, /前稿だけ.*他の資料.*不要.*get_style_note.*呼ばない/);
+    assert.doesNotMatch(text, /最初に読む本人|最初にget_style_note/);
+  }
+  for (const text of [instructions, describe("create_document_draft")]) {
+    assert.match(text, /保存前.*必須条件.*日時.*手順.*文字数/);
+    assert.match(text, /やり直し.*明示.*変更.*元依頼.*維持/);
+    assert.match(text, /短縮.*前稿.*文字数.*短く/);
+    assert.match(text, /元依頼.*操作.*順番.*前稿.*復元/);
+    assert.match(text, /短縮.*工程.*省略しない/);
+    assert.match(text, /前提操作.*最終操作.*両方/);
+    assert.match(text, /短縮.*敬語.*重複/);
+    assert.match(text, /文字数指定.*本文.*実測.*範囲外.*再計測/);
+    assert.match(text, /両立できない.*保存せず.*確認/);
+  }
+  assert.match(describe("list_bot_requests"), /元依頼.*維持/);
+  assert.equal(f.calls.length, 0);
+});
+
+test("request guidance does not advertise unavailable reads or draft writes", async () => {
+  for (const grant of [["bot_requests:read"], ["documents:draft:create"], ["bot_requests:read", "documents:read"]]) {
+    const f = workflowFixture(grant);
+    f.env.MCP_STYLE_NOTE_ENABLED = "false";
+    const { instructions, tools } = await discover(f);
+    const text = [instructions, ...tools.map(t => t.description)].join("\n");
+    assert.doesNotMatch(text, /get_style_note|スタイルノート/);
+    if (!grant.includes("documents:read")) assert.doesNotMatch(text, /get_document/);
+    if (!grant.includes("documents:draft:create")) assert.doesNotMatch(text, /保存前に.*必須条件/);
+    if (!grant.includes("bot_requests:read")) assert.doesNotMatch(text, /reply_to_result_id|やり直し/);
+  }
+});
+
 test("initialize describes available steps only, including the previous draft and explicit references", async () => {
   const scopes = ["tasks:read", "documents:read", "documents:append", "bot_requests:read", "documents:draft:create", "tasks:status:update"];
   const { instructions, tools } = await discover(workflowFixture(scopes));

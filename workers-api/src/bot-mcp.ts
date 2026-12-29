@@ -29,6 +29,7 @@ import {
   draftWriteSchema,
   linkedDraftWriteSchema,
   linkedRequestIdHint,
+  linkedProjectHint,
   botWriteHint,
   draftToolBody,
   sectionToolBody,
@@ -90,26 +91,43 @@ function capabilities(env: Env, { scopes }: BotSession) {
 }
 type Capabilities = ReturnType<typeof capabilities>;
 
+// Some clients surface only tool descriptions. Keep the same checks at discovery and use.
+const referenceRule = "取得前に利用者と依頼文の参照範囲を確認し、定型文より優先する。参照制限があれば範囲外の資料は一覧も本文も取得しない。";
+const styleRule = "「前稿だけ」「他の資料の参照は不要」等はスタイルノートも対象外。get_style_noteを呼ばない。参照が許される場合のみ作成・修正前に読み、style_note・metrics・recent_feedbackを依頼に反しない範囲で反映する。";
+const revisionRule = "やり直しでは明示的に変更された点だけ最新の修正指示を優先し、元依頼の他の条件を維持する。" +
+  "元依頼から必要な操作を一つずつ順番に抜き出し、各操作の対象と動作を修正稿と照合する。前稿で抜けた操作も復元する。" +
+  "「AしてBする」は前提操作Aと最終操作Bの両方が必須。Bへの直接の呼びかけを求められても、Aを残す。" +
+  "短縮時も途中の工程やサービス名を省略しない。前稿と文字数を比較し、敬語や重複を短くする。";
+const draftRule = "保存前に依頼の必須条件（日時・タイムゾーン、人数、前提・手順、指定表現、文字数、禁止事項）を本文と一つずつ照合する。" +
+  "文字数指定があれば本文だけを句読点・改行も含めて実測する。範囲外なら固定文と全手順を残して表現を調整し、再計測する。" +
+  "最後に全条件を再確認し、両立できない場合は保存せず利用者に確認する。";
+
 function workflow(c: Capabilities) {
   const steps = ["公開・承認は行わず、判断は利用者に委ねてください。"];
-  if (c.style) steps.push("作成・修正の前に最初にget_style_noteを読み、style_note・metrics・recent_feedbackを反映してください。");
-  if (c.draft) steps.push("下書きの形式や文体は利用者の指定を優先し、指定がなければ依頼の目的・読者・内容に合わせて選んでください。");
+  if (c.received) steps.push("list_bot_requestsで未処理の依頼を確認してください。");
+  if (c.documents) steps.push(referenceRule);
+  if (c.style) steps.push(styleRule);
+  if (c.draft) {
+    steps.push("下書きの形式や文体は利用者の指定を優先し、指定がなければ依頼の目的・読者・内容に合わせて選んでください。");
+    if (c.replies) steps.push(revisionRule);
+    steps.push(draftRule);
+  }
   if (c.received) {
-    steps.push("list_bot_requestsで未処理の依頼を確認してください。");
     if (c.documents) {
-      if (c.replies) steps.push("返信・やり直しにreply_to_result_idがあれば、get_documentで前回の下書きを読んでから修正してください。");
-      steps.push("instruction内の参考資料：[...](/documents/<id>)もget_documentで確認してください。");
+      if (c.replies) steps.push("返信・やり直しにreply_to_result_idがあり参照範囲内なら、get_documentで前回の下書きを読んでから修正してください。");
+      steps.push("instruction内の参考資料：[...](/documents/<id>)も参照範囲内ならget_documentで確認してください。");
     } else if (c.replies) steps.push("reply_to_result_idは前回の下書きIDです。本文が必要なら利用者に確認してください。");
     const tools = [c.draft && "create_document_draft", c.status && "set_task_status"].filter(Boolean);
     if (tools.length) steps.push(`依頼完了時は${tools.join("または")}に、同じ依頼のidをbot_request_id、write_request_idをrequest_idとして組で渡してください。`);
+    if (c.draft) steps.push(linkedProjectHint);
   }
   const flags = [
     (c.tasks || c.resume || c.documents) && "truncated",
     c.received && "source_snapshot_truncated",
     c.documents && c.append && "body_omitted",
   ].filter(Boolean);
-  if (flags.length) steps.push(`${flags.join("・")}がtrueなら全文として扱わず、${c.documents ? "必要な本文をget_documentで補うか、" : ""}利用者に確認してください。`);
-  if (c.append) steps.push(`${c.style ? "スタイルノートへの" : ""}学びは自動上書きせず、append_document_sectionで末尾に「Botの学び（提案）」として追記し、本人の判断に委ねてください。`);
+  if (flags.length) steps.push(`${flags.join("・")}がtrueなら全文として扱わず、${c.documents ? "参照範囲内で必要な本文をget_documentで補うか、" : ""}利用者に確認してください。`);
+  if (c.append) steps.push(`${c.style ? "スタイルノートへの" : ""}学びは参照範囲内に限り、自動上書きせず、append_document_sectionで末尾に「Botの学び（提案）」として追記し、本人の判断に委ねてください。`);
   return steps.join("\n");
 }
 
@@ -392,7 +410,7 @@ async function serve(
         }
         if (can.style)
           server.registerTool("get_style_note", {
-            description: "最初に読む本人のスタイルノート・数字の元・直近20件の判断。参照先は本人の保存済み設定から引く。style_noteのbodyはUTF-8で16KiBまで、body_bytesは元の長さ。truncated=trueの本文を全文として扱わない。metricsは列名と保存順末尾の新しい20行（新しい順）、columnsとrowsのJSON合計16KiBまで完全行で返す。original_bytesは選んだ20行と列の元バイト数、truncated=trueなら一部行を省略。未設定・SQL未準備はnull、判断の列が未適用なら空配列。" + (can.append ? "学びの書戻しは自動上書きせず、許可済みappend_document_sectionで『Botの学び（提案）』を追記し本人が判断する。" : ""),
+            description: referenceRule + styleRule + "本人のスタイルノート・数字の元・直近20件の判断。参照先は本人の保存済み設定から引く。style_noteのbodyはUTF-8で16KiBまで、body_bytesは元の長さ。truncated=trueの本文を全文として扱わない。metricsは列名と保存順末尾の新しい20行（新しい順）、columnsとrowsのJSON合計16KiBまで完全行で返す。original_bytesは選んだ20行と列の元バイト数、truncated=trueなら一部行を省略。未設定・SQL未準備はnull、判断の列が未適用なら空配列。" + (can.append ? "学びの書戻しも参照範囲内に限り、自動上書きせず、許可済みappend_document_sectionで『Botの学び（提案）』を追記し本人が判断する。" : ""),
             inputSchema: z.strictObject({}), annotations,
           }, async () => {
             try { signal.throwIfAborted(); const result = await queryBotStyleNote(client, session); signal.throwIfAborted(); return textResult(result); }
@@ -408,9 +426,12 @@ async function serve(
             {
               description:
                 (mcpBotRequestCreateEnabled(env) ? "direction=receivedはこの接続宛ての依頼。direction=sentとview=completedは、この接続が作成した依頼の完了とresult_id。" : "この接続の依頼だけを取得する。未処理か、この接続の完了履歴。") + "受信側もview=completedではresult_idとresult_statusを返す。result_statusは依頼完了時点の値で、その後の変更は反映されない。結果が削除済みまたは本人の対象外ならresult_idはnull。ユーザーや接続は指定できない。" + (overnightRequests ? "mode=overnightは「朝までに」の依頼だけを古い順に返す（指定しなければ従来どおり新しい順）。" : "") + "本人が明示的にTask/Documentを添付した依頼は、タイトルと保存本文（最大16KiB）を含む。Task本文は目的・判断/問題/成果・作成時の説明だけで、関連資料は含まない。MCPから作る依頼は添付しない。instructionは常に全文。source_snapshot_truncatedがtrueのとき添付は先頭の一部だけで、source_snapshot_bytesが元のUTF-8長。その一部を全文として扱わない。" +
-                (can.documents ? "Documentはget_documentで開き直し、Taskの不足分は利用者へ確認する。" : "不足分は利用者へ確認する。") +
+                (can.documents ? "参照範囲内のDocumentはget_documentで開き直し、それ以外の不足分は利用者へ確認する。" : "不足分は利用者へ確認する。") +
+                (can.received && can.documents ? referenceRule : "") +
+                (can.received && can.style ? styleRule : "") +
                 (can.replies ? "受信した返信のreply_to_result_idは前回の下書きのDocument ID。参照できない場合はnull。" +
-                  (can.documents ? "get_documentで読み直してから修正する。" : "本文が必要なら利用者に確認する。") : "") +
+                  (can.documents ? "参照範囲内ならget_documentで読み直してから修正する。" : "本文が必要なら利用者に確認する。") : "") +
+                (can.replies && can.draft ? revisionRule : "") +
                 "取得しても状態は変えない。",
               inputSchema: requestReadSchema,
               annotations,
@@ -455,9 +476,9 @@ async function serve(
             server.registerTool(
               "create_document_draft",
               {
-                description: can.received
-                  ? "本人所有Projectまたは未所属のDocument下書きを作る。公開しない。同じrequest_idで再送する。bot_request_idを付けると、その依頼の結果保存と完了を同時に行う。" + linkedRequestIdHint
-                  : "本人所有Projectまたは未所属のDocument下書きを作る。公開しない。同じrequest_idで再送する。",
+                description: "本人所有Projectまたは未所属のDocument下書きを作る。公開しない。同じrequest_idで再送する。" +
+                  (can.replies ? revisionRule : "") + draftRule +
+                  (can.received ? "bot_request_idを付けると、その依頼の結果保存と完了を同時に行う。" + linkedRequestIdHint + linkedProjectHint : ""),
                 inputSchema: (can.received ? linkedDraftWriteSchema : draftWriteSchema).extend({ body: draftToolBody }),
                 annotations: {
                   readOnlyHint: false,

@@ -25,6 +25,14 @@ test("the overnight instruction is the fixed template plus the optional note", (
   assert.ok(new TextEncoder().encode(overnightInstruction("𠮷".repeat(500))).length <= 4096);
 });
 
+test("overnight defaults defer to the owner's reference limits", () => {
+  const instruction = overnightInstruction("前稿だけを参照してください");
+  assert.match(instruction, /本人の一言.*参照範囲.*優先/);
+  assert.match(instruction, /許可.*get_style_note/);
+  assert.doesNotMatch(instruction, /最初に get_style_note/);
+  assert.equal(readOvernightNote(instruction), "前稿だけを参照してください");
+});
+
 test("overnight reissue reads only the optional note and preserves saved requests", () => {
   assert.equal(readOvernightNote(overnightInstruction()), "");
   assert.equal(readOvernightNote("旧テンプレート\n\n本人の一言：\n短めに"), "短めに");
