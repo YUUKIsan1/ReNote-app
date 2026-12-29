@@ -801,6 +801,17 @@ test("draft guidance checks reference limits before style and verifies unchanged
   assert.equal(f.calls.length, 0);
 });
 
+test("task and resume reads respect reference limits without document access", async () => {
+  for (const scope of ["tasks:read", "resume:read"]) {
+    const { instructions, tools } = await discover(workflowFixture(["bot_requests:read", scope]));
+    const requests = tools.find(tool => tool.name === "list_bot_requests");
+    for (const text of [instructions, requests.description]) {
+      assert.match(text, /範囲外の資料は一覧も本文も取得しない/);
+      assert.doesNotMatch(text, /get_document|get_style_note|スタイルノート/);
+    }
+  }
+});
+
 test("request guidance does not advertise unavailable reads or draft writes", async () => {
   for (const grant of [["bot_requests:read"], ["documents:draft:create"], ["bot_requests:read", "documents:read"]]) {
     const f = workflowFixture(grant);

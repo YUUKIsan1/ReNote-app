@@ -73,15 +73,17 @@ const failedTool = (message: string) => ({
 });
 // Registration and guidance share the verified grant, not the client's requested scopes.
 function capabilities(env: Env, { scopes }: BotSession) {
+  const tasks = mcpReadsEnabled(env) && scopes.includes("tasks:read");
+  const resume = mcpReadsEnabled(env) && scopes.includes("resume:read");
   const documents = mcpDocumentReadsEnabled(env) && scopes.includes("documents:read");
   const writes = botWritesEnabled(env);
   const requests = mcpBotRequestsEnabled(env) && validCursorSecret(env.MCP_CURSOR_SECRET);
   const send = mcpBotRequestCreateEnabled(env) && scopes.includes("bot_requests:create");
   const received = requests && scopes.includes("bot_requests:read");
   return {
-    tasks: mcpReadsEnabled(env) && scopes.includes("tasks:read"),
-    resume: mcpReadsEnabled(env) && scopes.includes("resume:read"),
-    documents, style: documents && env.MCP_STYLE_NOTE_ENABLED === "true",
+    tasks, resume, documents,
+    references: tasks || resume || documents,
+    style: documents && env.MCP_STYLE_NOTE_ENABLED === "true",
     received, send, sent: requests && send,
     replies: received && botRequestConversationsEnabled(env),
     draft: writes && scopes.includes("documents:draft:create"),
@@ -105,7 +107,7 @@ const draftRule = "保存前に依頼の必須条件（日時・タイムゾー�
 function workflow(c: Capabilities) {
   const steps = ["公開・承認は行わず、判断は利用者に委ねてください。"];
   if (c.received) steps.push("list_bot_requestsで未処理の依頼を確認してください。");
-  if (c.documents) steps.push(referenceRule);
+  if (c.references) steps.push(referenceRule);
   if (c.style) steps.push(styleRule);
   if (c.draft) {
     steps.push("下書きの形式や文体は利用者の指定を優先し、指定がなければ依頼の目的・読者・内容に合わせて選んでください。");
@@ -122,7 +124,7 @@ function workflow(c: Capabilities) {
     if (c.draft) steps.push(linkedProjectHint);
   }
   const flags = [
-    (c.tasks || c.resume || c.documents) && "truncated",
+    c.references && "truncated",
     c.received && "source_snapshot_truncated",
     c.documents && c.append && "body_omitted",
   ].filter(Boolean);
@@ -427,7 +429,7 @@ async function serve(
               description:
                 (mcpBotRequestCreateEnabled(env) ? "direction=receivedはこの接続宛ての依頼。direction=sentとview=completedは、この接続が作成した依頼の完了とresult_id。" : "この接続の依頼だけを取得する。未処理か、この接続の完了履歴。") + "受信側もview=completedではresult_idとresult_statusを返す。result_statusは依頼完了時点の値で、その後の変更は反映されない。結果が削除済みまたは本人の対象外ならresult_idはnull。ユーザーや接続は指定できない。" + (overnightRequests ? "mode=overnightは「朝までに」の依頼だけを古い順に返す（指定しなければ従来どおり新しい順）。" : "") + "本人が明示的にTask/Documentを添付した依頼は、タイトルと保存本文（最大16KiB）を含む。Task本文は目的・判断/問題/成果・作成時の説明だけで、関連資料は含まない。MCPから作る依頼は添付しない。instructionは常に全文。source_snapshot_truncatedがtrueのとき添付は先頭の一部だけで、source_snapshot_bytesが元のUTF-8長。その一部を全文として扱わない。" +
                 (can.documents ? "参照範囲内のDocumentはget_documentで開き直し、それ以外の不足分は利用者へ確認する。" : "不足分は利用者へ確認する。") +
-                (can.received && can.documents ? referenceRule : "") +
+                (can.received && can.references ? referenceRule : "") +
                 (can.received && can.style ? styleRule : "") +
                 (can.replies ? "受信した返信のreply_to_result_idは前回の下書きのDocument ID。参照できない場合はnull。" +
                   (can.documents ? "参照範囲内ならget_documentで読み直してから修正する。" : "本文が必要なら利用者に確認する。") : "") +

@@ -67,18 +67,27 @@ export function botRequestOvernightEnabled(env: { BOT_REQUEST_OVERNIGHT_ENABLED?
 }
 export const OVERNIGHT_QUEUE_LIMIT = 10;
 export const OVERNIGHT_NOTE_MAX_CHARS = 500;
-const overnightPack = [
+// Freeze the complete v1 input to the fingerprint, even when the current instructions change.
+const overnightFingerprintTemplate = [
   "【朝までの制作パック】この対象（添付の本文）をもとに、次をDocument下書き1件にまとめてください。",
   "1. ネタ案を3つ（各1行＋狙い）",
   "2. いちばん良い案の台本（冒頭3秒のフック／本編／締め）",
   "3. キャプション案を2つ、ハッシュタグ10個以内",
   "4. 撮影リスト（カット・画角・小物・秒数の表）。ショットリストのシートがあれば行も追加",
+  "最初に get_style_note が使えるなら読み、口調とNGを守ってください。学びは許可済みの append_document_section でスタイルノートに「Botの学び（提案）」として追記し、上書きしないでください。使えないtoolは飛ばし、公開・承認はしないでください。",
 ].join("\n");
-// Keep the v1 template only for stable idempotency across deployments.
-const overnightFingerprintTemplate = overnightPack + "\n" +
-  "最初に get_style_note が使えるなら読み、口調とNGを守ってください。学びは許可済みの append_document_section でスタイルノートに「Botの学び（提案）」として追記し、上書きしないでください。使えないtoolは飛ばし、公開・承認はしないでください。";
-export const OVERNIGHT_INSTRUCTION = overnightPack + "\n" +
-  "本人の一言や修正指示の参照範囲を優先し、許可範囲内でのみ、使える場合は get_style_note で口調とNGを確認してください。学びの追記も許可範囲内でのみ append_document_section で「Botの学び（提案）」として行い、上書きや公開・承認はしないでください。";
+function overnightFingerprintInstruction(note?: string): string {
+  return note ? overnightFingerprintTemplate + "\n\n本人の一言：\n" + note : overnightFingerprintTemplate;
+}
+
+export const OVERNIGHT_INSTRUCTION = [
+  "【朝までの制作パック】この対象（添付の本文）をもとに、次をDocument下書き1件にまとめてください。",
+  "1. ネタ案を3つ（各1行＋狙い）",
+  "2. いちばん良い案の台本（冒頭3秒のフック／本編／締め）",
+  "3. キャプション案を2つ、ハッシュタグ10個以内",
+  "4. 撮影リスト（カット・画角・小物・秒数の表）。ショットリストのシートがあれば行も追加",
+  "本人の一言や修正指示の参照範囲を優先し、許可範囲内でのみ、使える場合は get_style_note で口調とNGを確認してください。学びの追記も許可範囲内でのみ append_document_section で「Botの学び（提案）」として行い、上書きや公開・承認はしないでください。",
+].join("\n");
 export function overnightInstruction(note?: string): string {
   return appendOvernightNote(OVERNIGHT_INSTRUCTION, note);
 }
@@ -264,7 +273,7 @@ export async function saveOwnerBotRequest(client: Client, owner: { userId: strin
     // A review can also be scheduled overnight. Its user-authored redo must be hashed verbatim.
     const generatedPack = input.request_mode === "overnight" && input.instruction === overnightInstruction(input.overnight_note);
     const fingerprintInput = generatedPack
-      ? { ...input, instruction: appendOvernightNote(overnightFingerprintTemplate, input.overnight_note) }
+      ? { ...input, instruction: overnightFingerprintInstruction(input.overnight_note) }
       : input;
     const fingerprint = requestFingerprint(requester ? { ...fingerprintInput, requester_connection_id: requester } : fingerprintInput);
     const senderFilter = requester ? " AND requester_connection_id=$3::uuid" : "";

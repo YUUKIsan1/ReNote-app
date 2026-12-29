@@ -81,15 +81,31 @@ for (const role of ["renote_workers_writer", "renote_prod_workers_writer"]) test
   const row = (await f.admin("SELECT instruction, fingerprint, source_snapshot IS NOT NULL AS attached FROM bot_requests WHERE id=$1", [saved.id])).rows[0];
   assert.equal(row.instruction, `${OVERNIGHT_INSTRUCTION}\n\n本人の一言：\n明るめの口調で`);
   assert.equal(row.attached, true);
-  // A retry sent across the template upgrade must still match the existing receipt.
-  const legacy = OVERNIGHT_INSTRUCTION.split("\n").slice(0, 5).concat(
+  // Snapshot of the saved v1 instruction, independent of the current template and note separator.
+  const legacyInstruction = [
+    "【朝までの制作パック】この対象（添付の本文）をもとに、次をDocument下書き1件にまとめてください。",
+    "1. ネタ案を3つ（各1行＋狙い）",
+    "2. いちばん良い案の台本（冒頭3秒のフック／本編／締め）",
+    "3. キャプション案を2つ、ハッシュタグ10個以内",
+    "4. 撮影リスト（カット・画角・小物・秒数の表）。ショットリストのシートがあれば行も追加",
     "最初に get_style_note が使えるなら読み、口調とNGを守ってください。学びは許可済みの append_document_section でスタイルノートに「Botの学び（提案）」として追記し、上書きしないでください。使えないtoolは飛ばし、公開・承認はしないでください。",
-  ).join("\n");
-  assert.equal(row.fingerprint, requestFingerprint({ ...first, overnight_note: "明るめの口調で",
-    instruction: legacy + "\n\n本人の一言：\n明るめの口調で" }));
+    "",
+    "本人の一言：",
+    "明るめの口調で",
+  ].join("\n");
+  const legacyFingerprint = requestFingerprint({
+    ...first, overnight_note: "明るめの口調で", instruction: legacyInstruction,
+  });
+  assert.equal(row.fingerprint, legacyFingerprint);
   // Same operation id and content replays; changed content conflicts.
   const replay = await f.create({ ...first });
   assert.equal(replay.id, saved.id); assert.equal(replay.replayed, true);
+  // Replay against a row as it was saved before the template change.
+  await f.admin("UPDATE bot_requests SET instruction=$1, fingerprint=$2 WHERE id=$3", [legacyInstruction, legacyFingerprint, saved.id]);
+  const legacyReplay = await f.create({ ...first });
+  assert.equal(legacyReplay.id, saved.id);
+  assert.equal(legacyReplay.replayed, true);
+  assert.equal((await f.admin("SELECT instruction FROM bot_requests WHERE id=$1", [saved.id])).rows[0].instruction, legacyInstruction);
   await assert.rejects(f.create({ ...first, overnight_note: "別の一言" }), is("request_id_conflict"));
   // Overnight rows do not take the one standard slot; standard keeps its one-per-connection rule.
   const standard = await f.create({ ...(await f.input({ source_id: f.tasks[1] })), request_mode: undefined, instruction: "通常の依頼" }, ON);
