@@ -1,4 +1,5 @@
 import Link from "next/link"
+import { axisTicks, TimelineAxis } from "@/components/common/TimelineControls"
 import { useId, useState, type CSSProperties } from "react"
 import { ArrowUpRight, ChevronRight, Clock3 } from "lucide-react"
 import { TaskStatusBadge } from "@/components/tasks/TaskStatusBadge"
@@ -25,26 +26,6 @@ function dateRange(start: string, end: string, days?: string[]) {
   const first = inView ? shortDate(start) : start.replaceAll("-", "/")
   const last = inView || sameYear ? shortDate(end) : end.replaceAll("-", "/")
   return start === end ? first : `${first}〜${last}`
-}
-
-// Give each tick the same width as the days it represents, including short months.
-function axisTicks(days: Date[]) {
-  const ticks = []
-  for (let index = 0; index < days.length;) {
-    const day = days[index]
-    const month = days.length > 31
-    let size = 1
-    if (month) size = new Date(day.getFullYear(), day.getMonth() + 1, 0).getDate()
-    else if (days.length > 14) {
-      // Merge February's short final interval so each label has at least five cells.
-      const remaining = days.length - index
-      size = remaining < 10 ? remaining : 5
-    }
-    const label = month ? `${day.getMonth() + 1}月` : size === 1 ? day.getDate() : `${day.getDate()}–${index + size}`
-    ticks.push({ index, size, label })
-    index += size
-  }
-  return ticks
 }
 
 export function MobileProjectTimeline({ projects, tasks, concentrations, ...props }: Props) {
@@ -76,14 +57,7 @@ export function MobileProjectTimeline({ projects, tasks, concentrations, ...prop
           <span className="inline-flex items-center gap-1"><span aria-hidden className="size-2 rounded-full bg-brand" />期限</span>
         </span>
       </div>
-      <div className="relative mt-2 flex text-center text-xs leading-5 text-text-secondary max-[374px]:tracking-tight">
-        {ticks.map(({ index, size, label }) => <span key={index} style={{ width: `${100 * size / days.length}%` }}
-          aria-current={todayIndex === index && size === 1 ? "date" : undefined}
-          className={`shrink-0 whitespace-nowrap ${size > 1 ? "border-l border-border-default" : ""} ${size === 1 && todayIndex === index ? "rounded bg-brand font-semibold text-brand-foreground" : ""}`}>
-          {label}
-        </span>)}
-        {todayIndex >= 0 && days.length > 14 && <span aria-current="date" aria-label="今日" className="absolute -bottom-1 h-1 w-1 -translate-x-1/2 rounded-full bg-brand" style={{ left: `${(todayIndex + 0.5) * 100 / days.length}%` }} />}
-      </div>
+      <TimelineAxis ticks={ticks} todayIndex={todayIndex} dayCount={days.length} />
     </div>
     {clusters.length > 0 && <div className="flex flex-wrap gap-x-3 gap-y-1 border-b border-border-default bg-status-pending/5 px-3 py-2 text-xs text-status-pending">
       {clusters.length <= 2 ? clusterLabels : <details className="w-full">

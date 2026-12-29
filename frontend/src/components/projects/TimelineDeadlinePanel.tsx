@@ -25,7 +25,16 @@ function DeadlineForm({ task, project, saving, error, message, today, onSave }: 
     <p className="text-sm text-text-secondary">現在の期限: {task.scheduled_at ? new Date(task.scheduled_at).toLocaleString("ja-JP") : "未設定"}</p>
     <form onSubmit={event => { event.preventDefault(); save(() => changeDeadlineDate(task.scheduled_at,date)) }}>
       <label className="block text-sm font-medium text-text-primary" htmlFor="timeline-deadline">期限の日付</label>
-      <input className="mt-2 block min-h-11 w-full min-w-0 rounded-lg border border-border-default bg-card px-3 text-base text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand" disabled={saving} id="timeline-deadline" onChange={event => setDate(event.target.value)} type="date" value={date} />
+      <div className="mt-2 flex w-full min-w-0 overflow-hidden rounded-lg border border-border-default bg-card focus-within:ring-2 focus-within:ring-brand">
+        <input
+          className="min-h-11 w-0 min-w-0 flex-1 appearance-none bg-transparent px-3 py-2.5 text-base leading-6 text-text-primary focus-visible:outline-none [&::-webkit-date-and-time-value]:text-left"
+          disabled={saving}
+          id="timeline-deadline"
+          onChange={event => setDate(event.target.value)}
+          type="date"
+          value={date}
+        />
+      </div>
       <p className="mt-2 text-xs leading-5 text-text-muted">日付を変えても時刻は保たれます。期限未設定からは端末の時刻で0:00になります。</p>
       <button className="action-primary mt-3 min-h-11" data-action="save-deadline" disabled={saving || date === (scheduledDay(task) ?? "")} type="submit">{saving ? "保存しています…" : "期限を保存"}</button>
     </form>

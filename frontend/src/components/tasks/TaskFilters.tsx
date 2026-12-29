@@ -73,6 +73,11 @@ export function TaskFilters({
 
   function hrefFor(key: string, value: string) {
     const params = new URLSearchParams(searchParams.toString())
+    // A create notice pins its task even when it falls outside the new filters.
+    if (!projectId) {
+      params.delete("created")
+      params.delete("status_mismatch")
+    }
 
     if (value) {
       params.set(key, value)

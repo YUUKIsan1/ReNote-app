@@ -12,7 +12,7 @@ const { build, stop } = req("esbuild")
 const { Window } = req("happy-dom")
 const dir = mkdtempSync(join(tmpdir(), "renote-task-list-sync-"))
 const mocks = {
-  "next/link": `import React from 'react';export default function Link({children,prefetch,onNavigate,replace,...props}){
+  "next/link": `import React from 'react';export default function Link({children,prefetch,onNavigate,replace,scroll,...props}){
     if(onNavigate) props.onClick=event=>{
       onNavigate(event)
       if(!event.defaultPrevented) globalThis.__taskSync.router[replace?'replace':'push'](props.href)
@@ -29,8 +29,6 @@ const mocks = {
   "@/components/projects/ProjectProgressSummary": `export const ProjectProgressSummary=()=>null;`,
   "@/components/common/ConfirmDialogProvider": `export const useConfirmDialog=()=>async()=>{globalThis.__taskSync.confirmCalls++;return globalThis.__taskSync.confirm};`,
   "@/components/projects/ProjectStatusOptionsContext": `export const useOptionalProjectStatusOptions=()=>null;`,
-  "@/components/tasks/TaskFilters": `export const TaskFilters=()=>null;`,
-  "@/components/tasks/WorkViewToggle": `export const WorkViewToggle=()=>null;`,
   "@/lib/last-visited": `export const recordEntityVisit=()=>{};export const dropVisitedEntity=()=>{};`,
   "@/lib/product-events": `export const trackProjectRevisited=()=>{};`,
   "@/lib/api/calendar": `export const fetchCalendar=async()=>{globalThis.__taskSync.calendarReads++;return globalThis.__taskSync.calendarData};export const chooseCalendarEventSlot=()=>{};export const respondToCalendarEvent=()=>{};export const updateCalendarEvent=async()=>{globalThis.__taskSync.calendarWrites++;return {}};`,
@@ -310,6 +308,91 @@ for (const [label, component, props] of [
     assert.match(f.list.textContent, /進行中/)
   })
 }
+
+test("タスク一覧の表示切替はフィルターを維持し、プロジェクト内ではタイムラインを追加しない", async t => {
+  const f = await fixture(t, WorkListSurface, {}, s => { s.params = new URLSearchParams("status=pending&project_id=12") })
+  const link = f.list.querySelector('a[href*="view=timeline"]')
+  assert.equal(link?.textContent, "タイムライン")
+  assert.equal(link.getAttribute("href"), "/tasks?status=pending&project_id=12&view=timeline")
+  f.state.params = new URLSearchParams(link.search)
+  await f.render()
+  assert.equal(f.list.querySelector('a[aria-current="page"]')?.textContent, "タイムライン")
+  assert.ok(f.list.querySelector('a[href="/tasks?status=pending&project_id=12"]'))
+  assert.ok(f.list.querySelector('a[href="/tasks?status=pending&project_id=12&view=board"]'))
+  const project = await fixture(t, WorkListSurface, { projectId: "12" }, s => s.params.set("view","timeline"))
+  assert.equal(project.list.querySelector('[aria-label="タスクのタイムライン"]'), null)
+  assert.match(project.list.textContent, /同期確認用Task/)
+})
+
+test("タスクタイムラインで作成直後に絞り込んだとき、条件外の新規タスクを残さない", async t => {
+  const f = await fixture(t, WorkListSurface, {}, s => {
+    s.params = new URLSearchParams("view=timeline&created=41&status_mismatch=41")
+  })
+  assert.ok(f.list.querySelector("#task-row-41"))
+  const status = f.list.querySelector('option[value="approved"]').closest("select")
+  await act(() => {
+    status.value = "approved"
+    status.dispatchEvent(new win.Event("change", { bubbles: true }))
+  })
+  assert.equal(f.state.paths.at(-1), "/tasks?view=timeline&status=approved")
+  f.state.params = new URL(f.state.paths.at(-1), "https://app.example").searchParams
+  f.state.api = async path => {
+    assert.equal(path, "/api/v1/tasks?status=approved")
+    return { tasks: [] }
+  }
+  await f.render()
+  assert.match(f.list.textContent, /条件に合うタスクはありません/)
+  assert.equal(f.list.querySelector("#task-row-41"), null)
+})
+
+test("タスクタイムラインは同日の期限を時刻順に表示し、未所属・期間外・未送信を区別する", async t => {
+  const today = new Date()
+  const at = hour => new Date(today.getFullYear(), today.getMonth(), today.getDate(), hour).toISOString()
+  const f = await fixture(t, WorkListSurface, {}, s => {
+    s.params = new URLSearchParams("view=timeline&delegation_type=other")
+    s.api = async path => {
+      assert.equal(path, "/api/v1/tasks?delegation_type=other")
+      s.reads++
+      const base = s.snapshotTask()
+      return { tasks: [
+        { ...base, scheduled_at: at(17) },
+        { ...base, id: "42", scheduled_at: at(9), project_id: "12", project_name: "準備", status: "approved" },
+        { ...base, id: "43", scheduled_at: at(-24 * 28) },
+        { ...base, id: "44", scheduled_at: at(24 * 21) },
+        { ...base, id: "pending-new", offline_pending: true },
+      ] }
+    }
+  })
+  const chart = f.list.querySelector('[aria-label="タスクのタイムライン"]')
+  assert.ok(chart?.querySelector('[aria-current="date"]'))
+  assert.deepEqual([...chart.querySelectorAll('a[id^="task-row-"]')].map(a => a.id), ["task-row-43","task-row-42","task-row-41","task-row-44"])
+  assert.match(chart.querySelector("#task-row-42").textContent, /準備/)
+  assert.match(chart.querySelector("#task-row-42").textContent, /完了/)
+  assert.match(chart.querySelector("#task-row-43").textContent, /期限切れ/)
+  assert.equal(chart.querySelector("#task-row-41").getAttribute("href"), "/tasks?view=timeline&delegation_type=other&task=41")
+  assert.match(chart.textContent, /送信待ち/)
+  assert.equal(chart.querySelector('a[href*="pending-new"]'), null)
+  const next = [...chart.querySelectorAll("button")].find(b => b.textContent === "次へ")
+  await act(() => next.click())
+  assert.equal(chart.querySelector('[aria-current="date"]'), null)
+  assert.equal(chart.querySelector("#task-row-44").closest("details"), null)
+  assert.equal(f.state.reads, 1)
+})
+
+test("タスクタイムラインは未所属のタスクの詳細で期限を保存・解除すると再配置する", async t => {
+  const f = await fixture(t, WorkListSurface, {}, s => s.params.set("view", "timeline"))
+  assert.match(f.list.textContent, /期限未設定/)
+  await f.open()
+  await editTaskField(f, 'input[aria-label="期限"]', "2026-11-25T20:00")
+  await f.save()
+  assert.doesNotMatch(f.list.textContent, /期限未設定/)
+  assert.match(f.list.querySelector("#task-row-41").textContent, /20:00/)
+  await editTaskField(f, 'input[aria-label="期限"]', "")
+  await f.save()
+  await f.dismiss()
+  assert.match(f.list.textContent, /期限未設定/)
+  assert.equal(f.state.metadataWrites.length, 2)
+})
 
 test("保存中に詳細がアンマウントされても、保存完了後に一覧を更新する", async t => {
   const f = await fixture(t)

@@ -16,6 +16,7 @@ import {
 } from "@/lib/tasks/created-task-list"
 import { TaskCreatedNotice } from "@/components/tasks/TaskCreatedNotice"
 import { TaskFilters } from "@/components/tasks/TaskFilters"
+import { TaskTimeline } from "@/components/tasks/TaskTimeline"
 import { TaskActionsMenu, TaskListItem } from "@/components/tasks/TaskListItem"
 import { useConfirmDialog } from "@/components/common/ConfirmDialogProvider"
 import { WorkBoardSurface } from "@/components/tasks/WorkBoardSurface"
@@ -91,7 +92,10 @@ export function WorkListSurface({ projectId, metadataLoading = false }: { projec
   const [loadedFilterKey, setLoadedFilterKey] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [actionError, setActionError] = useState<{ filterKey: string; message: string } | null>(null)
-  const view: WorkView = searchParams.get("view") === "board" ? "board" : searchParams.get("view") === "story" ? "story" : "list"
+  const requestedView = searchParams.get("view")
+  const view: WorkView = projectId
+    ? requestedView === "story" ? "story" : "list"
+    : requestedView === "board" || requestedView === "timeline" ? requestedView : "list"
   const createdTaskId = searchParams.get("created")
   const filters = useMemo(
     () => ({
@@ -119,6 +123,7 @@ export function WorkListSurface({ projectId, metadataLoading = false }: { projec
     [tasks],
   )
   const storyGroups = useMemo(() => {
+    if (view !== "story") return []
     const sorted = displayTasks
       .flatMap<ProjectStoryEvent>((task) => {
         if (task.status_events?.length) {
@@ -153,7 +158,7 @@ export function WorkListSurface({ projectId, metadataLoading = false }: { projec
     }
 
     return groups
-  }, [displayTasks])
+  }, [displayTasks, view])
   const createHref = projectId ? projectNewPath(projectId, "inbox") : "/tasks/new"
 
   function viewHref(nextView: WorkView) {
@@ -527,6 +532,10 @@ export function WorkListSurface({ projectId, metadataLoading = false }: { projec
           />
         )}
 
+        {view === "timeline" && (
+          <TaskTimeline tasks={loading || error ? [] : tasks} taskHref={taskPeekHref} highlightedId={createdTaskId} />
+        )}
+
         {!loading && !error && tasks.length > 0 && view === "board" && !projectId && (
           <WorkBoardSurface
             onTransition={handleBoardTransition}
@@ -561,20 +570,21 @@ export function WorkListSurface({ projectId, metadataLoading = false }: { projec
             タスク
           </h1>
           <p className="mt-2 max-w-2xl text-sm leading-6 text-text-secondary md:text-base">
-            プロジェクトをまたいで、いま手元のタスクを一覧で確認します。
+            {view === "timeline" ? "タスクを開くと期限を変更できます。" : "プロジェクトをまたいで、いま手元のタスクを一覧で確認します。"}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 sm:shrink-0 sm:flex-nowrap">
           <WorkViewToggle
             boardHref={viewHref("board")}
             label="すべてのタスクの表示形式"
             listHref={viewHref("list")}
+            timelineHref={viewHref("timeline")}
             view={view}
           />
           <Link
             href={createHref}
-            className="action-primary shrink-0"
+            className="action-primary shrink-0 sm:min-w-24"
           >
             <Plus aria-hidden className="h-4 w-4" />
             作成
