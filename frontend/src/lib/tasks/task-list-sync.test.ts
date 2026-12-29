@@ -5,6 +5,9 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { fileURLToPath } from "node:url"
+import { IDBFactory } from "fake-indexeddb"
+import { readCachedResponse, remember } from "../pwa/offline-views.ts"
+import { enqueueOutbox } from "../pwa/outbox.ts"
 
 const frontend = fileURLToPath(new URL("../../../", import.meta.url))
 const req = createRequire(join(frontend, "package.json"))
@@ -396,6 +399,44 @@ for (const filter of ["status=pending", "delegation_type=other"]) {
     assert.doesNotMatch(f.list.textContent, /作業を保存しました/)
   })
 }
+
+test("タスクタイムラインのキャッシュ復元時に移動済みと種別違いの送信待ちを行・件数に含めない", async t => {
+  const previous = globalThis.indexedDB
+  globalThis.indexedDB = new IDBFactory()
+  t.after(() => { globalThis.indexedDB = previous })
+  const owner = "fixture-owner"
+  const query = "project_id=12&delegation_type=code"
+  const path = `/api/v1/tasks?${query}`
+  const first = {
+    id: "41", title: "確認", project_id: "12", project_name: "準備", status: "pending",
+    delegation_type: "code", scheduled_at: new Date().toISOString(),
+  }
+  const second = { ...first, id: "42", title: "移動した作業" }
+  await remember(owner, path, { tasks: [first, second] })
+  await remember(owner, "/api/v1/tasks?project_id=13", {
+    tasks: [{ ...second, project_id: "13", project_name: "移動先" }],
+  })
+  await enqueueOutbox(owner, {
+    method: "POST", path: "/api/v1/tasks", idempotencyKey: crypto.randomUUID(),
+    body: JSON.stringify({ task: {
+      title: "別種別の作業", project_id: "12", delegation_type: "other", scheduled_at: first.scheduled_at,
+    } }),
+  })
+  const cached = await readCachedResponse(owner, path)
+  assert.ok(cached)
+  const f = await fixture(t, WorkListSurface, {}, s => {
+    s.params = new URLSearchParams(`view=timeline&${query}`)
+    s.api = async url => {
+      assert.equal(url, path)
+      return cached.data
+    }
+  })
+  const chart = f.list.querySelector('[aria-label="タスクのタイムライン"]')
+  assert.match(chart.querySelector("h2").textContent, /期間内 1件/)
+  assert.equal(chart.querySelector("h3 span:last-child").textContent, "1件")
+  assert.ok(chart.querySelector("#task-row-41"))
+  assert.doesNotMatch(chart.textContent, /移動した作業|移動先|別種別の作業|送信待ち/)
+})
 
 test("タスクタイムラインで送信待ちの所属先名が未取得でも未所属と表示しない", async t => {
   const f = await fixture(t, WorkListSurface, {}, s => {

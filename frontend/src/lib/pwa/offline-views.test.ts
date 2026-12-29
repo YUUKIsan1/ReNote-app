@@ -52,6 +52,43 @@ test("lists and opened details are owner scoped, searches and credentials are no
   assert.doesNotMatch(await rawCache(), /secret|credential|needle/)
 })
 
+test("a cached project list excludes a task moved to another project by a later read", async () => {
+  const from = "/api/v1/tasks?project_id=12"
+  const to = "/api/v1/tasks?project_id=13"
+  const staying = { ...task, project_id: "12", scheduled_at: "2026-12-29T00:00:00Z" }
+  const moving = { ...staying, id: "5" }
+  const moved = { ...moving, project_id: "13" }
+  await remember(owner, from, { tasks: [staying, moving] })
+  await remember(owner, to, { tasks: [moved] })
+  assert.deepEqual((await readCachedResponse(owner, from))?.data, { tasks: [staying] })
+  assert.deepEqual((await readCachedResponse(owner, to))?.data, { tasks: [moved] })
+})
+
+test("cached task filters use updated statuses and types, including queued transitions", async () => {
+  const path = "/api/v1/tasks?status=pending&delegation_type=code"
+  const first = { ...task, delegation_type: "code" }
+  const second = { ...first, id: "5" }
+  const third = { ...first, id: "6" }
+  await remember(owner, path, { tasks: [first, second, third] })
+  await remember(owner, "/api/v1/tasks", { tasks: [
+    first, { ...second, status: "approved" }, { ...third, delegation_type: "other" },
+  ] })
+  assert.deepEqual((await readCachedResponse(owner, path))?.data, { tasks: [first] })
+  await queuePatch(owner, transition("in_progress"), first)
+  assert.deepEqual((await readCachedResponse(owner, path))?.data, { tasks: [] })
+})
+
+test("queued task creations must match every active list filter", async () => {
+  const path = "/api/v1/tasks?project_id=12&status=pending&delegation_type=code"
+  await remember(owner, path, { tasks: [] })
+  const match = { title: "Match", project_id: "12", delegation_type: "code" }
+  for (const input of [match, { ...match, project_id: "13" }, { ...match, status: "approved" }, { ...match, delegation_type: "other" }]) {
+    await enqueueOutbox(owner, { method: "POST", path: "/api/v1/tasks", body: JSON.stringify({ task: input }), idempotencyKey: crypto.randomUUID() })
+  }
+  const cached = await readViews(owner, "tasks", path)
+  assert.deepEqual(cached.results.map(row => [row.project_id, row.status, row.delegation_type, row.offline_pending]), [["12", "pending", "code", true]])
+})
+
 test("timeline deadline acknowledgements only change the date of an existing matching task", async () => {
   const detail = { ...task, project_id: "6", description: "Task details", scheduled_at: null }
   const scheduled_at = "2027-01-02T03:04:05.123Z"

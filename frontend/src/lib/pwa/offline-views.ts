@@ -312,6 +312,11 @@ export async function readViews(owner: string, kind: Kind, path?: string) {
     const pending = id ? [] : items.filter(i => i.path === "/api/v1/" + kind && i.method === "POST")
       .map(i => queuedCreation(i, kind)).reverse()
     const results = [...pending, ...visible].filter(r => {
+      // A cached list holds IDs. A newer read or a queued change can move a row out of its filters.
+      if (kind === "tasks" && !id) {
+        return ["project_id", "status", "delegation_type"].every(key =>
+          !query.has(key) || String(r[key] ?? "") === query.get(key))
+      }
       if (kind !== "journal_entries" && !r.offline_pending) return true
       const date = String(r.entry_date)
       return (!query.has("date") || date === query.get("date")) && (!query.has("from") || date >= query.get("from")!)
