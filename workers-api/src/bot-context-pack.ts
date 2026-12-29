@@ -1,4 +1,4 @@
-import { readOvernightNote } from "../../shared/bot-overnight.ts";
+import { splitOvernightInstruction } from "../../shared/bot-overnight.ts";
 import { inspectReferenceLines, stripReferenceLines } from "../../shared/bot-references.ts";
 import type { PoolClient } from "pg";
 import { z } from "zod";
@@ -33,12 +33,9 @@ function wordsFor(text: string): string[] {
 
 function termsFor(title: string, instruction: string, mode: string | null): string[] {
   // A redo can quote an overnight template even when its own deadline mode changed.
-  // Both stored template versions have the same heading. Keep all preceding corrections.
-  const template = instruction.startsWith("やり直し：")
-    ? instruction.search(/^【朝までの制作パック】/m)
-    : mode === "overnight" ? 0 : -1;
-  const prompt = template < 0 ? instruction : instruction.slice(0, template);
-  const note = template < 0 ? "" : readOvernightNote(instruction.slice(template));
+  const parts = mode === "overnight" || instruction.startsWith("やり直し：") ? splitOvernightInstruction(instruction) : null;
+  const prompt = parts?.corrections ?? instruction;
+  const note = parts?.note ?? "";
   const groups = [prompt.replace(/^やり直し：/gm, ""), note, title].map(wordsFor);
   // Reserve a term per source so a long correction cannot displace the note or title.
   const first = groups.flatMap(words => words.slice(0, 1));

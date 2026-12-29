@@ -151,6 +151,10 @@ test("received completed requests expose results, pending keeps its original sha
         if (sql.includes("FROM pg_attribute")) return { rows: [{ ready:false, references_ready:true }] };
         assert.match(sql, /user_id=\$1::bigint AND connection_id=\$2::uuid/);
         assert.match(sql, /NOT d.protection_enabled AND d.closed_at IS NULL/);
+        if (view === "completed") {
+          assert.match(sql, /result\.closed_at IS NULL/);
+          assert.match(sql, /result\.project_id IS NOT DISTINCT FROM bot_requests\.project_id/);
+        }
         assert.deepEqual(params.slice(0, 3), ["7", session.connectionId, view]);
         return { rows };
       } };

@@ -512,6 +512,7 @@ test("bot request tools stay hidden unless the dedicated flag and scope are both
   assert.deepEqual(await names(enabled.env, enabled.run), ["list_tasks", "list_bot_requests", "create_document_draft"]);
   const requestTool=(await message(await handleBotMcp(rpc("tools/list"),enabled.env,enabled.run))).result.tools.find(tool=>tool.name==="list_bot_requests");
   assert.match(requestTool.description, /受信.*view=completed.*result_id.*result_status/);
+  assert.match(requestTool.description, /移動.*閉鎖.*保護/);
   assert.match(requestTool.description, /result_statusは依頼完了時点の値/);
   assert.match(requestTool.description,/Task本文は目的・判断\/問題\/成果・作成時の説明だけ/);
   assert.match(requestTool.description,/関連資料は含まない/);

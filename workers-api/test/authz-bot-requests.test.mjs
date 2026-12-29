@@ -1612,12 +1612,19 @@ test("reply results require a live owned document and the original grant, even i
   const other = await f.user("reply_other");
   await f.client.query("RESET ROLE");
   const project = await seedProject(f.client, other.id);
+  const sameOwner = await seedProject(f.client, f.userId, "Another project");
   await f.client.query(`SET ROLE ${f.role}`);
+  await f.admin("UPDATE documents SET project_id=$1 WHERE id=$2", [sameOwner, f.documentId]);
+  assert.equal((await read()).reply_to_result_id, null);
   await f.admin("UPDATE documents SET project_id=$1 WHERE id=$2", [project, f.documentId]);
   assert.equal((await read()).reply_to_result_id, null);
   await f.admin("UPDATE documents SET user_id=$1 WHERE id=$2", [other.id, f.documentId]);
   assert.equal((await read()).reply_to_result_id, null);
   await f.admin("UPDATE documents SET user_id=$1, project_id=NULL WHERE id=$2", [f.userId, f.documentId]);
+  assert.equal((await read()).reply_to_result_id, null);
+  await f.admin("UPDATE documents SET project_id=$1,closed_at=now() WHERE id=$2", [f.projectId, f.documentId]);
+  assert.equal((await read()).reply_to_result_id, null);
+  await f.admin("UPDATE documents SET closed_at=NULL WHERE id=$1", [f.documentId]);
   assert.equal((await read()).reply_to_result_id, f.documentId);
   await f.admin("DELETE FROM bot_requests WHERE id=$1", [root.id]);
   assert.equal((await read()).reply_to_result_id, null);
@@ -1637,6 +1644,10 @@ test("reply results require a live owned document and the original grant, even i
   assert.equal((await read()).reply_to_result_id, null);
   await f.admin("DELETE FROM bot_requests WHERE id=$1", [root.id]);
   await replace(f.connectionId);
+  assert.equal((await read()).reply_to_result_id, f.documentId);
+  await f.admin("UPDATE documents SET protection_enabled=true,excerpt='',excerpt_ciphertext='SECRET',protection_key_version=1,protected_at=now() WHERE id=$1", [f.documentId]);
+  assert.equal((await read()).reply_to_result_id, null);
+  await f.admin("UPDATE documents SET protection_enabled=false,excerpt_ciphertext=NULL,protection_key_version=NULL,protected_at=NULL WHERE id=$1", [f.documentId]);
   assert.equal((await read()).reply_to_result_id, f.documentId);
   await f.admin("DELETE FROM documents WHERE id=$1", [f.documentId]);
   assert.equal((await read()).reply_to_result_id, null);
@@ -1764,4 +1775,62 @@ test("content protection keeps only titles visible without fresh TOTP", {skip:!a
   assert.equal(await taskCopy(),"edited");
   const cleared = await c.query("SELECT excerpt_ciphertext,memo_text_ciphertext FROM documents,memos WHERE documents.id=$1 AND memos.id=$2",[id,mid]);
   assert.deepEqual(cleared.rows[0],{excerpt_ciphertext:null,memo_text_ciphertext:null});
+});
+
+test("document history and conversation retain only the request across a project boundary", {skip: !authzDbUrl()}, async t => {
+  const f = await fixture(t);
+  const source = {source_kind:"document", source_id:f.documentId};
+  const root = await f.create(await f.input(source));
+  const {write_request_id} = (await f.admin("SELECT write_request_id FROM bot_requests WHERE id=$1", [root.id])).rows[0];
+  const draft = await linked(f, "create_document_draft", {
+    request_id:write_request_id, bot_request_id:root.id, project_id:f.projectId, title:"結果", body:"元の本文",
+  });
+  const check = async visible => {
+    const conversation = await readBrowserBotConversation(f.client, f.session, root.id);
+    for (const page of [await listBrowserBotRequests(f.client, f.session, source, true), await f.list(), conversation]) {
+      assert.deepEqual(page.requests.map(r => [r.id, r.result_id]), [[root.id, visible ? draft.id : null]]);
+    }
+    const [result] = conversation.requests;
+    assert.equal(result.result_available, visible);
+    if (!visible) {
+      assert.equal(result.result_title, null);
+      assert.equal(result.result_text, null);
+      assert.ok(!result.result_text_truncated);
+    }
+  };
+  await check(true);
+  await f.admin("UPDATE documents SET project_id=NULL,title='別の題名',excerpt='別の本文' WHERE id=$1", [draft.id]);
+  await check(false);
+  await f.admin("UPDATE documents SET project_id=NULL WHERE id=$1", [f.documentId]);
+  await check(true);
+  await f.admin("UPDATE documents SET closed_at=now() WHERE id=$1", [f.documentId]);
+  await check(false);
+});
+
+test("sent and received references and linked replays respect draft movement, closure and protection", {skip: !authzDbUrl()}, async t => {
+  const f = await museSenderFixture(t, "renote_prod_workers_writer");
+  await bindAssigneeRoute(f.client, f.session, {slot:"muse", connection_id:f.muse}, {muse:true});
+  const saved = await f.send(f.request);
+  const [pending] = (await f.read(f.receiver, "received", "pending")).items;
+  const args = {request_id:pending.write_request_id, project_id:pending.project_id, title:"結果", body:"本文", bot_request_id:saved.id};
+  const write = () => useBotConnection(f.client, f.receiver, f.receiver.scopes, (actor,db) =>
+    runBotWrite(db, actor, "create_document_draft", args, crypto.randomUUID(), new AbortController().signal, undefined, {botRequestsEnabled:true,assigneesEnabled:true}));
+  const draft = await write();
+  const check = async visible => {
+    assert.deepEqual((await f.read(f.sender,"sent")).items.map(r => r.result_id), visible ? [draft.id] : []);
+    assert.deepEqual((await f.read(f.receiver,"received")).items.map(r => r.result_id), [visible ? draft.id : null]);
+    if (visible) assert.equal((await write()).id, draft.id);
+    else await assert.rejects(write(), isWrite("target_unavailable"));
+  };
+  await check(true);
+  const destination = (await f.admin(`INSERT INTO projects(user_id,name,last_activity_at,created_at,updated_at)
+    VALUES ($1,'移動先',now(),now(),now()) RETURNING id::text`, [f.userId])).rows[0].id;
+  await f.admin("UPDATE documents SET project_id=$1 WHERE id=$2", [destination,draft.id]);
+  await check(false);
+  await f.admin("UPDATE documents SET project_id=$1,closed_at=now() WHERE id=$2", [f.projectId,draft.id]);
+  await check(false);
+  await f.admin("UPDATE documents SET closed_at=NULL WHERE id=$1", [draft.id]);
+  await check(true);
+  await f.admin("UPDATE documents SET protection_enabled=true,excerpt='',excerpt_ciphertext='SECRET',protection_key_version=1,protected_at=now() WHERE id=$1", [draft.id]);
+  await check(false);
 });

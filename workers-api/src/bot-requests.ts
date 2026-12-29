@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { MAX_REFERENCE_DOCUMENTS, inspectReferenceLines, referenceLine, type InstructionReference } from "../../shared/bot-references.ts";
-import { appendOvernightNote } from "../../shared/bot-overnight.ts";
+import { appendOvernightNote, LEGACY_OVERNIGHT_INSTRUCTION, OVERNIGHT_INSTRUCTION } from "../../shared/bot-overnight.ts";
 import type { PoolClient } from "pg";
 import { AuthenticationError } from "./auth.ts";
 import { accountContext } from "./bot-connections.ts";
@@ -70,27 +70,11 @@ export function botRequestOvernightEnabled(env: { BOT_REQUEST_OVERNIGHT_ENABLED?
 }
 export const OVERNIGHT_QUEUE_LIMIT = 10;
 export const OVERNIGHT_NOTE_MAX_CHARS = 500;
-// Freeze the complete v1 input to the fingerprint, even when the current instructions change.
-const overnightFingerprintTemplate = [
-  "【朝までの制作パック】この対象（添付の本文）をもとに、次をDocument下書き1件にまとめてください。",
-  "1. ネタ案を3つ（各1行＋狙い）",
-  "2. いちばん良い案の台本（冒頭3秒のフック／本編／締め）",
-  "3. キャプション案を2つ、ハッシュタグ10個以内",
-  "4. 撮影リスト（カット・画角・小物・秒数の表）。ショットリストのシートがあれば行も追加",
-  "最初に get_style_note が使えるなら読み、口調とNGを守ってください。学びは許可済みの append_document_section でスタイルノートに「Botの学び（提案）」として追記し、上書きしないでください。使えないtoolは飛ばし、公開・承認はしないでください。",
-].join("\n");
+export { OVERNIGHT_INSTRUCTION };
 function overnightFingerprintInstruction(note?: string): string {
-  return note ? overnightFingerprintTemplate + "\n\n本人の一言：\n" + note : overnightFingerprintTemplate;
+  return appendOvernightNote(LEGACY_OVERNIGHT_INSTRUCTION, note);
 }
 
-export const OVERNIGHT_INSTRUCTION = [
-  "【朝までの制作パック】この対象（添付の本文）をもとに、次をDocument下書き1件にまとめてください。",
-  "1. ネタ案を3つ（各1行＋狙い）",
-  "2. いちばん良い案の台本（冒頭3秒のフック／本編／締め）",
-  "3. キャプション案を2つ、ハッシュタグ10個以内",
-  "4. 撮影リスト（カット・画角・小物・秒数の表）。ショットリストのシートがあれば行も追加",
-  "本人の一言や修正指示の参照範囲を優先し、許可範囲内でのみ、使える場合は get_style_note で口調とNGを確認してください。学びの追記も許可範囲内でのみ append_document_section で「Botの学び（提案）」として行い、上書きや公開・承認はしないでください。",
-].join("\n");
 export function overnightInstruction(note?: string): string {
   return appendOvernightNote(OVERNIGHT_INSTRUCTION, note);
 }
@@ -317,7 +301,7 @@ export async function saveOwnerBotRequest(client: Client, owner: { userId: strin
        ${input.source_kind === "task" ? "s.status" : "s.publication_status AS status"},
        s.xmin::text||':'||to_char(s.updated_at,${stamp})||'Z' AS version
        FROM ${table} s WHERE s.id=$1::bigint AND s.user_id=$2::bigint
-       ${input.source_kind === "document" ? "AND NOT s.protection_enabled" : ""}
+       ${input.source_kind === "document" ? "AND NOT s.protection_enabled AND s.closed_at IS NULL" : ""}
        AND s.project_id IS NOT DISTINCT FROM $3::bigint FOR SHARE`, [input.source_id,userId,projectId,input.include_source_text],
     );
     if (!source.rows[0]) throw new BotRequestError("target_unavailable");
@@ -442,14 +426,17 @@ export async function saveOwnerBotRequest(client: Client, owner: { userId: strin
     }
 }
 
-// Keep the request even when its result no longer belongs in this task's history.
-// Older drafts may have no source_task_id, so resolve the current task from the request.
+// Resolve both current projects from the request, even for older drafts without source_task_id.
+// Hide unavailable drafts without dropping the request itself.
 export const HISTORY_DRAFT_JOIN = `LEFT JOIN documents d ON r.state='completed' AND r.operation='create_document_draft'
   AND d.id=r.result_id AND d.user_id=r.user_id AND d.closed_at IS NULL AND NOT d.protection_enabled
-  AND (r.source_kind<>'task' OR EXISTS (
+  AND ((r.source_kind='task' AND EXISTS (
     SELECT 1 FROM tasks t WHERE t.id=r.source_task_id AND t.user_id=r.user_id
       AND d.project_id IS NOT DISTINCT FROM t.project_id
-  ))`;
+  )) OR (r.source_kind='document' AND EXISTS (
+    SELECT 1 FROM documents src WHERE src.id=r.source_document_id AND src.user_id=r.user_id
+      AND src.closed_at IS NULL AND NOT src.protection_enabled AND d.project_id IS NOT DISTINCT FROM src.project_id
+  )))`;
 
 const HISTORY = `r.id::text,r.source_kind,coalesce(r.source_task_id,r.source_document_id)::text AS source_id,r.operation,r.state,r.target_status,r.created_at,r.expires_at,r.instruction,
   CASE WHEN r.operation='create_document_draft' THEN d.id ELSE r.result_id END::text AS result_id,r.result_status,r.connection_id::text,
@@ -643,7 +630,7 @@ export async function previewBrowserBotRequest(client: Client, session: Authenti
          ${attachmentBytesSql(raw.source_kind)} AS task_body_attachment_bytes,
          ${raw.source_kind === "task" ? "s.status" : "s.publication_status"} AS status
        FROM ${table} s WHERE s.id=$1::bigint AND s.user_id=$2::bigint
-         ${raw.source_kind === "document" ? "AND NOT s.protection_enabled" : ""}
+         ${raw.source_kind === "document" ? "AND NOT s.protection_enabled AND s.closed_at IS NULL" : ""}
          AND (s.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.id=s.project_id AND p.user_id=s.user_id))`,
       [raw.source_id, userId],
     );
@@ -743,12 +730,17 @@ export interface BotRequestPage {
 }
 const ownedDraftResult = (request: "bot_requests" | "parent") => `EXISTS(SELECT 1 FROM documents result
   WHERE NOT result.protection_enabled AND result.id=${request}.result_id AND result.user_id=${request}.user_id
+  AND result.closed_at IS NULL AND result.project_id IS NOT DISTINCT FROM ${request}.project_id
   AND (result.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.id=result.project_id AND p.user_id=${request}.user_id)))`;
 
 // Resolve only the direct parent, in the same snapshot and under the same grant as the page.
 const replyResult = `(SELECT parent.result_id::text FROM bot_requests parent
   WHERE parent.id=bot_requests.reply_to_request_id
     AND parent.user_id=bot_requests.user_id AND parent.connection_id=bot_requests.connection_id
+    AND parent.supabase_subject=bot_requests.supabase_subject
+    AND parent.project_id IS NOT DISTINCT FROM bot_requests.project_id
+    AND parent.source_task_id IS NOT DISTINCT FROM bot_requests.source_task_id
+    AND parent.source_document_id IS NOT DISTINCT FROM bot_requests.source_document_id
     AND parent.operation='create_document_draft' AND parent.state='completed'
     AND ${ownedDraftResult("parent")}) AS reply_to_result_id,`;
 
@@ -805,7 +797,7 @@ export async function queryBotRequests(
          OR ($3::text='completed' AND state='completed'))
        AND ((source_kind='task' AND EXISTS(SELECT 1 FROM tasks t WHERE t.id=source_task_id AND t.user_id=bot_requests.user_id
             AND t.project_id IS NOT DISTINCT FROM bot_requests.project_id))
-         OR (source_kind='document' AND EXISTS(SELECT 1 FROM documents d WHERE d.id=source_document_id AND d.user_id=bot_requests.user_id AND NOT d.protection_enabled
+         OR (source_kind='document' AND EXISTS(SELECT 1 FROM documents d WHERE d.id=source_document_id AND d.user_id=bot_requests.user_id AND NOT d.protection_enabled AND d.closed_at IS NULL
             AND d.project_id IS NOT DISTINCT FROM bot_requests.project_id)))
        AND (project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.id=bot_requests.project_id AND p.user_id=bot_requests.user_id))
        AND ($4::timestamptz IS NULL OR ${overnight ? "(created_at,id) > ($4::timestamptz,$5::uuid)" : "(created_at,id) < ($4::timestamptz,$5::uuid)"})
@@ -873,7 +865,7 @@ export function readBrowserBotConversation(client: Client, session: Authenticate
       (char_length(d.excerpt)>2000) AS result_text_truncated
       FROM bot_requests r ${HISTORY_DRAFT_JOIN}
       LEFT JOIN tasks t ON r.state='completed' AND r.operation='set_task_status'
-        AND t.id=r.result_id AND t.user_id=r.user_id
+        AND t.id=r.result_id AND t.user_id=r.user_id AND t.project_id IS NOT DISTINCT FROM r.project_id
       WHERE r.user_id=$1::bigint AND r.supabase_subject=$2::uuid AND coalesce(r.conversation_id,r.id)=$3::uuid
       ORDER BY r.created_at DESC,r.id DESC LIMIT 51`, [userId,session.subject,conversationId]);
     if (!result.rows.length) throw new BotRequestError("reply_unavailable");

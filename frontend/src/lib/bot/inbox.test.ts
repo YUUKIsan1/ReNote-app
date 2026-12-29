@@ -33,6 +33,8 @@ test("redo note is 1–500 trimmed code points; bodies match the Worker schema",
   assert.equal(reviewNoteValid("あ".repeat(501)), false)
   assert.deepEqual(redoBody("  短く ", "op"), { decision: "redo", note: "短く", client_operation_id: "op" })
   assert.deepEqual(acceptedBody(item("a", "2026-12-02T19:00:00Z", { status: "pending", version: "1:v" }), "op"), { decision: "accepted", client_operation_id: "op", expected_task_version: "1:v" })
+  const hidden = { ...item("a", "2026-12-02T19:00:00Z", { status: "pending", version: "1:v" }), result_href: null }
+  assert.deepEqual(acceptedBody(hidden, "op"), { decision: "accepted", client_operation_id: "op" })
   assert.deepEqual(acceptedBody(item("a", "2026-12-02T19:00:00Z"), "op"), { decision: "accepted", client_operation_id: "op" })
 })
 

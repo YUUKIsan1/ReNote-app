@@ -213,7 +213,7 @@ test("document markdown uses the manual body fallback when the excerpt is empty"
   const manual = {
     async query(text) {
       if (text.includes("FROM documents d")) {
-        return { rows: [documentRow({ id: 21, source_task_id: null, joined_project_name: null, joined_task_title: null })] };
+        return { rows: [documentRow({ id: 21, source_task_id: null, joined_task_id: null, joined_project_name: null, joined_task_title: null })] };
       }
       return { rows: [] };
     },
@@ -360,4 +360,19 @@ test("documents missing the optional content format remain regular pages",async(
  const payload=await new PostgresProjectReader(client,"7").getDocument("20");
  assert.equal(payload.document.content_format,"page");
  assert.match(client.calls[0].text,/to_jsonb\(d\)->>'content_format'/);
+});
+
+test("document reads and Markdown only expose a task joined in the current project", async () => {
+  const stale = documentRow({source_task_id: 10, joined_task_id: null, joined_task_title: null});
+  const client = clientWith([[stale], [stale], [stale]]);
+  const reader = new PostgresProjectReader(client, "7");
+  assert.equal((await reader.listDocuments({paginate:false})).documents[0].source_task,null);
+  assert.equal((await reader.getDocument("20")).document.source_task,null);
+  const {markdown} = await reader.getDocumentMarkdown("20");
+  assert.match(markdown,/source_task_id: null/);
+  assert.match(markdown,/source_task_title: null/);
+  for (const {text} of client.calls) {
+    assert.match(text,/t\.project_id IS NOT DISTINCT FROM d\.project_id/);
+    assert.match(text,/t\.id AS joined_task_id/);
+  }
 });

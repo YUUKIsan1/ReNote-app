@@ -281,14 +281,15 @@ export async function runBotWrite(
     if (!receipt && linkedRequest && !linkedRequest.actionable) throw new BotWriteError("request_expired");
     // Lock the project before its source task, matching task moves and deletion.
     if ("title" in input && input.project_id) await ownedProject(client, session, input.project_id);
-    if (!receipt && linkedRequest) {
+    if (linkedRequest && (!receipt || "title" in input)) {
       const sourceId = linkedRequest.source_kind === "task" ? linkedRequest.source_task_id : linkedRequest.source_document_id;
       const table = linkedRequest.source_kind === "task" ? "tasks" : "documents";
       const live = await client.query(
         `SELECT 1 FROM ${table} s WHERE s.id=$1::bigint AND s.user_id=$2::bigint
            AND s.project_id IS NOT DISTINCT FROM $3::bigint
+           ${table === "documents" ? "AND NOT s.protection_enabled AND s.closed_at IS NULL" : ""}
            AND ($3::bigint IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.id=$3::bigint AND p.user_id=$2::bigint))
-           ${"title" in input && table === "tasks" ? "FOR SHARE OF s" : ""}`,
+           ${"title" in input ? "FOR SHARE OF s" : ""}`,
         [sourceId, session.userId, linkedRequest.project_id],
       );
       if (!live.rows[0]) throw new BotWriteError("request_unavailable");
@@ -301,7 +302,8 @@ export async function runBotWrite(
         deniedTarget = { type: "document", id: receipt.id };
         const target = await client.query(
           `SELECT id FROM documents WHERE id=$1::bigint AND user_id=$2::bigint
-          AND project_id IS NOT DISTINCT FROM $3::bigint FOR SHARE`,
+          AND project_id IS NOT DISTINCT FROM $3::bigint
+          ${linkedRequest ? "AND NOT protection_enabled AND closed_at IS NULL" : ""} FOR SHARE`,
           [receipt.id, session.userId, input.project_id ?? null],
         );
         if (!target.rows[0]) throw new BotWriteError("target_unavailable");

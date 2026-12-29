@@ -1,4 +1,4 @@
-import { readOvernightNote } from "../../../../shared/bot-overnight.ts"
+import { splitOvernightInstruction } from "../../../../shared/bot-overnight.ts"
 import { inspectReferenceLines } from "../../../../shared/bot-references.ts"
 import { botDeadlineErrorMessage } from "../../../../shared/bot-deadline.ts"
 export { formatBotDeadlineJst, botDeadlineErrorMessage } from "../../../../shared/bot-deadline.ts"
@@ -25,23 +25,17 @@ export type ConversationTurn = {
 export function reissueDraft(turn: ConversationTurn) {
   const { text, needsEdit } = inspectReferenceLines(turn.instruction ?? "")
   const prefix = "やり直し："
-  const heading = "【朝までの制作パック】"
   const redo = text.startsWith(prefix)
-  let note = text
+  const parts = redo || turn.request_mode === "overnight" ? splitOvernightInstruction(text) : null
+  const note = parts ? [parts.corrections, parts.note].filter(Boolean).join("\n\n") : text
   let incomplete = !text.trim()
   if (redo) {
     const separator = text.indexOf("\n\n")
     // Older saves stopped just before a Unicode character would cross 4096 bytes.
     incomplete = separator < 0 || !text.slice(prefix.length, separator).trim() || !text.slice(separator + 2).trim()
       || new TextEncoder().encode(text).length > 4096 - 4
-    const template = text.indexOf("\n\n" + heading)
-    if (template >= 0) {
-      note = [text.slice(0, template), readOvernightNote(text.slice(template))].filter(Boolean).join("\n\n")
-    }
-  } else if (turn.request_mode === "overnight") {
-    const original = readOvernightNote(text)
-    if (original || text.startsWith(heading)) note = original
-    else incomplete = true
+  } else if (turn.request_mode === "overnight" && !parts) {
+    incomplete = true
   }
   return { text, note, redo, incomplete, needsEdit: needsEdit || turn.reference_needs_edit }
 }

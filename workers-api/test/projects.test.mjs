@@ -161,10 +161,12 @@ test("inbox groups tasks, binds current-user production, and omits status events
   assert.match(client.calls[1].text, /ORDER BY t\.board_position ASC, t\.created_at DESC/);
   assert.doesNotMatch(client.calls.map((call) => call.text).join("\n"), /task_status_events/);
   assert.deepEqual(client.calls[2].values, ["7", "1"]);
-  assert.match(client.calls[2].text, /documents\.user_id = \$1/);
-  assert.match(client.calls[2].text, /documents\.publication_status = 'published'/);
-  assert.match(client.calls[2].text, /documents\.document_kind = 'post'/);
-  assert.match(client.calls[2].text, /tasks\.status IN \('waiting_approval', 'revising'\)/);
+  assert.match(client.calls[2].text, /FROM documents d LEFT JOIN tasks t ON t\.id = d\.source_task_id AND t\.user_id = d\.user_id/);
+  assert.match(client.calls[2].text, /t\.project_id IS NOT DISTINCT FROM d\.project_id/);
+  assert.match(client.calls[2].text, /WHERE d\.user_id = \$1 AND d\.project_id = \$2/);
+  assert.match(client.calls[2].text, /d\.publication_status = 'published'/);
+  assert.match(client.calls[2].text, /d\.document_kind = 'post'/);
+  assert.match(client.calls[2].text, /t\.status IN \('waiting_approval', 'revising'\)/);
   assert.deepEqual(Object.keys(payload.project), [
     "id", "name", "outcome", "board_settings", "role", "can_manage_invite", "status_options",
   ]);

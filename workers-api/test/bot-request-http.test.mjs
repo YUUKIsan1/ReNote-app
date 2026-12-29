@@ -688,3 +688,34 @@ for (const mode of [undefined,"overnight","redo"]) test(`reference restrictions 
   assert.ok(state.stored.instruction.includes(restriction));
   assert.equal(state.sends,0);
 });
+
+test("acceptance rechecks the saved project and locks the still-visible draft before approving", async () => {
+  const { reviewBrowserBotRequest } = await import("../src/bot-inbox.ts");
+  const id = crypto.randomUUID(), version = "1:2026-12-01T00:00:00.000000Z";
+  let recorded = false;
+  const db = { async query(sql, params) {
+    if (sql.includes("FROM users")) return {rows:[{id:"42"}]};
+    if (sql.includes("pg_attribute")) return {rows:[{ready:true,assignee:true}]};
+    if (sql.includes("FROM bot_requests r")) return {rows:[{id,operation:"create_document_draft",state:"completed",recent:true,
+      source_kind:"task",source_id:"3",project_id:"4",result_id:"5"}]};
+    if (sql.includes("FROM projects")) return {rows:[{id:"4"}]};
+    if (sql.includes("FROM tasks t")) {
+      assert.match(sql,/t\.project_id IS NOT DISTINCT FROM \$3::bigint/);
+      assert.match(sql,/d\.project_id IS NOT DISTINCT FROM t\.project_id/);
+      assert.match(sql,/d\.closed_at IS NULL AND NOT d\.protection_enabled/);
+      assert.match(sql,/FOR UPDATE OF t FOR SHARE OF d/);
+      assert.deepEqual(params,["3","42","4","5"]);
+      return {rows:[]};
+    }
+    if (sql.includes("UPDATE bot_requests SET owner_review")) {
+      recorded = true;
+      return {rows:[{owner_reviewed_at:new Date()}]};
+    }
+    assert.doesNotMatch(sql,/UPDATE tasks|INSERT INTO (task_status_events|product_events)/);
+    return {rows:[]};
+  }};
+  const result = await reviewBrowserBotRequest(db,{kind:"browser",subject:crypto.randomUUID()},id,
+    {decision:"accepted",client_operation_id:crypto.randomUUID(),expected_task_version:version},{overnight:false,canNotify:()=>false});
+  assert.equal(result.task_update,"skipped");
+  assert.ok(recorded);
+});

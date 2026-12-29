@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { setPostsEnabled } from "../../../test/posts-flag.ts"
+import { appendOvernightNote, LEGACY_OVERNIGHT_INSTRUCTION, OVERNIGHT_INSTRUCTION } from "../../../../shared/bot-overnight.ts"
 import { completionDeadline, localDeadlineValue } from "../../lib/bot/conversations.ts"
 import { botRequestKeepsTaskOpen, botRequestSourceFromLocation } from "../../lib/bot/request-source.ts"
 import { after, test, type TestContext } from "node:test"
@@ -722,9 +723,9 @@ test("a follow-up does not switch Bots when the original connection is no longer
   } finally { await ui.close() }
 })
 
-test("reopening a conversation hides a moved, closed or protected draft while preserving the request", async t => {
+for (const source of ["task", "document"]) test(`reopening a ${source} conversation hides a moved, closed or protected draft while preserving the request`, async t => {
   setupConversation(t)
-  const turn = item("元の依頼", { conversation_id: requestId, state: "completed", result_available: true,
+  const turn = item("元の依頼", { conversation_id: requestId, source_kind: source, source_href: `/${source}s/1`, state: "completed", result_available: true,
     result_title: "元の題名", result_text: "元の本文", result_href: "/documents/99" })
   const ui = await mount(dock(), { conversations: true, holdThreadA: true, threadRows: [turn] })
   const open = async () => {
@@ -742,7 +743,7 @@ test("reopening a conversation hides a moved, closed or protected draft while pr
     await ui.releaseA()
     assert.match(ui.container.textContent!, /元の本文/)
     assert.ok(ui.container.querySelector('a[href="/documents/99"]'))
-    for (const reason of ["下書きの移動", "タスクの移動", "閉鎖", "保護"]) {
+    for (const reason of ["下書きの移動", "依頼元の移動", "閉鎖", "保護"]) {
       await ui.click("履歴一覧に戻る")
       Object.assign(turn, { instruction: reason, result_available: false, result_href: null, result_text: "別の本文" })
       await open()
@@ -1769,9 +1770,12 @@ const correction = "やり直し：短く。前稿以外は読まない"
 const clippedPrefix = correction + "\n\n"
 const clipped = clippedPrefix + "x".repeat(4093 - new TextEncoder().encode(clippedPrefix).length)
 for (const [scenario, stored, expected, missingMode] of [
-  ["overnight", "制作パック\n\n本人の一言：\n" + originalNote, originalNote],
+  ["overnight", appendOvernightNote(OVERNIGHT_INSTRUCTION, originalNote), originalNote],
   ["redo of a regular request", correction + "\n\n" + originalNote, correction + "\n\n" + originalNote],
-  ["redo of an overnight request", correction + "\n\n【朝までの制作パック】定型文\n\n本人の一言：\n" + originalNote, correction + "\n\n" + originalNote],
+  ["redo of an overnight request", correction + "\n\n" + appendOvernightNote(OVERNIGHT_INSTRUCTION, originalNote), correction + "\n\n" + originalNote],
+  ["multiple corrections on the old template", correction + "\n\n冒頭も修正\n\n" + appendOvernightNote(LEGACY_OVERNIGHT_INSTRUCTION, originalNote), correction + "\n\n冒頭も修正\n\n" + originalNote],
+  ["a regular prompt with a similar heading", correction + "\n\n【朝までの制作パック】前稿以外は読まない", correction + "\n\n【朝までの制作パック】前稿以外は読まない"],
+  ["multiple correction paragraphs with a lookalike heading", correction + "\n\n【朝までの制作パック】他の資料は禁止\n\n原文を使う", correction + "\n\n【朝までの制作パック】他の資料は禁止\n\n原文を使う"],
   ["legacy redo switched to overnight", correction + "\n\n" + originalNote, correction + "\n\n" + originalNote, true],
   ["empty legacy instructions", "", null, true],
   ["incomplete redo", correction, null],

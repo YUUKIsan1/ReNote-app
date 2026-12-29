@@ -435,6 +435,10 @@ export async function publishDocument(client: PoolClient, userId: string, docume
   }
 }
 
+// A stored link can outlive a move on either side. Resolve it at read time, including two unassigned rows.
+export const DOCUMENT_TASK_JOIN = `LEFT JOIN tasks t ON t.id = d.source_task_id AND t.user_id = d.user_id
+  AND t.project_id IS NOT DISTINCT FROM d.project_id`;
+
 export async function queryDocuments(client: PoolClient, userId: string, params: DocumentListParams) {
   if (params.projectId) {
     const owned = await client.query(
@@ -462,14 +466,14 @@ export async function queryDocuments(client: PoolClient, userId: string, params:
     `SELECT d.id, d.title, to_jsonb(d)->>'content_format' AS content_format, d.document_type, d.document_kind, d.post_format, d.excerpt,
       d.slide_url, d.generated_at, d.publication_status, d.published_at, d.slug, d.tags,
       d.external_source, d.external_id, d.protection_enabled,
-      d.closed_at, d.ship_on,
+      d.closed_at, d.ship_on, CURRENT_TIMESTAMP AS _read_at,
       to_char(d.generated_at, 'YYYY-MM-DD"T"HH24:MI:SS.US') || 'Z' AS cursor_generated_at,
       p.id AS joined_project_id, p.name AS joined_project_name,
       t.id AS joined_task_id, t.title AS joined_task_title, t.status AS joined_task_status,
       t.delegation_type AS joined_task_delegation_type, t.approved_at AS joined_task_approved_at
      FROM documents d
      LEFT JOIN projects p ON p.id = d.project_id
-     LEFT JOIN tasks t ON t.id = d.source_task_id
+     ${DOCUMENT_TASK_JOIN}
      WHERE d.user_id = $1
        AND ($2::text IS NULL OR d.title ILIKE $2 OR (NOT d.protection_enabled AND d.excerpt ILIKE $2))
        AND ($3::text IS NULL OR d.document_type = $3)
@@ -514,14 +518,14 @@ export async function queryDocumentShow(client: PoolClient, userId: string, docu
     `SELECT d.id, d.title, to_jsonb(d)->>'content_format' AS content_format, d.document_type, d.document_kind, d.post_format, d.excerpt,
       d.slide_url, d.generated_at, d.publication_status, d.published_at, d.slug, d.tags,
       d.external_source, d.external_id, d.protection_enabled,
-      d.source_task_id, d.closed_at, d.ship_on, d.excerpt_ciphertext, d.protection_key_version,
+      d.closed_at, d.ship_on, d.excerpt_ciphertext, d.protection_key_version,
       to_char(d.updated_at, 'YYYY-MM-DD"T"HH24:MI:SS.US') || 'Z' AS saved_version, CURRENT_TIMESTAMP AS _read_at,
       p.id AS joined_project_id, p.name AS joined_project_name,
       t.id AS joined_task_id, t.title AS joined_task_title, t.status AS joined_task_status,
       t.delegation_type AS joined_task_delegation_type, t.approved_at AS joined_task_approved_at
      FROM documents d
      LEFT JOIN projects p ON p.id = d.project_id
-     LEFT JOIN tasks t ON t.id = d.source_task_id
+     ${DOCUMENT_TASK_JOIN}
      WHERE d.user_id = $1::bigint AND d.id = $2::bigint
      LIMIT 1`,
     [userId, documentId],
@@ -580,7 +584,7 @@ function documentMarkdown(row: QueryResultRow, now: Date) {
     `title: ${yamlValue(row.title)}`,
     `project_id: ${yamlId(row.joined_project_id ?? row.project_id)}`,
     `project_name: ${projectName ? yamlValue(projectName) : "null"}`,
-    `source_task_id: ${yamlId(row.source_task_id)}`,
+    `source_task_id: ${yamlId(row.joined_task_id)}`,
     `source_task_title: ${sourceTaskTitle ? yamlValue(sourceTaskTitle) : "null"}`,
     `generated_at: ${generatedAt ? yamlValue(generatedAt) : "null"}`,
     `exported_at: ${yamlValue(iso(now))}`,
@@ -614,12 +618,12 @@ export async function queryDocumentMarkdown(client: PoolClient, userId: string, 
   }
 
   const result = await client.query(
-    `SELECT d.id, d.title, to_jsonb(d)->>'content_format' AS content_format, d.document_type, d.excerpt, d.generated_at, d.project_id, d.source_task_id, d.protection_enabled, d.excerpt_ciphertext, d.protection_key_version,
+    `SELECT d.id, d.title, to_jsonb(d)->>'content_format' AS content_format, d.document_type, d.excerpt, d.generated_at, d.project_id, d.protection_enabled, d.excerpt_ciphertext, d.protection_key_version,
       p.id AS joined_project_id, p.name AS joined_project_name,
-      t.title AS joined_task_title
+      t.id AS joined_task_id, t.title AS joined_task_title, CURRENT_TIMESTAMP AS _read_at
      FROM documents d
      LEFT JOIN projects p ON p.id = d.project_id
-     LEFT JOIN tasks t ON t.id = d.source_task_id
+     ${DOCUMENT_TASK_JOIN}
      WHERE d.user_id = $1::bigint AND d.id = $2::bigint
      LIMIT 1`,
     [userId, documentId],

@@ -28,16 +28,17 @@ const item = (n: number): BotInboxItem => ({ id: `00000000-0000-4000-8000-${Stri
   source_kind: "task", source_id: String(n), source_href: `/tasks/${n}`, source_title: `対象 ${n}`, result_href: `/documents/${n}`,
   result_title: `結果 ${n}`, completed_at: new Date(Date.UTC(2026, 11, 3, 0, -n)).toISOString(), bot_name: "QA Bot",
   task: { status: "pending", version: "1:2026-12-03T00:00:00.000000Z" } })
-async function fixture(t: TestContext, count = 25) {
+async function fixture(t: TestContext, count = 25, unavailable = false) {
   t.mock.timers.enable({ apis: ["setTimeout"] })
   const calls: { path: string; owner: string; init?: RequestInit }[] = [], rows = Array.from({ length: count }, (_, i) => item(i + 1))
-  const f = { owner: "owner-a", failNext: false, failPost: false,
+  if (unavailable) Object.assign(rows[0], {result_href: null, result_title: null, task: null})
+  const f = { owner: "owner-a", moved: unavailable, failNext: false, failPost: false,
     async api(path: string, owner: string, init?: RequestInit) {
       assert.equal(owner, "owner-a"); calls.push({ path, owner, init })
       if (f.owner !== owner) throw new Error("session mismatch")
       if (init?.method === "POST") {
         if (f.failPost) throw new ApiException(503, { code: "unavailable", message: "fixture unavailable" })
-        return { review: { request_id: path.split("/").at(-2), decision: JSON.parse(String(init.body)).decision, replayed: false, task_update: "approved", reply: null } }
+        return { review: { request_id: path.split("/").at(-2), decision: JSON.parse(String(init.body)).decision, replayed: false, task_update: f.moved ? "skipped" : "approved", reply: null } }
       }
       const next = new URL(path, "https://worker.example").searchParams.has("cursor")
       if (next && f.failNext) { f.failNext = false; throw new Error("fixture offline") }
@@ -54,7 +55,7 @@ async function fixture(t: TestContext, count = 25) {
   let mounted = true
   const close = async () => { if (!mounted) return; mounted = false; await act(async () => root.unmount()); container.remove() }
   t.after(close)
-  return { state: f, container, rows, calls, close, posts: () => calls.filter(c => c.init?.method === "POST"),
+  return { state: f, container, rows, calls, close, click, posts: () => calls.filter(c => c.init?.method === "POST"),
     accept: (n: number) => click(`OK：結果 ${n}`), undo: (n: number) => click(`元に戻す：結果 ${n}`),
     tick: async (ms: number) => act(async () => t.mock.timers.tick(ms)),
     event: async (name: string) => act(async () => win.dispatchEvent(new win.Event(name))),
@@ -155,4 +156,24 @@ test("redo chips add once, reject overflow without changing the note and only se
   await tap("やり直しを送る")
   assert.equal(f.posts().length, 1)
   assert.equal(JSON.parse(String(f.posts()[0].init?.body)).note, "手入力、もっと短く、冒頭を強く")
+})
+
+test("OK records only receipt when the result moved after display", async t => {
+  const f = await fixture(t, 1)
+  await f.accept(1)
+  f.state.moved = true
+  await f.tick(5000)
+  assert.equal(JSON.parse(String(f.posts()[0].init?.body)).expected_task_version, f.rows[0].task?.version)
+  assert.match(f.container.textContent!, /受け取りました。タスクは開いて確認/)
+  assert.doesNotMatch(f.container.textContent!, /承認済み/)
+})
+
+test("an unavailable draft offers receipt only and never sends a task version", async t => {
+  const f = await fixture(t, 1, true)
+  assert.match(f.container.textContent!, /受け取りのみ/)
+  assert.ok(!f.container.querySelector("a"))
+  await f.click("OK：結果")
+  await f.tick(5000)
+  assert.equal("expected_task_version" in JSON.parse(String(f.posts()[0].init?.body)), false)
+  assert.doesNotMatch(f.container.textContent!, /承認済み/)
 })

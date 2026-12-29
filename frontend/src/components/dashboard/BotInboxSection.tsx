@@ -175,6 +175,9 @@ export function BotInboxSection({ initial, now }: { initial?: BotInbox; now?: nu
               <p className="mt-0.5 text-xs text-text-muted">{inboxArrivalLabel(item.completed_at, now)}・{item.bot_name}</p>
             </div>
           </div>
+          {(!item.result_href || (item.source_kind === "task" && !item.task?.version)) && (
+            <p className="mt-2 text-sm leading-6 text-text-secondary">「OK」では受け取りのみ記録します。</p>
+          )}
           <div className="mt-2 grid grid-cols-3 gap-2 sm:ml-auto sm:max-w-[360px]">
             {item.result_href
               ? <Link className="action-secondary action-compact" href={item.result_href}>開く</Link>

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { contextPackSchema, queryBotContextPack } from "../src/bot-context-pack.ts";
 import { redoInstruction } from "../src/bot-inbox.ts";
+import { appendOvernightNote, LEGACY_OVERNIGHT_INSTRUCTION } from "../../shared/bot-overnight.ts";
 import { overnightInstruction } from "../src/bot-requests.ts";
 
 async function searchTerms(instruction, request_mode = "overnight") {
@@ -20,7 +21,7 @@ async function searchTerms(instruction, request_mode = "overnight") {
 test("overnight packs use the same title and note terms as regular requests, even with a legacy template", async () => {
   const regular = await searchTerms("経費", "standard");
   assert.deepEqual(regular.sort(), ["予算", "経費"].sort());
-  for (const prompt of [overnightInstruction("経費"), "古い制作テンプレート\n\n本人の一言：\n経費"]) {
+  for (const prompt of [overnightInstruction("経費"), appendOvernightNote(LEGACY_OVERNIGHT_INSTRUCTION, "経費")]) {
     assert.deepEqual((await searchTerms(prompt)).sort(), regular);
   }
   assert.deepEqual(await searchTerms(overnightInstruction()), ["予算"]);
@@ -35,4 +36,9 @@ test("corrections, original note and title survive repeated redos and the eight-
   assert.equal(long.length, 8);
   for (const term of ["予算", "経費", "旅費"]) assert.ok(long.includes(term));
   assert.deepEqual((await searchTerms(redoInstruction("運賃", "経費"))).sort(), ["運賃", "経費", "予算"].sort());
+});
+
+test("a similar heading in an ordinary request cannot erase the owner's terms on redo", async () => {
+  const instruction = redoInstruction("短く", "【朝までの制作パック】経費以外は不可");
+  assert.ok((await searchTerms(instruction)).includes("経費以外"));
 });

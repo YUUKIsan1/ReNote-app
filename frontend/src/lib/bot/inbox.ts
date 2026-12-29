@@ -77,7 +77,7 @@ export function acceptedBody(item: BotInboxItem, operationId: string) {
   return {
     decision: "accepted" as const,
     client_operation_id: operationId,
-    ...(item.task?.version ? { expected_task_version: item.task.version } : {}),
+    ...(item.result_href && item.task?.version ? { expected_task_version: item.task.version } : {}),
   }
 }
 export function redoBody(note: string, operationId: string) {

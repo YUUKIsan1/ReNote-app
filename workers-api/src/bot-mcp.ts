@@ -451,7 +451,7 @@ async function serve(
             "list_bot_requests",
             {
               description:
-                (mcpBotRequestCreateEnabled(env) ? "direction=receivedはこの接続宛ての依頼。direction=sentとview=completedは、この接続が作成した依頼の完了とresult_id。" : "この接続の依頼だけを取得する。未処理か、この接続の完了履歴。") + "受信側もview=completedではresult_idとresult_statusを返す。result_statusは依頼完了時点の値で、その後の変更は反映されない。結果が削除済みまたは本人の対象外ならresult_idはnull。ユーザーや接続は指定できない。" + (overnightRequests ? "mode=overnightは「朝までに」の依頼だけを古い順に返す（指定しなければ従来どおり新しい順）。" : "") + "本人が明示的にTask/Documentを添付した依頼は、タイトルと保存本文（最大16KiB）を含む。Task本文は目的・判断/問題/成果・作成時の説明だけで、関連資料は含まない。MCPから作る依頼は添付しない。instructionは常に全文。source_snapshot_truncatedがtrueのとき添付は先頭の一部だけで、source_snapshot_bytesが元のUTF-8長。その一部を全文として扱わない。" +
+                (mcpBotRequestCreateEnabled(env) ? "direction=receivedはこの接続宛ての依頼。direction=sentとview=completedは、この接続が作成した依頼の完了とresult_id。" : "この接続の依頼だけを取得する。未処理か、この接続の完了履歴。") + "受信側もview=completedではresult_idとresult_statusを返す。result_statusは依頼完了時点の値で、その後の変更は反映されない。依頼の範囲外への移動、閉鎖、保護、削除などで読めない下書きは、受信時のresult_idがnullになり、送信履歴には出ない。ユーザーや接続は指定できない。" + (overnightRequests ? "mode=overnightは「朝までに」の依頼だけを古い順に返す（指定しなければ従来どおり新しい順）。" : "") + "本人が明示的にTask/Documentを添付した依頼は、タイトルと保存本文（最大16KiB）を含む。Task本文は目的・判断/問題/成果・作成時の説明だけで、関連資料は含まない。MCPから作る依頼は添付しない。instructionは常に全文。source_snapshot_truncatedがtrueのとき添付は先頭の一部だけで、source_snapshot_bytesが元のUTF-8長。その一部を全文として扱わない。" +
                 (can.documents ? "参照範囲内のDocumentはget_documentで開き直し、それ以外の不足分は利用者へ確認する。" : "不足分は利用者へ確認する。") +
                 (can.received && requiresReferenceRule(can) ? referenceRule : "") +
                 (can.received && can.style ? styleRule : "") +
