@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { instructionReferences } from "../../shared/bot-references.ts";
 import { appendOvernightNote } from "../../shared/bot-overnight.ts";
 import type { PoolClient } from "pg";
 import { AuthenticationError } from "./auth.ts";
@@ -169,7 +170,11 @@ export async function browser<T>(client: Client, session: AuthenticatedSession, 
   }
 }
 
-export async function createBrowserBotRequest(client: Client, session: AuthenticatedSession, raw: unknown, options?: { assignees?: boolean; muse?: boolean; conversations?: boolean; overnight?: boolean; canNotify?: (connectionId: string) => boolean; deadlinePolicy?: BotDeadlinePolicy }): Promise<SavedBotRequest> {
+export function ownerReferenceIds(text: string) {
+  return instructionReferences(text).map(ref => ref.id).filter(value => id.safeParse(value).success);
+}
+
+export async function createBrowserBotRequest(client: Client, session: AuthenticatedSession, raw: unknown, options?: { context?: boolean; assignees?: boolean; muse?: boolean; conversations?: boolean; overnight?: boolean; canNotify?: (connectionId: string) => boolean; deadlinePolicy?: BotDeadlinePolicy }): Promise<SavedBotRequest> {
   const record = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
   // A screen saved before the selector omits the slot. Keep that request connection-scoped.
   const assigned = options?.assignees === true && Object.hasOwn(record, "assignee_slot");
@@ -185,12 +190,15 @@ export async function createBrowserBotRequest(client: Client, session: Authentic
     // Do not silently turn an explicit deadline/immediate/reply into standard.
     const compatibleInput = !conversations && options?.conversations
       ? (assigned ? assignedBotRequestCreateSchema : botRequestCreateSchema).parse(raw) : input;
-    return saveOwnerBotRequest(client, { userId, subject: session.subject }, compatibleInput, assignee, null, conversations, options?.canNotify?.(input.connection_id) === true, options?.deadlinePolicy);
+    // Only the owner's visible attachment lines can grant access outside the space.
+    const references = options?.context ? ownerReferenceIds(compatibleInput.instruction) : [];
+    return saveOwnerBotRequest(client, { userId, subject: session.subject }, compatibleInput, assignee, null, conversations,
+      options?.canNotify?.(input.connection_id) === true, options?.deadlinePolicy, references);
   });
 }
 
 async function createBrowserOvernightRequest(client: Client, session: AuthenticatedSession, raw: unknown, assigned: boolean,
-  options?: { muse?: boolean; conversations?: boolean; overnight?: boolean; canNotify?: (connectionId: string) => boolean }): Promise<SavedBotRequest> {
+  options?: { context?: boolean; muse?: boolean; conversations?: boolean; overnight?: boolean; canNotify?: (connectionId: string) => boolean }): Promise<SavedBotRequest> {
   // Never fall back to standard: a switched-off overnight request is refused.
   if (options?.overnight !== true || options?.conversations !== true) throw new BotRequestError("overnight_unavailable");
   const parsed = (assigned ? assignedOvernightBotRequestCreateSchema : overnightBotRequestCreateSchema).parse(raw);
@@ -201,7 +209,8 @@ async function createBrowserOvernightRequest(client: Client, session: Authentica
   if (assignee === "muse" && options?.muse !== true) throw new BotRequestError("assignee_unconfigured");
   return browser(client, session, true, async userId => {
     if (!await conversationStorageReady(client) || !await overnightStorageReady(client)) throw new BotRequestError("overnight_not_ready");
-    return saveOwnerBotRequest(client, { userId, subject: session.subject }, input, assignee, null, true, options?.canNotify?.(input.connection_id) === true);
+    return saveOwnerBotRequest(client, { userId, subject: session.subject }, input, assignee, null, true,
+      options?.canNotify?.(input.connection_id) === true, undefined, options.context ? ownerReferenceIds(note ?? "") : []);
   });
 }
 
@@ -246,7 +255,7 @@ export async function createMcpBotRequest(client: Client, session: BotSession, r
 }
 
 export async function saveOwnerBotRequest(client: Client, owner: { userId: string; subject: string }, input: OwnerRequestInput,
-  assignee: (typeof ASSIGNEE_SLOTS)[number] | null, requester: string | null = null, conversations = false, canNotify = false, deadlinePolicy?: BotDeadlinePolicy): Promise<SavedBotRequest> {
+  assignee: (typeof ASSIGNEE_SLOTS)[number] | null, requester: string | null = null, conversations = false, canNotify = false, deadlinePolicy?: BotDeadlinePolicy, references: string[] = []): Promise<SavedBotRequest> {
   const summary = SUMMARY + (conversations ? ",request_mode,due_at,coalesce(conversation_id,id)::text AS conversation_id,reply_to_request_id::text" : "");
   const { userId } = owner;
     if (assignee) {
@@ -357,8 +366,13 @@ export async function saveOwnerBotRequest(client: Client, owner: { userId: strin
       conversationId = parent.rows[0].conversation_id;
     }
     const extraStart = 17 + (assignee ? 1 : 0) + (requester ? 1 : 0);
-    const extraColumns = conversations ? ",request_mode,due_at,conversation_id,reply_to_request_id" : "";
-    const extraValues = conversations ? `,$${extraStart},$${extraStart + 1}::timestamptz,$${extraStart + 2}::uuid,$${extraStart + 3}::uuid` : "";
+    const attach = !requester && references.length > 0;
+    let extraColumns = conversations ? ",request_mode,due_at,conversation_id,reply_to_request_id" : "";
+    let extraValues = conversations ? `,$${extraStart},$${extraStart + 1}::timestamptz,$${extraStart + 2}::uuid,$${extraStart + 3}::uuid` : "";
+    if (attach) {
+      extraColumns += ",context_document_ids";
+      extraValues += `,$${extraStart + (conversations ? 4 : 0)}::bigint[]`;
+    }
     await client.query("SAVEPOINT bot_request_insert");
     try {
       const result = await client.query(
@@ -373,7 +387,7 @@ export async function saveOwnerBotRequest(client: Client, owner: { userId: strin
          RETURNING ${summary}`,
         [requestId,userId,owner.subject,input.connection_id,input.client_operation_id,fingerprint,input.source_kind,
           input.source_kind === "task" ? input.source_id : null,input.source_kind === "document" ? input.source_id : null,
-          projectId,row.version,input.operation,input.instruction,snapshot,input.target_status ?? null,crypto.randomUUID(), ...(assignee ? [assignee] : []), ...(requester ? [requester] : []), ...(conversations ? [input.request_mode ?? "standard",dueAt,conversationId,input.reply_to_request_id ?? null] : [])],
+          projectId,row.version,input.operation,input.instruction,snapshot,input.target_status ?? null,crypto.randomUUID(), ...(assignee ? [assignee] : []), ...(requester ? [requester] : []), ...(conversations ? [input.request_mode ?? "standard",dueAt,conversationId,input.reply_to_request_id ?? null] : []), ...(attach ? [references] : [])],
       );
       await client.query("RELEASE SAVEPOINT bot_request_insert");
       return { ...result.rows[0], replayed: false } as SavedBotRequest;
@@ -405,7 +419,11 @@ export async function saveOwnerBotRequest(client: Client, owner: { userId: strin
     }
 }
 
-const HISTORY = `r.id::text,r.source_kind,coalesce(r.source_task_id,r.source_document_id)::text AS source_id,r.operation,r.state,r.target_status,r.created_at,r.expires_at,r.instruction,r.result_id::text,r.result_status,r.connection_id::text,
+const HISTORY = `r.id::text,r.source_kind,coalesce(r.source_task_id,r.source_document_id)::text AS source_id,r.operation,r.state,r.target_status,r.created_at,r.expires_at,r.instruction,
+  CASE WHEN r.operation <> 'create_document_draft' OR EXISTS (
+    SELECT 1 FROM documents d WHERE d.id=r.result_id AND d.user_id=r.user_id AND d.closed_at IS NULL
+      AND NOT d.protection_enabled
+  ) THEN r.result_id::text END AS result_id,r.result_status,r.connection_id::text,
   (r.state='pending' AND r.expires_at>clock_timestamp() AND EXISTS (
     SELECT 1 FROM bot_connections c
     WHERE c.id=r.connection_id AND c.user_id=r.user_id AND c.supabase_subject=r.supabase_subject

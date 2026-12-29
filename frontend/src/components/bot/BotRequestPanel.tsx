@@ -497,6 +497,7 @@ function BotRequestForm({ active = true, agentPicker, historyInList = false, ini
                 {preview && !oversized && <Check aria-hidden className="h-4 w-4 shrink-0 text-brand" />}
               </div>
               <p className="mt-3 text-xs leading-6 text-text-secondary">{sourceKind === "document" ? "依頼文・タイトル・保存済み本文を渡します。未保存の編集内容は含みません。" : includesTaskBody ? "依頼文・タイトル・保存済みの目的・判断・問題・成果・説明を渡します。関連資料と未保存の編集内容は含みません。" : "依頼文・タイトルを渡します。タスクの説明文は含みません。"}</p>
+              <p className="mt-1 text-xs leading-6 text-text-secondary">文脈パックを許可した接続は、同じスペースと添付資料の関連箇所も別途取得できます。保護中の資料は対象外です。</p>
               {oversized && <div role="alert" className="mt-3 space-y-2"><p className="text-sm leading-6 text-text-primary">対象の内容が上限を超えています。対象を短く保存してから、内容を再取得してください。長い本文を切り捨てて送ることはありません。</p><button className="action-secondary" disabled={pending || otherPending} onClick={() => void load()} type="button">対象の内容を再取得</button></div>}
             </div>
             <BotReferencePicker owner={owner} value={referenceText} disabled={pending || otherPending} limit={mode === "overnight" ? OVERNIGHT_NOTE_MAX_CHARS : BOT_INSTRUCTION_LIMIT} countCharacters={mode === "overnight" ? overnightNoteLength : undefined} onChange={changeReferenceText} sourceDocumentId={sourceKind === "document" ? sourceId : undefined} />
@@ -597,7 +598,13 @@ export function BotRequestHistory({ owner, sourceKind, sourceId, revision, onBus
   if (!isBotRequestsUiEnabled()) return null
   const notice = error && <BotRequestNotice {...error} hasHistory={Boolean(items?.length)} busy={blocked || refreshing}
     retry={!items?.length ? () => { setRefreshing(true); setRefreshRevision(value => value + 1) } : undefined} />
-  if (items?.some(item => item.conversation_id)) return <BotConversationHistory showGuide={showGuide} owner={owner} rows={items} truncated={truncated} error={notice} revision={revision + refreshRevision} blocked={blocked} onBusyChange={onBusyChange} onRefresh={() => setRefreshRevision(value => value + 1)} renderReply={(turn, done, busy, close) => <ConversationReply key={turn.id} owner={owner} sourceKind={sourceKind} sourceId={sourceId} turn={turn} onClose={close} onSaved={done} onBusyChange={busy} />} />
+  const latestDraft = sourceKind === "task" && items?.find(item =>
+    item.source_kind === "task" && item.source_id === sourceId && item.operation === "create_document_draft" &&
+    item.state === "completed" && item.result_available !== false && /^\/documents\/[1-9]\d*$/.test(item.result_href ?? ""))
+  const draftLink = latestDraft && latestDraft.result_href && (
+    <Link className="action-secondary" href={latestDraft.result_href}>最新の下書きを開く</Link>
+  )
+  if (items?.some(item => item.conversation_id)) return <>{draftLink}<BotConversationHistory showGuide={showGuide} owner={owner} rows={items} truncated={truncated} error={notice} revision={revision + refreshRevision} blocked={blocked} onBusyChange={onBusyChange} onRefresh={() => setRefreshRevision(value => value + 1)} renderReply={(turn, done, busy, close) => <ConversationReply key={turn.id} owner={owner} sourceKind={sourceKind} sourceId={sourceId} turn={turn} onClose={close} onSaved={done} onBusyChange={busy} />} /></>
   const pendingItems = items?.filter(item => requestIsOpen(item.state, item.expires_at)) ?? []
   const reachable = pendingItems.filter(item => !requestDisconnected(item))
   const locked = blocked || saving || Boolean(pending) || refreshing
@@ -605,6 +612,7 @@ export function BotRequestHistory({ owner, sourceKind, sourceId, revision, onBus
   return (
     <section aria-busy={refreshing} className="space-y-3">
       {notice}
+      {draftLink}
       {summary && (!error || items?.length) ? <p className="text-sm leading-6 text-text-secondary">{summary}</p> : null}
       {showGuide && reachable.length > 0 && <BotRequestPendingGuide notificationAccepted={reachable.every(item => item.wake_state === "accepted")} />}
       {items && items.length > 0 && (

@@ -18,6 +18,10 @@ export const mcpBotRequestsEnabled = (
 export const mcpDocumentReadsEnabled = (env: Pick<Env, "MCP_ENABLED" | "MCP_READ_ENABLED" | "MCP_DOCUMENT_READ_ENABLED">): boolean =>
   mcpReadsEnabled(env) && env.MCP_DOCUMENT_READ_ENABLED === "true";
 
+/** Opt in only after the context pack SQL is installed. */
+export const contextPacksEnabled = (env: Env): boolean =>
+  mcpDocumentReadsEnabled(env) && env.MCP_CONTEXT_PACK_ENABLED === "true";
+
 /** Sending requests is a separately consented write, never an upgrade of request reads. */
 export const mcpBotRequestCreateEnabled = (env: Env): boolean =>
   mcpBotRequestsEnabled(env) && mcpReadsEnabled(env) && botWritesEnabled(env) && env.BOT_REQUEST_ASSIGNEES_ENABLED === "true" &&

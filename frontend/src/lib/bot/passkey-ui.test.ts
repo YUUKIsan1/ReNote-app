@@ -1030,3 +1030,16 @@ test("consent 503 shows only allowlisted investigation codes and ignores raw det
     } finally { await f.close() }
   }
 })
+
+test("文脈パックの読み取りは説明を確認して個別に許可する", async () => {
+  const scopes = ["context:read", "documents:read"]
+  const f = await fixture("consent", { registered: true, requestedScopes: scopes, availableScopes: scopes })
+  try {
+    assert.match(f.container.textContent!, /文脈パック.*メモ.*保護中/s)
+    assert.equal(checkbox(f, "context:read").checked, false)
+    await act(async () => checkbox(f, "context:read").click())
+    assert.equal(checkbox(f, "documents:read").checked, false)
+    await f.click("パスキーで確認して接続")
+    assert.deepEqual(f.calls.find(c => c.path.endsWith("/decision"))?.body?.scopes, ["context:read"])
+  } finally { await f.close() }
+})

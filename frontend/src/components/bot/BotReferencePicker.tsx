@@ -56,7 +56,7 @@ export function BotReferencePicker({ owner, value, onChange, disabled, limit, co
         {page.items.filter(item => item.id !== sourceDocumentId).map(item => <label className="flex min-h-11 cursor-pointer items-center gap-3 rounded-lg px-2 py-2 text-sm text-text-primary hover:bg-hover" key={item.id}><input type="checkbox" className="h-4 w-4 shrink-0 accent-brand" checked={references.some(reference => reference.id === item.id)} onChange={event => choose(item, event.target.checked)} /><span className="min-w-0 break-words"><span className="block">{item.title}</span><span className="block text-xs leading-5 text-text-secondary">{item.project ? item.project.name?.trim() || "名称未設定のプロジェクト" : "プロジェクト未所属"}</span></span></label>)}
         {!page.items.some(item => item.id !== sourceDocumentId) && <p className="text-sm text-text-secondary">追加できる資料がありません。タイトルを変えて探せます。</p>}
       </div>}
-      <p className="text-xs leading-5 text-text-secondary">候補は最大20件です。追加資料はタイトルとリンクを指示欄に入れます。本文は自動添付しません。Botが本文を読むには資料の読み取り権限が必要です。</p>
+      <p className="text-xs leading-5 text-text-secondary">候補は最大20件です。追加資料はタイトルとリンクを指示欄に入れます。本文は自動添付しません。全文を読むには資料の読み取り権限が必要です。</p>
     </fieldset>}
     {message && <p role="alert" className="text-sm text-status-failed">{message}</p>}
   </div>

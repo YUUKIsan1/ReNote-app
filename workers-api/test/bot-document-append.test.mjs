@@ -19,7 +19,8 @@ test("MCP_DOCUMENT_APPEND_ENABLED counts only as exactly \"true\" on top of the 
 test("documents:append is advertised only when enabled and is a valid eighth stored scope", () => {
   assert.ok(!availableBotScopes({ ...write }).includes("documents:append"));
   assert.ok(availableBotScopes({ ...write, MCP_DOCUMENT_APPEND_ENABLED: "true" }).includes("documents:append"));
-  assert.equal(BOT_SCOPES.length, 8);
+  assert.equal(BOT_SCOPES[7], "documents:append");
+  assert.equal(BOT_SCOPES.length, 9);
   assert.ok(validBotScopes([...BOT_SCOPES]));
   assert.ok(!validBotScopes(["documents:append", "documents:append"]));
 });

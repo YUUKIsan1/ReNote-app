@@ -20,7 +20,7 @@ const setup = `DO $$ DECLARE r text; BEGIN FOREACH r IN ARRAY ARRAY[${roles.map(
  GRANT UPDATE(title) ON documents TO ${writers};
   GRANT INSERT ON product_events TO ${writers};
  GRANT INSERT(task_id,event_type,from_status,to_status,created_at,updated_at) ON task_status_events TO ${writers};
- GRANT INSERT(user_id,project_id,title,excerpt,document_type,document_kind,post_format,publication_status,generated_at,created_at,updated_at) ON documents TO ${writers};
+ GRANT INSERT(user_id,project_id,title,excerpt,source_task_id,document_type,document_kind,post_format,publication_status,generated_at,created_at,updated_at) ON documents TO ${writers};
  GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO ${writers};`;
 const chain = ["create-bot-connections-production.sql","create-bot-writes-production.sql","create-bot-requests-production.sql",
   "create-bot-request-wakeups-production.sql","prune-bot-requests-production.sql","add-bot-assignee-routes-production.sql",

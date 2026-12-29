@@ -5,6 +5,9 @@ import test from 'node:test';
 import {authzSchemaSql} from '../scripts/schema-source.mjs';
 import {authzDbUrl,authzInitOnce,makeAuthzDb,seedUser,seedProject,seedDocument} from './helpers/authz-db.mjs';
 import {deleteAccount} from '../src/account-writes.ts';
+import {seedMemo, seedTask} from "./helpers/authz-db.mjs";
+import {createBrowserBotRequest} from "../src/bot-requests.ts";
+import {contextPackSchema, queryBotContextPack, queryBrowserContextPack} from "../src/bot-context-pack.ts";
 import {useBotConnection} from '../src/bot-connections.ts';
 import {readBrowserStyleSettings,saveBrowserStyleSettings,queryBotStyleNote,BotStyleTargetError,BotStyleUnavailableError} from '../src/bot-style.ts';
 import {createSheetTemplate} from '../../shared/document-sheet.ts';
@@ -145,4 +148,64 @@ test('invalid stored metrics keeps the valid style and feedback on the real gran
  // Valid DB envelope, invalid application column identity: model parsing must not discard the other sources.
  await f.c.query('UPDATE document_sheets SET data=$2::jsonb,revision=revision+1 WHERE document_id=$1',[f.sheet,JSON.stringify({version:1,columns:[{id:'invalid',name:'項目名',type:'text'}],rows:[]})]);
  const result=await f.bot();assert.equal(result.metrics,null);assert.equal(result.style_note.id,f.page);assert.equal(result.recent_feedback.length,1);
+});
+
+test("context packs exclude protected, foreign and out-of-scope data under a live grant", {skip:!READY}, async t => {
+  const f = await fixture(t);
+  const { c, owner, other, project } = f;
+  await c.query(file("add-bot-context-pack-production.sql"));
+  await c.query(file("add-bot-context-pack-production.sql"));
+  await c.query("GRANT SELECT ON memos TO renote_prod_workers_writer; GRANT UPDATE(title) ON tasks TO renote_prod_workers_writer; GRANT UPDATE(name) ON projects TO renote_prod_workers_writer");
+  const task = await seedTask(c, owner.id, { projectId: project, title: "予算" });
+  const otherTask = await seedTask(c, other.id, { title: "予算" });
+  const separate = await seedProject(c, owner.id, "別のスペース");
+  const ref = await seedDocument(c, owner.id, { projectId: separate, title: "添付した資料" });
+  const outside = await seedDocument(c, owner.id, { projectId: separate, title: "予算 OUTSIDE" });
+  const closed = await seedDocument(c, owner.id, { projectId: project, title: "予算 CLOSED" });
+  await c.query("UPDATE documents SET closed_at=now() WHERE id=$1", [closed]);
+  await c.query("UPDATE documents SET excerpt='予算 FOREIGN' WHERE id=$1", [f.foreign]);
+  const draft = await seedDocument(c, owner.id, { projectId: project, title: "前の案" });
+  await c.query("UPDATE documents SET source_task_id=$2,excerpt='原稿' WHERE id=$1", [draft, task]);
+  const note = await seedMemo(c, owner.id, { projectId: project, text: "予算の条件" });
+  await seedMemo(c, other.id, { projectId: project, text: "予算 SHARED", sharedWith: [owner.id] });
+  await f.save({style_document_id:f.page});
+  const scopes = ["context:read", "bot_requests:read", "documents:draft:create"];
+  const token = await f.connection(owner, scopes);
+  const version = (await c.query(`SELECT xmin::text||':'||to_char(updated_at,'YYYY-MM-DD"T"HH24:MI:SS.US')||'Z' AS version FROM tasks WHERE id=$1`, [task])).rows[0].version;
+  const saved = await f.as(() => createBrowserBotRequest(c, f.session, {
+    client_operation_id: crypto.randomUUID(), connection_id: token.connectionId, operation: "create_document_draft",
+    source_kind: "task", source_id: task, expected_source_version: version,
+    instruction: `予算の確認\n参考資料：[資料](/documents/${ref})\n参考資料：[別人](/documents/${f.foreign})\n[単なるリンク](/documents/${outside})`,
+  }, {context:true}));
+  const input = { bot_request_id: saved.id };
+  const read = (args = input, grant = token) => f.as(() => useBotConnection(c, grant, ["context:read"],
+    (session, client) => queryBotContextPack(client, session, contextPackSchema.parse(args), true)));
+  const pack = await read();
+  assert.deepEqual(pack.items.map(x => x.kind).sort(), ["document", "draft", "memo", "style_note", "task"]);
+  assert.ok(pack.items.some(x => x.id === ref && x.kind === "document"));
+  assert.doesNotMatch(JSON.stringify(pack), /OUTSIDE|FOREIGN|SHARED|CLOSED/);
+  assert.ok(!(await read({ ...input, include_style:false })).items.some(x => x.id === f.page && x.kind === "style_note"));
+  await assert.rejects(read(input, await f.connection(owner, scopes)), {code:"target_unavailable"});
+  await assert.rejects(read(input, await f.connection(other, scopes)), {code:"target_unavailable"});
+  await assert.rejects(read(input, f.token));
+  await assert.rejects(read({scope:{task_id:otherTask}}), {code:"target_unavailable"});
+  await assert.rejects(read({scope:{task_id:task, project_id:separate}}), {code:"target_unavailable"});
+  assert.doesNotMatch(JSON.stringify(await read({scope:{task_id:task}})), /添付した資料/);
+  await c.query(`UPDATE documents SET protection_enabled=true,excerpt='',excerpt_ciphertext='SECRET',protection_key_version=1,protected_at=now()
+    WHERE id=ANY($1::bigint[])`, [[ref, draft, f.page]]);
+  await c.query(`UPDATE memos SET protection_enabled=true,protection_label='保護',memo_text='',memo_text_ciphertext='SECRET',
+    protection_key_version=1,protected_at=now() WHERE id=$1`, [note]);
+  const safe = await read();
+  assert.deepEqual(safe.items.map(x => x.kind), ["task"]);
+  assert.doesNotMatch(JSON.stringify(safe), /原稿|予算の条件|SECRET|添付した資料|😀/);
+  const browser = await f.as(() => queryBrowserContextPack(c, f.session, contextPackSchema.parse(input), true));
+  assert.deepEqual(browser, safe);
+  const unassigned = await seedTask(c, owner.id, {title: "予算"});
+  await seedDocument(c, owner.id, {title: "予算 UNRELATED"});
+  await seedMemo(c, owner.id, {text: "予算 UNRELATED"});
+  assert.deepEqual((await read({scope:{task_id:unassigned}})).items.map(x => x.kind), ["task"]);
+  await c.query("UPDATE tasks SET source_memo_text_redacted=true WHERE id=$1", [unassigned]);
+  await assert.rejects(read({scope:{task_id:unassigned}}), {code:"target_unavailable"});
+  await c.query("UPDATE tasks SET project_id=$2 WHERE id=$1", [task, separate]);
+  await assert.rejects(read(), {code:"target_unavailable"});
 });

@@ -230,7 +230,7 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
   const { pathname } = new URL(request.url);
 
   if (pathname === "/api/v1/bot/style-settings" && request.method !== "OPTIONS") return handleBotStyleSettings(request, env);
-  if (BOT_REQUEST_PATH.test(pathname) && request.method !== "OPTIONS") return handleBotRequests(request, env, undefined, undefined, ctx);
+  if ((pathname === "/api/v1/bot/context-pack" || BOT_REQUEST_PATH.test(pathname)) && request.method !== "OPTIONS") return handleBotRequests(request, env, undefined, undefined, ctx);
   if (BOT_MANAGEMENT_PATH.test(pathname) && request.method !== "OPTIONS") return handleBotManagement(request, env);
   if (pathname === "/mcp") return handleBotMcp(request, env);
 

@@ -1,0 +1,129 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { SignJWT } from "jose";
+import { handleBotRequests } from "../src/bot-request-http.ts";
+import worker from "../src/index.ts";
+import { ownerReferenceIds } from "../src/bot-requests.ts";
+import { runBotWrite } from "../src/bot-writes.ts";
+import { availableBotScopes, validBotScopes } from "../src/bot-auth.ts";
+import { contextPackSchema, buildContextPack, queryBotContextPack } from "../src/bot-context-pack.ts";
+
+const scope = { task_id: "7" };
+const opts = patch => contextPackSchema.parse({ scope, ...patch });
+const updated_at = "2026-12-08T12:34:56.000Z";
+const row = { kind: "document", id: "15", title: "方針", updated_at, body: "無関係な前段\n\n予算は一万円\n\n無関係な後段" };
+
+test("context:read is advertised only after explicit enablement", () => {
+  const env = { MCP_ENABLED: "true", MCP_READ_ENABLED: "true", MCP_DOCUMENT_READ_ENABLED: "true", MCP_CONTEXT_PACK_ENABLED: "true" };
+  assert.ok(availableBotScopes(env).includes("context:read"));
+  for (const key of Object.keys(env)) assert.ok(!availableBotScopes({ ...env, [key]: "false" }).includes("context:read"));
+  assert.ok(validBotScopes(["context:read"]));
+  assert.ok(!validBotScopes(["context:read", "context:read"]));
+});
+
+test("context excerpts keep provenance and only matching paragraphs", () => {
+  const pack = buildContextPack([row], ["予算"], opts());
+  assert.deepEqual(pack.items.map(({ kind, id, title, updated_at, excerpt }) => ({ kind, id, title, updated_at, excerpt })),
+    [{ kind: "document", id: "15", title: "方針", updated_at, excerpt: "予算は一万円" }]);
+  assert.equal(pack.budget.used_chars, 8);
+  assert.equal(pack.truncated, false);
+  assert.doesNotMatch(JSON.stringify(pack), /無関係/);
+});
+
+test("the previous draft, titles and Unicode excerpts all share both limits", () => {
+  const draft = { ...row, kind: "draft", previous: true, body: "😀".repeat(10) };
+  const result = buildContextPack([draft, { ...row, id: "16" }], [], opts({ max_chars: 6 }));
+  assert.equal(result.previous_draft.excerpt, "😀".repeat(4));
+  assert.equal(result.budget.used_chars, 6);
+  assert.equal(result.items.length, 0);
+  assert.equal(result.truncated, true);
+  const many = Array.from({ length: 20 }, (_, i) => ({ ...row, id: String(i + 1) }));
+  const pack = buildContextPack(many, ["予算"], opts({ limit: 2 }));
+  assert.equal(pack.items.length, 2);
+  assert.equal(pack.truncated, true);
+  for (const patch of [{ limit: 13 }, { max_chars: 6001 }, { max_chars: 0 }, { scope: { task_id: "9223372036854775808" } },
+    { scope: { ...scope, document_id: "4" } }, { bot_request_id: crypto.randomUUID(), query: "other" }]) assert.throws(() => opts(patch));
+});
+
+test("scope failures never touch data or accept caller-supplied references", async () => {
+  const db = { query: () => assert.fail("unexpected query") };
+  for (const scopes of [[], ["bot_requests:read"], ["context:read"]]) {
+    await assert.rejects(queryBotContextPack(db, { kind: "bot", connectionId: crypto.randomUUID(), scopes }, { bot_request_id: crypto.randomUUID() }, true), /Unauthorized/);
+  }
+  assert.throws(() => opts({ reference_ids: ["44"] }));
+});
+
+test("context API enforces browser authentication, origin and strict input", async () => {
+  const origin = "https://app.example";
+  const env = { SUPABASE_URL: "https://fixture.supabase.co", SUPABASE_JWT_SECRET: crypto.randomUUID() + crypto.randomUUID(),
+    FRONTEND_URLS: origin, BOT_REQUESTS_UI_ENABLED: "true", BOT_OAUTH_ENABLED: "true", BOT_OAUTH_STATE: {}, OAUTH_KV: {},
+    MCP_ENABLED: "true", MCP_READ_ENABLED: "true", MCP_DOCUMENT_READ_ENABLED: "true", MCP_CONTEXT_PACK_ENABLED: "true",
+    BOT_OAUTH_RATE: { limit: async () => ({ success: true }) } };
+  const subject = crypto.randomUUID();
+  const token = await new SignJWT({ role: "authenticated" }).setProtectedHeader({ alg: "HS256" }).setSubject(subject)
+    .setIssuer(env.SUPABASE_URL + "/auth/v1").setAudience("authenticated").setExpirationTime("5m")
+    .sign(new TextEncoder().encode(env.SUPABASE_JWT_SECRET));
+  const request = (data = { scope }, headers = {}, search = "") => new Request("https://api.example/api/v1/bot/context-pack" + search, {
+    method: "POST", headers: { origin, authorization: "Bearer " + token, "content-type": "application/json", ...headers },
+    body: JSON.stringify(data),
+  });
+  assert.equal((await worker.fetch(request(), { ...env, MCP_CONTEXT_PACK_ENABLED: undefined })).status, 404);
+  assert.equal((await worker.fetch(request(undefined, { authorization: "Bearer delegated" }), env)).status, 401);
+  const block = async () => assert.fail("unexpected SQL");
+  for (const invalid of [request({}, { origin: "https://elsewhere.example" }), request({ scope, user_id: "9" }),
+    request({ scope, bot_request_id: crypto.randomUUID() }), request({ scope }, {}, "?q=private")]) {
+    assert.equal((await handleBotRequests(invalid, env, fetch, block)).status, 400);
+  }
+  const statements = [];
+  const db = async (_env, run) => run({ query: async (sql, values) => {
+    statements.push({ sql, values });
+    if (sql.includes("FROM users u")) return { rows: [{ id: "42" }] };
+    if (sql.includes("AS match_rank")) return { rows: [{ ...row, task_id: "7", project_id: "2" }] };
+    return { rows: [{ title: "予算" }] };
+  } });
+  const response = await handleBotRequests(request({ scope, query: "予算" }), env, fetch, db);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("cache-control"), /no-store/);
+  assert.equal((await response.json()).items[0].excerpt, "予算は一万円");
+  const sql = statements.find(s => s.sql.includes("AS match_rank"));
+  assert.deepEqual(sql.values.slice(0, 6), ["42", null, subject, null, "7", null]);
+  assert.doesNotMatch(sql.sql, /ciphertext|source_snapshot|source_memo_text\b|予算/);
+  assert.match(sql.sql, /CASE WHEN NOT d.protection_enabled THEN d.excerpt END/);
+  assert.match(sql.sql, /CASE WHEN NOT m.protection_enabled THEN m.memo_text END/);
+  assert.match(sql.sql, /d.user_id=\$1 AND d.closed_at IS NULL/);
+  assert.match(sql.sql, /m.user_id=\$1 AND NOT m.protection_enabled/);
+});
+
+test("only complete owner attachment lines can identify references", () => {
+  assert.deepEqual(ownerReferenceIds([
+    "参考資料：[予算](/documents/22)", "参考資料：[予算](/documents/22)",
+    "本文中の参考資料：[他](/documents/23)", "[他](/documents/24)", "参考資料：[他](/documents/9223372036854775808)",
+    "参考資料：[短縮された末尾](/documents/25",
+  ].join("\n")), ["22"]);
+});
+
+test("draft task ID comes only from the validated request, never an unlinked or document request", async () => {
+  const session = { kind: "bot", userId: "42", connectionId: crypto.randomUUID(),
+    scopes: ["bot_requests:read", "documents:draft:create"] };
+  for (const source of ["task", "document", null]) {
+    let inserted;
+    const request_id = crypto.randomUUID();
+    const db = { query: async (sql, args) => {
+      if (sql.includes("FROM bot_requests WHERE")) return { rows: [{
+        source_kind: source, source_task_id: source === "task" ? "71" : null, source_document_id: source === "document" ? "69" : null,
+        state: "pending", actionable: true, write_request_id: request_id, operation: "create_document_draft",
+      }] };
+      if (sql.includes("FROM bot_write_receipts")) return { rows: [] };
+      if (sql.includes("INSERT INTO documents")) {
+        assert.match(sql, /source_task_id/);
+        inserted = args[4];
+        return { rows: [{id:"99", status:"draft", version:"1:stamp"}] };
+      }
+      return { rows: [{ id:"1" }] };
+    } };
+    await runBotWrite(db, session, "create_document_draft", { title:"記事", body:"本文", request_id,
+      ...(source ? {bot_request_id:crypto.randomUUID()} : {}) }, crypto.randomUUID(), new AbortController().signal,
+      undefined, {botRequestsEnabled:true});
+    assert.equal(inserted, source === "task" ? "71" : null);
+  }
+});

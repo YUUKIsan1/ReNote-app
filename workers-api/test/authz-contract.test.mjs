@@ -186,6 +186,10 @@ test("task: owner and project member can read; outsider gets not-found", { skip:
   const taskId = await seedTask(client, owner, { projectId });
   assert.equal((await queryTaskShow(client, owner, taskId)).task.id, taskId);
   assert.equal((await queryTaskShow(client, member, taskId)).task.id, taskId);
+  const draft = await seedDocument(client, owner, { projectId, title: "非公開の下書き" });
+  await client.query("UPDATE documents SET source_task_id=$1 WHERE id=$2", [taskId, draft]);
+  assert.deepEqual((await queryTaskShow(client, owner, taskId)).task.related_documents.map(d => d.id), [draft]);
+  assert.deepEqual((await queryTaskShow(client, member, taskId)).task.related_documents, []);
   await assert.rejects(queryTaskShow(client, outsider, taskId), notFound);
 });
 

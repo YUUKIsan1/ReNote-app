@@ -357,6 +357,9 @@ export function ConsentForm({
                           {scope === "documents:read" && (
                             <span className="block text-text-secondary">本人所有の下書き本文も対象です。別のBot接続が作成したものも読めます。</span>
                           )}
+                          {scope === "context:read" && (
+                            <span className="block text-text-secondary">自分のタスクや同じスペースのドキュメント、メモ、下書き、スタイルノートから関連箇所を渡します。依頼を読む権限も許可すると、この接続宛ての依頼に自分で添付した参考資料も対象です。保護中の資料は渡しません。</span>
+                          )}
                           <BotStyleReadDisclosure scope={scope} />
                           {scope === "documents:append" && (
                             <span className="block text-text-secondary">本人の下書きシートの末尾に行を足し、下書きドキュメントの末尾に見出し付きで追記します。既存の内容の書き換え・削除、公開はしません。追記先の列や最新の状態を確認するため、本文の読み取りも一緒に選んでください。</span>

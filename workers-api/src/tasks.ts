@@ -136,13 +136,13 @@ function taskPayload(row: QueryResultRow) {
   };
 }
 
-async function queryRelatedDocuments(client: PoolClient, taskId: string) {
+async function queryRelatedDocuments(client: PoolClient, taskId: string, userId: string) {
   const result = await client.query(
     `SELECT id, title, document_type, generated_at
      FROM documents
-     WHERE source_task_id = $1::bigint
+     WHERE source_task_id = $1::bigint AND user_id = $2::bigint
      ORDER BY generated_at DESC`,
-    [taskId],
+    [taskId, userId],
   );
   return result.rows.map((row) => ({
     id: String(row.id),
@@ -184,7 +184,7 @@ export async function queryTaskShow(client: PoolClient, userId: string, taskId: 
   const row = result.rows[0];
   if (!row) throw new TaskNotFoundError(taskId);
 
-  const relatedDocuments = await queryRelatedDocuments(client, taskId);
+  const relatedDocuments = await queryRelatedDocuments(client, taskId, userId);
 
   return {
     task: {

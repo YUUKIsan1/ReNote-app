@@ -214,6 +214,7 @@ export const WORKERS_NOTION_ROUTES: readonly WorkersRoute[] = [
 
 const BOT_UUID = "11111111-1111-4111-8111-111111111111"
 export const WORKERS_BOT_ROUTES: readonly WorkersRoute[] = [
+  { method: "POST", path: /^\/api\/v1\/bot\/context-pack$/, samplePath: "/api/v1/bot/context-pack" },
   { method: "GET", path: /^\/api\/v1\/bot\/style-settings$/, samplePath: "/api/v1/bot/style-settings" },
   { method: "PUT", path: /^\/api\/v1\/bot\/style-settings$/, samplePath: "/api/v1/bot/style-settings" },
   { method: "GET", path: /^\/api\/v1\/bot\/connections$/, samplePath: "/api/v1/bot/connections" },

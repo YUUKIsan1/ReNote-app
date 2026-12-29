@@ -1419,3 +1419,21 @@ for (const canStatus of [false, true]) test(`status reissue requires a capable d
     assert.equal(body.target_status, "in_progress")
   } finally { await ui.close() }
 })
+
+test("タスクの依頼欄で履歴を展開せず完了した下書きだけを開ける", async () => {
+  for (const [state, operation, result_href, expected] of [
+    ["completed", "create_document_draft", "/documents/99", "/documents/99"],
+    ["completed", "set_task_status", "/tasks/1", undefined],
+    ["pending", "create_document_draft", "/documents/99", undefined],
+    ["completed", "create_document_draft", null, undefined],
+    ["completed", "create_document_draft", "https://example.com", undefined],
+  ]) {
+    globalThis.__botHistoryPatch = { state, operation, result_href, source_id: "1" }
+    const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1", status: "pending" }))
+    try {
+      await ui.click("履歴一覧")
+      const link = [...ui.container.querySelectorAll("a")].find(a => a.textContent === "最新の下書きを開く")
+      assert.equal(link?.getAttribute("href"), expected)
+    } finally { await ui.close(); delete globalThis.__botHistoryPatch }
+  }
+})

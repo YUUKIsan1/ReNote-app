@@ -22,6 +22,7 @@ export interface Env {
   MCP_BOT_REQUEST_CREATE_ENABLED?: string;
   /** "true" only, on top of the write plane. Never adds documents:append to existing connections. */
   MCP_DOCUMENT_APPEND_ENABLED?: string;
+  MCP_CONTEXT_PACK_ENABLED?: string;
   MCP_STYLE_NOTE_ENABLED?: string;
   BOT_REQUEST_MUSE_ENABLED?: string;
   /** Opt-in fixed-field diagnostics; enabled only by generated isolated STG config. */
@@ -116,7 +117,7 @@ export interface AuthenticatedSession {
   };
 }
 
-export type BotScope = "tasks:read" | "resume:read" | "documents:draft:create" | "tasks:status:update" | "bot_requests:read" | "documents:read" | "bot_requests:create" | "documents:append";
+export type BotScope = "tasks:read" | "resume:read" | "documents:draft:create" | "tasks:status:update" | "bot_requests:read" | "documents:read" | "bot_requests:create" | "documents:append" | "context:read";
 export interface VerifiedBotToken {
   subject: string;
   connectionId: string;

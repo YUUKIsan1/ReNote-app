@@ -21,7 +21,7 @@ const setup = `DO $$ DECLARE r text; BEGIN FOREACH r IN ARRAY ARRAY[${roles.map(
  GRANT SELECT ON users,withdrawn_users,withdrawal_storage_cleanups,projects,tasks,documents,project_status_options,task_status_events TO ${writers};
  GRANT UPDATE(name) ON projects TO ${writers};
  GRANT UPDATE(title) ON tasks,documents TO ${writers};
- GRANT INSERT(user_id,project_id,title,excerpt,document_type,document_kind,post_format,publication_status,generated_at,created_at,updated_at) ON documents TO ${writers};
+ GRANT INSERT(user_id,project_id,title,excerpt,source_task_id,document_type,document_kind,post_format,publication_status,generated_at,created_at,updated_at) ON documents TO ${writers};
  GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO ${writers};`;
 const chain = ["create-bot-connections-production.sql","create-bot-writes-production.sql","create-bot-requests-production.sql",
   "create-bot-request-wakeups-production.sql","prune-bot-requests-production.sql","add-bot-assignee-routes-production.sql",

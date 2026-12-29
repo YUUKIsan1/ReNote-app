@@ -1,5 +1,7 @@
 import { ZodError, z } from "zod";
 import { AuthenticationError, AuthenticationServiceUnavailableError, authenticate } from "./auth.ts";
+import { contextPackSchema, queryBrowserContextPack } from "./bot-context-pack.ts";
+import { contextPacksEnabled } from "./bot-controls.ts";
 import { botManagementReady } from "./bot-management.ts";
 import {
   BotRequestError,
@@ -131,7 +133,8 @@ function allowedOrigin(request: Request, env: Env): boolean {
 
 export async function handleBotRequests(request: Request, env: Env, fetchImpl: typeof fetch = fetch, db: typeof withBotManagementDb = withBotManagementDb, ctx?: WakeContext): Promise<Response> {
   try {
-    if (!botRequestsUiEnabled(env)) return fail(404, "not_found", "見つかりません。");
+    const context = new URL(request.url).pathname === "/api/v1/bot/context-pack";
+    if (!botRequestsUiEnabled(env) || (context && !contextPacksEnabled(env))) return fail(404, "not_found", "見つかりません。");
     if (!botManagementReady(env)) return fail(503, "bot_disabled", "Bot接続は準備中です。");
     const session = await authenticate(request, env);
     if (!(await env.BOT_OAUTH_RATE!.limit({ key: `browser:${session.subject}` })).success) return fail(429, "rate_limited", "時間をおいて再試行してください。");
@@ -213,7 +216,14 @@ export async function handleBotRequests(request: Request, env: Env, fetchImpl: t
       return fail(400, "invalid_request", "リクエストが無効です。");
     }
     const body = await readJsonBody(request, 8192);
-    if (body instanceof Response) return body;
+    if (body instanceof Response) {
+      if (context) body.headers.set("cache-control", "no-store");
+      return body;
+    }
+    if (context) {
+      const input = contextPackSchema.parse(body);
+      return json(await db(env, client => queryBrowserContextPack(client, session, input, env.MCP_STYLE_NOTE_ENABLED === "true")));
+    }
     const cancel = url.pathname.match(/^\/api\/v1\/bot\/requests\/([0-9a-f-]{36})\/cancel$/);
     if (cancel) {
       if (!uuid.safeParse(cancel[1]).success || body && typeof body === "object" && !Array.isArray(body) && Object.keys(body).length !== 0) return fail(400, "invalid_request", "リクエストが無効です。");
@@ -225,7 +235,7 @@ export async function handleBotRequests(request: Request, env: Env, fetchImpl: t
       if (!botInboxEnabled(env)) return fail(404, "not_found", "見つかりません。");
       if (!uuid.safeParse(review[1]).success) return fail(400, "invalid_request", "リクエストが無効です。");
       const result = await db(env, client => reviewBrowserBotRequest(client, session, review[1], body, {
-        overnight: botRequestOvernightEnabled(env), canNotify: id => pilotWake(env, session.subject, id), deadlinePolicy: botDeadlinePolicy(env),
+        context: contextPacksEnabled(env), overnight: botRequestOvernightEnabled(env), canNotify: id => pilotWake(env, session.subject, id), deadlinePolicy: botDeadlinePolicy(env),
       }));
       // A redo reply is a normal saved request; wake it like a create. Failure never undoes the review.
       if (result.reply && result.reply.request_mode !== "overnight" && !result.replayed) {
@@ -244,7 +254,7 @@ export async function handleBotRequests(request: Request, env: Env, fetchImpl: t
     return await db(env, async client => {
       const { replayed, ...saved } = await createBrowserBotRequest(client, session, body, {
         assignees: botRequestAssigneesEnabled(env), muse: botRequestMuseEnabled(env), conversations,
-        overnight: botRequestOvernightEnabled(env), canNotify: id => pilotWake(env, session.subject, id),
+        context: contextPacksEnabled(env), overnight: botRequestOvernightEnabled(env), canNotify: id => pilotWake(env, session.subject, id),
         deadlinePolicy: botDeadlinePolicy(env),
       });
       // The save is committed. Skip ineligible destinations without a second

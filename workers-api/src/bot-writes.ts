@@ -277,13 +277,16 @@ export async function runBotWrite(
       throw new BotWriteError("request_id_conflict");
     if (!receipt && linkedRequest && linkedRequest.state !== "pending") throw new BotWriteError("request_unavailable");
     if (!receipt && linkedRequest && !linkedRequest.actionable) throw new BotWriteError("request_expired");
+    // Lock the project before its source task, matching task moves and deletion.
+    if ("title" in input && input.project_id) await ownedProject(client, session, input.project_id);
     if (!receipt && linkedRequest) {
       const sourceId = linkedRequest.source_kind === "task" ? linkedRequest.source_task_id : linkedRequest.source_document_id;
       const table = linkedRequest.source_kind === "task" ? "tasks" : "documents";
       const live = await client.query(
         `SELECT 1 FROM ${table} s WHERE s.id=$1::bigint AND s.user_id=$2::bigint
            AND s.project_id IS NOT DISTINCT FROM $3::bigint
-           AND ($3::bigint IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.id=$3::bigint AND p.user_id=$2::bigint))`,
+           AND ($3::bigint IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.id=$3::bigint AND p.user_id=$2::bigint))
+           ${"title" in input && table === "tasks" ? "FOR SHARE OF s" : ""}`,
         [sourceId, session.userId, linkedRequest.project_id],
       );
       if (!live.rows[0]) throw new BotWriteError("request_unavailable");
@@ -292,8 +295,6 @@ export async function runBotWrite(
     if ("task_id" in input)
       current = await ownedTask(client, session, input.task_id);
     else {
-      if (input.project_id)
-        await ownedProject(client, session, input.project_id);
       if (receipt) {
         deniedTarget = { type: "document", id: receipt.id };
         const target = await client.query(
@@ -348,10 +349,11 @@ export async function runBotWrite(
     } else if ("title" in input) {
       const inserted = await client.query(
         `INSERT INTO documents AS d
-        (user_id,project_id,title,excerpt,document_type,document_kind,post_format,publication_status,generated_at,created_at,updated_at)
-        VALUES ($1::bigint,$2::bigint,$3,$4,'draft','knowledge','article','draft',NOW(),NOW(),NOW())
+        (user_id,project_id,title,excerpt,source_task_id,document_type,document_kind,post_format,publication_status,generated_at,created_at,updated_at)
+        VALUES ($1::bigint,$2::bigint,$3,$4,$5::bigint,'draft','knowledge','article','draft',NOW(),NOW(),NOW())
         RETURNING d.id::text,d.publication_status AS status,${VERSION("d")} AS version`,
-        [session.userId, input.project_id ?? null, input.title, input.body],
+        [session.userId, input.project_id ?? null, input.title, input.body,
+          linkedRequest?.source_kind === "task" ? linkedRequest.source_task_id : null],
       );
       result = dto(tool, inserted.rows[0]);
       summary = { connection_id: session.connectionId, changed: true };

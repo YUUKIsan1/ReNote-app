@@ -63,6 +63,8 @@ test("all alternate actions and Bot PUT binding use explicit routes", () => {
   for (const action of ["prepare", "passkey", "decision"]) resolveApiBaseUrl(`/api/v1/bot/consents/${uuid}/${action}`, { method: "POST" }, config)
   for (const action of ["start", "authorize", "finish"]) resolveApiBaseUrl(`/api/v1/bot/passkeys/registration/${action}`, { method: "POST" }, config)
   for (const action of ["start", "finish"]) resolveApiBaseUrl(`/api/v1/bot/passkeys/removal/${action}`, { method: "POST" }, config)
+  assert.equal(resolveApiBaseUrl("/api/v1/bot/context-pack", { method: "POST" }, config), "https://workers.example.com")
+  assert.throws(() => resolveApiBaseUrl("/api/v1/bot/context-pack", { method: "GET" }, config))
   assert.equal(resolveApiBaseUrl(`/api/v1/bot/requests?conversation_id=${uuid}`, { method: "GET" }, config), "https://workers.example.com")
   for (const action of ["cancel", "wake"]) resolveApiBaseUrl(`/api/v1/bot/requests/${uuid}/${action}`, { method: "POST" }, config)
   assert.equal(resolveApiBaseUrl("/api/v1/bot/requests/assignees", { method: "GET" }, config), "https://workers.example.com")

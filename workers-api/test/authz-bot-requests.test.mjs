@@ -25,7 +25,7 @@ const setup = `DO $$ DECLARE r text; BEGIN FOREACH r IN ARRAY ARRAY[${roles.map(
  GRANT SELECT ON users,withdrawn_users,withdrawal_storage_cleanups,projects,tasks,documents,project_status_options,task_status_events TO renote_workers_writer,renote_prod_workers_writer;
  GRANT UPDATE(name) ON projects TO renote_workers_writer,renote_prod_workers_writer;
  GRANT UPDATE(title) ON tasks,documents TO renote_workers_writer,renote_prod_workers_writer;
- GRANT INSERT(user_id,project_id,title,excerpt,document_type,document_kind,post_format,publication_status,generated_at,created_at,updated_at) ON documents TO renote_workers_writer,renote_prod_workers_writer;
+ GRANT INSERT(user_id,project_id,title,excerpt,source_task_id,document_type,document_kind,post_format,publication_status,generated_at,created_at,updated_at) ON documents TO renote_workers_writer,renote_prod_workers_writer;
  GRANT UPDATE(status,updated_at,project_status_option_id) ON tasks TO renote_workers_writer,renote_prod_workers_writer;
  GRANT INSERT(task_id,event_type,from_status,to_status,created_at,updated_at) ON task_status_events TO renote_workers_writer,renote_prod_workers_writer;
  GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO renote_workers_writer,renote_prod_workers_writer;`;
@@ -368,6 +368,7 @@ test("linked writes complete the request in the same transaction and do not run 
   const done = (await f.admin("SELECT state, result_id::text, result_status FROM bot_requests WHERE id=$1",[saved.id])).rows[0];
   assert.equal(done.state, "completed");
   assert.equal(done.result_id, created.id);
+  assert.equal((await f.admin("SELECT source_task_id::text FROM documents WHERE id=$1", [created.id])).rows[0].source_task_id, f.taskId);
   assert.equal(done.result_status, "draft");
   assert.equal((await f.admin("SELECT count(*)::int AS n FROM documents WHERE user_id=$1",[f.userId])).rows[0].n, before+1);
   assert.equal((await f.admin("SELECT count(*)::int AS n FROM bot_write_receipts WHERE connection_id=$1",[f.connectionId])).rows[0].n, 1);

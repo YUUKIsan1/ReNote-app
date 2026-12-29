@@ -71,6 +71,8 @@ test("task show is visible to the owner or project member and includes detail fi
   assert.equal(payload.task.description, "detail");
   assert.equal(payload.task.output_markdown, "成果物");
   assert.equal(payload.task.related_documents[0].id, "20");
+  assert.match(calls[1].text, /user_id = \$2::bigint/);
+  assert.deepEqual(calls[1].values, ["10", "7"]);
   assert.equal("memories" in payload.task, false);
   assert.equal("status_events" in payload.task, false);
 });

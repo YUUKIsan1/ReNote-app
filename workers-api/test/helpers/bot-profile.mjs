@@ -32,7 +32,7 @@ function productionUrl(actual, expected) {
 }
 
 const BOT_FLAGS = ["BOT_OAUTH_ENABLED", "MCP_ENABLED", "MCP_READ_ENABLED", "MCP_WRITE_ENABLED", "MCP_AUDIT_POLICY_APPROVED"];
-const REQUEST_FLAGS = ["MCP_BOT_REQUESTS_ENABLED", "BOT_REQUESTS_UI_ENABLED", "BOT_REQUEST_ASSIGNEES_ENABLED", "MCP_DOCUMENT_READ_ENABLED", "BOT_REQUEST_MUSE_ENABLED", "MCP_BOT_REQUEST_CREATE_ENABLED", "MCP_DOCUMENT_APPEND_ENABLED"];
+const REQUEST_FLAGS = ["MCP_BOT_REQUESTS_ENABLED", "BOT_REQUESTS_UI_ENABLED", "BOT_REQUEST_ASSIGNEES_ENABLED", "MCP_DOCUMENT_READ_ENABLED", "BOT_REQUEST_MUSE_ENABLED", "MCP_BOT_REQUEST_CREATE_ENABLED", "MCP_DOCUMENT_APPEND_ENABLED", "MCP_CONTEXT_PACK_ENABLED"];
 const READ_SCOPES = ["resume:read", "tasks:read"];
 const WRITE_SCOPES = ["documents:draft:create", ...READ_SCOPES, "tasks:status:update"];
 export function productionBotProfile(config) {
@@ -81,6 +81,7 @@ export function productionBotProfile(config) {
   const scopes = active ? [
     ...(write ? WRITE_SCOPES : READ_SCOPES),
     ...(vars.MCP_DOCUMENT_READ_ENABLED === "true" ? ["documents:read"] : []),
+    ...(vars.MCP_DOCUMENT_READ_ENABLED === "true" && vars.MCP_CONTEXT_PACK_ENABLED === "true" ? ["context:read"] : []),
     ...(requests ? ["bot_requests:read"] : []),
     ...(create ? ["bot_requests:create"] : []),
     ...(write && vars.MCP_DOCUMENT_APPEND_ENABLED === "true" ? ["documents:append"] : []),
