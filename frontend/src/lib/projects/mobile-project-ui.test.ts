@@ -128,6 +128,7 @@ test("overview has the shared status/progress/deadline, one next task and latest
   assert.ok(navigation.querySelector('a[href="/projects/41?view=documents"]'))
   assert.doesNotMatch(navigation.textContent, /成果物/)
   for (const text of ["目的", "進行中の調査", "資料11", "資料12"]) assert.ok(f.container.textContent.includes(text), text)
+  assert.ok(f.container.querySelector('a[href="/documents/11?project_id=41"]'))
   assert.doesNotMatch(f.container.textContent, /未着手の確認|完了した確認|資料13|internal-only|PRO|配信予約|法務/)
   assert.ok(f.container.querySelector('a[href="/projects/41"]'))
 })
@@ -145,6 +146,9 @@ test("mobile task filters preserve the default task URL, completed styling and c
 test("documents render real excerpts and deduplicated links without internal source names", async t => {
   const f = await fixture(t); await f.navigate("documents")
   assert.match(f.container.textContent, /資料11の確認事項/)
+  assert.ok(f.container.querySelector('a[href="/documents/11?project_id=41"]'))
+  assert.equal(f.container.querySelector('[aria-label="ドキュメント本文"]'), null)
+  assert.equal(f.state.calls.some(c => c.path === "/api/v1/documents/11"), false)
   assert.match(f.container.textContent, /参照リンク/)
   assert.equal(f.container.querySelectorAll('a[href="https://example.invalid/reference"]').length, 1)
   assert.doesNotMatch(f.container.textContent, /notion|internal-only/)
@@ -287,7 +291,9 @@ test("mobile task chips include counts and desktop task header keeps outcome edi
 
 test("Document refresh keeps the same card nodes until the replacement pages complete", async t => {
   const f = await fixture(t); await f.navigate("documents")
-  const card = f.container.querySelector('a[href="/projects/41?view=documents&document=11"]')
+  const selector = 'a[href="/documents/11?project_id=41"]'
+  const card = f.container.querySelector(selector)
+  assert.ok(card)
   const second = pendingResponse()
   f.state.beforeRequest = async url => {
     if (url.pathname !== "/api/v1/documents") return
@@ -295,11 +301,11 @@ test("Document refresh keeps the same card nodes until the replacement pages com
     return jsonResponse({ documents: [doc("99", "2026-11-22T01:00:00Z")], next_cursor: "second" })
   }
   await act(async () => window.dispatchEvent(new Event(PROJECTS_CHANGED_EVENT))); await f.flush()
-  assert.equal(f.container.querySelector('a[href="/projects/41?view=documents&document=11"]'), card)
+  assert.equal(f.container.querySelector(selector), card)
   assert.doesNotMatch(f.container.textContent, /資料99/)
   await act(async () => second.resolve(jsonResponse({ documents: [], next_cursor: null }))); await f.flush()
   assert.match(f.container.textContent, /資料99/)
-  assert.equal(f.container.querySelector('a[href="/projects/41?view=documents&document=11"]'), null)
+  assert.equal(f.container.querySelector(selector), null)
 })
 test("real create FAB returns on desktop work and opens an unscoped memo", async t => {
   const f = await fixture(t, s => { s.showFab = true })

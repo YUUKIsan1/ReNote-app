@@ -4,22 +4,28 @@ import type { MouseEvent as ReactMouseEvent, ReactNode } from "react"
 import { useState } from "react"
 import { useRouter } from "next/navigation"
 import { DocumentDetailClient } from "@/components/documents/DocumentDetailClient"
+import { matchesDocumentContext } from "./DocumentContext"
 import { EditDocumentClient } from "@/components/documents/EditDocumentClient"
 import { TaskDetailDialog, useTaskDetailConfirmLeave } from "@/components/tasks/TaskDetailDialog"
 import { DOCUMENT_POPUP_PARAM, documentIdFromUrl, openPopupHref, TASK_POPUP_PARAM, taskIdFromUrl } from "@/lib/navigation/entity-popup"
 
 /** Read, edit and organize one Document without leaving the page underneath. */
-export function DocumentPopup({ documentId, onClose }: { documentId: string; onClose: () => void }) {
+export function DocumentPopup({ documentId, projectId, onClose }: { documentId: string; projectId?: string; onClose: () => void }) {
   const [editing, setEditing] = useState(false)
   return (
     <TaskDetailDialog appearance="document" onClose={onClose} presentation="modal" size="wide" title="ドキュメント詳細">
       <PopupLinks documentId={documentId} onEdit={() => setEditing(true)}>
-        <DocumentDetailClient documentId={documentId} popup={{
+        <DocumentDetailClient documentId={documentId} projectId={projectId} popup={{
           editing,
           onClose,
-          renderEditor: (owner, onSaved) => <EditDocumentClient documentId={documentId} owner={owner} popup={{
+          renderEditor: (owner, onSaved) => <EditDocumentClient documentId={documentId} projectContextId={projectId} owner={owner} popup={{
+            onClose,
             onCancel: () => setEditing(false),
-            onSaved: (saved) => { onSaved(saved); setEditing(false) },
+            onSaved: (saved) => {
+              if (!matchesDocumentContext(saved, documentId, projectId)) return onClose()
+              onSaved(saved)
+              setEditing(false)
+            },
           }} />,
         }} />
       </PopupLinks>
@@ -49,7 +55,7 @@ function PopupLinks({ children, documentId, onEdit }: { children: ReactNode; doc
     const taskId = taskIdFromUrl(url, origin)
     const nextDocumentId = documentIdFromUrl(url, origin)
     const href = taskId ? openPopupHref(window.location.href, TASK_POPUP_PARAM, taskId)
-      : nextDocumentId ? openPopupHref(window.location.href, DOCUMENT_POPUP_PARAM, nextDocumentId)
+      : nextDocumentId ? openPopupHref(window.location.href, DOCUMENT_POPUP_PARAM, nextDocumentId, url.searchParams.get("project_id"))
       : `${url.pathname}${url.search}${url.hash}`
     void (async () => {
       if (confirmLeave && !await confirmLeave()) return
