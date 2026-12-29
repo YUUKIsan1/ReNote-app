@@ -70,7 +70,8 @@ function SettingsLink({ separate, primary = false }: { separate: boolean; primar
   </Link>
 }
 
-export function BotRequestNotice({ message, showSettings, emptyHistory, hasHistory, separate = false, retry, busy }: RequestFailure & {
+// History can cover a composer with an unsent draft or a reply.
+export function BotRequestNotice({ message, showSettings, emptyHistory, hasHistory, separate = true, retry, busy }: RequestFailure & {
   hasHistory?: boolean; separate?: boolean; retry?: () => void; busy?: boolean
 }) {
   const empty = emptyHistory && !hasHistory
@@ -214,6 +215,7 @@ function BotRequestForm({ active = true, agentPicker, historyInList = false, ini
   const [deadline, setDeadline] = useState(initialPreferences?.deadline ?? "")
   const [note, setNote] = useState(initialPreferences?.note ?? "")
   const [deadlineError, setDeadlineError] = useState<string | null>(null)
+  const separateSettings = sourceKind === "task" || Boolean(instruction || note)
   useEffect(() => { onBusyChange?.(pending); return () => onBusyChange?.(false) }, [onBusyChange, pending])
   const statusAllowed = sourceKind === "task" && (status === "pending" || status === "in_progress")
 
@@ -394,7 +396,7 @@ function BotRequestForm({ active = true, agentPicker, historyInList = false, ini
       {!embedded && (!error || preview) && <p className="mt-3 text-sm leading-6 text-text-secondary">依頼文と対象の保存済みの内容をBotへ渡します。公開・承認はしません。</p>}
       {!preview && pending && <p role="status" className="text-sm leading-6 text-text-secondary">対象とBot接続を確認しています…</p>}
       {error && <div className="mt-3">
-        <BotRequestNotice {...error} separate={sourceKind === "task" || Boolean(instruction || note)}
+        <BotRequestNotice {...error} separate={separateSettings}
           retry={!preview ? load : undefined} busy={pending || otherPending} />
       </div>}
       {!preview && error ? (
@@ -439,7 +441,7 @@ function BotRequestForm({ active = true, agentPicker, historyInList = false, ini
                       <p className="text-base font-semibold text-text-primary">未設定</p>
                       {preview.connections.length > 0 && <p className="text-xs text-text-secondary">{statusReissue ? "ステータスの変更権限が必要です。" : "下書きの作成権限が必要です。"}</p>}
                     </div>
-                    <SettingsLink separate={sourceKind === "task"} />
+                    <SettingsLink separate={separateSettings} />
                   </div>
                 ) : replyToRequestId ? <div>
                   <p className="text-xs text-text-secondary">{destinationLabel}</p>
@@ -593,7 +595,7 @@ export function BotRequestHistory({ owner, sourceKind, sourceId, revision, onBus
     onBusyChange?.(value)
   }, [onBusyChange])
   if (!isBotRequestsUiEnabled()) return null
-  const notice = error && <BotRequestNotice {...error} hasHistory={Boolean(items?.length)} separate={sourceKind === "task"} busy={blocked || refreshing}
+  const notice = error && <BotRequestNotice {...error} hasHistory={Boolean(items?.length)} busy={blocked || refreshing}
     retry={!items?.length ? () => { setRefreshing(true); setRefreshRevision(value => value + 1) } : undefined} />
   if (items?.some(item => item.conversation_id)) return <BotConversationHistory showGuide={showGuide} owner={owner} rows={items} truncated={truncated} error={notice} revision={revision + refreshRevision} blocked={blocked} onBusyChange={onBusyChange} onRefresh={() => setRefreshRevision(value => value + 1)} renderReply={(turn, done, busy, close) => <ConversationReply key={turn.id} owner={owner} sourceKind={sourceKind} sourceId={sourceId} turn={turn} onClose={close} onSaved={done} onBusyChange={busy} />} />
   const pendingItems = items?.filter(item => requestIsOpen(item.state, item.expires_at)) ?? []

@@ -1078,8 +1078,10 @@ test("a 404 while refreshing keeps the visible request history", async () => {
   } finally { await ui.close() }
 })
 
-test("unavailable Bot submission keeps the draft and never resubmits on its own", async () => {
+test("after a failed submission, opening settings from history preserves the draft without resending", async t => {
+  const open = t.mock.method(win, "open", () => null)
   const ui = await mount(createElement(BotRequestPanel, { sourceKind: "document", sourceId: "1" }), {
+    historyStatus: 404,
     saveError: { status: 404, code: "not_found", message: "見つかりません。" },
   })
   try {
@@ -1087,7 +1089,15 @@ test("unavailable Bot submission keeps the draft and never resubmits on its own"
     await enterInstruction(ui.container, "編集中の依頼文")
     await ui.click("この内容でBotに依頼する")
     assert.doesNotMatch(ui.container.textContent, /HTTP|見つかりません/)
-    assert.equal(ui.container.querySelector('a[href="/settings/bots"]')?.target, "_blank")
+    assert.equal(visibleNodes(ui.container, 'a[href="/settings/bots"]')[0]?.getAttribute("target"), "_blank")
+    assert.equal(ui.container.querySelector("textarea")?.value, "編集中の依頼文")
+    await ui.click("履歴一覧")
+    const [settings] = visibleNodes(ui.container, 'a[href="/settings/bots"]')
+    assert.ok(settings instanceof HTMLElement)
+    await act(async () => settings.click())
+    assert.deepEqual(open.mock.calls.map(call => call.arguments.slice(0, 2)), [[win.location.origin + "/settings/bots", "_blank"]])
+    assert.match(settings.getAttribute("rel") ?? "", /noopener noreferrer/)
+    await ui.click("依頼する")
     assert.equal(ui.container.querySelector("textarea")?.value, "編集中の依頼文")
     assert.equal(ui.calls.filter(c => c.method === "POST").length, 1)
   } finally { await ui.close() }
@@ -1269,7 +1279,7 @@ test("a previous owner's late preview cannot add its Bot names to the next owner
   } finally { await ui.releaseA(); await ui.close() }
 })
 
-for (const sourceKind of ["task", "document"]) test(`${sourceKind}: connection settings link respects keeping a Task open`, async t => {
+for (const sourceKind of ["task", "document"]) test(`${sourceKind}: connection settings preserve an open Task or a draft`, async t => {
   assigneeEntry(t, { connection_id: null })
   const ui = await mount(createElement(BotRequestPanel, { sourceKind, sourceId: "1" }), { previewConnections: [] })
   try {
@@ -1278,6 +1288,9 @@ for (const sourceKind of ["task", "document"]) test(`${sourceKind}: connection s
     assert.ok(link)
     assert.equal(link.getAttribute("target"), sourceKind === "task" ? "_blank" : null)
     if (sourceKind === "task") assert.match(link.getAttribute("rel"), /noopener/)
+    await enterInstruction(ui.container)
+    assert.equal(link.getAttribute("target"), "_blank")
+    assert.match(link.getAttribute("rel"), /noopener noreferrer/)
   } finally { await ui.close() }
 })
 
