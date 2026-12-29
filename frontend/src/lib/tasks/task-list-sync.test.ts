@@ -5,6 +5,9 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { fileURLToPath } from "node:url"
+import { IDBFactory } from "fake-indexeddb"
+import { readCachedResponse, remember } from "../pwa/offline-views.ts"
+import { enqueueOutbox } from "../pwa/outbox.ts"
 
 const frontend = fileURLToPath(new URL("../../../", import.meta.url))
 const req = createRequire(join(frontend, "package.json"))
@@ -12,7 +15,7 @@ const { build, stop } = req("esbuild")
 const { Window } = req("happy-dom")
 const dir = mkdtempSync(join(tmpdir(), "renote-task-list-sync-"))
 const mocks = {
-  "next/link": `import React from 'react';export default function Link({children,prefetch,onNavigate,replace,...props}){
+  "next/link": `import React from 'react';export default function Link({children,prefetch,onNavigate,replace,scroll,...props}){
     if(onNavigate) props.onClick=event=>{
       onNavigate(event)
       if(!event.defaultPrevented) globalThis.__taskSync.router[replace?'replace':'push'](props.href)
@@ -29,8 +32,6 @@ const mocks = {
   "@/components/projects/ProjectProgressSummary": `export const ProjectProgressSummary=()=>null;`,
   "@/components/common/ConfirmDialogProvider": `export const useConfirmDialog=()=>async()=>{globalThis.__taskSync.confirmCalls++;return globalThis.__taskSync.confirm};`,
   "@/components/projects/ProjectStatusOptionsContext": `export const useOptionalProjectStatusOptions=()=>null;`,
-  "@/components/tasks/TaskFilters": `export const TaskFilters=()=>null;`,
-  "@/components/tasks/WorkViewToggle": `export const WorkViewToggle=()=>null;`,
   "@/lib/last-visited": `export const recordEntityVisit=()=>{};export const dropVisitedEntity=()=>{};`,
   "@/lib/product-events": `export const trackProjectRevisited=()=>{};`,
   "@/lib/api/calendar": `export const fetchCalendar=async()=>{globalThis.__taskSync.calendarReads++;return globalThis.__taskSync.calendarData};export const chooseCalendarEventSlot=()=>{};export const respondToCalendarEvent=()=>{};export const updateCalendarEvent=async()=>{globalThis.__taskSync.calendarWrites++;return {}};`,
@@ -310,6 +311,192 @@ for (const [label, component, props] of [
     assert.match(f.list.textContent, /進行中/)
   })
 }
+
+test("タスク一覧の表示切替はフィルターを維持し、プロジェクト内ではタイムラインを追加しない", async t => {
+  const f = await fixture(t, WorkListSurface, {}, s => { s.params = new URLSearchParams("status=pending&project_id=12") })
+  const link = f.list.querySelector('a[href*="view=timeline"]')
+  assert.equal(link?.textContent, "タイムライン")
+  assert.equal(link.getAttribute("href"), "/tasks?status=pending&project_id=12&view=timeline")
+  f.state.params = new URLSearchParams(link.search)
+  await f.render()
+  assert.equal(f.list.querySelector('a[aria-current="page"]')?.textContent, "タイムライン")
+  assert.ok(f.list.querySelector('a[href="/tasks?status=pending&project_id=12"]'))
+  assert.ok(f.list.querySelector('a[href="/tasks?status=pending&project_id=12&view=board"]'))
+  const project = await fixture(t, WorkListSurface, { projectId: "12" }, s => s.params.set("view","timeline"))
+  assert.equal(project.list.querySelector('[aria-label="タスクのタイムライン"]'), null)
+  assert.match(project.list.textContent, /同期確認用Task/)
+})
+
+test("タスクタイムラインで作成直後に絞り込んだとき、条件外の新規タスクを残さない", async t => {
+  const f = await fixture(t, WorkListSurface, {}, s => {
+    s.params = new URLSearchParams("view=timeline&created=41&status_mismatch=41")
+  })
+  assert.ok(f.list.querySelector("#task-row-41"))
+  assert.match(f.list.textContent, /作業を保存しました/)
+  const status = f.list.querySelector('option[value="approved"]').closest("select")
+  await act(() => {
+    status.value = "approved"
+    status.dispatchEvent(new win.Event("change", { bubbles: true }))
+  })
+  assert.equal(f.state.paths.at(-1), "/tasks?view=timeline&status=approved")
+  f.state.params = new URL(f.state.paths.at(-1), "https://app.example").searchParams
+  f.state.api = async path => {
+    assert.equal(path, "/api/v1/tasks?status=approved")
+    return { tasks: [] }
+  }
+  await f.render()
+  assert.match(f.list.textContent, /条件に合うタスクはありません/)
+  assert.equal(f.list.querySelector("#task-row-41"), null)
+})
+
+for (const createdProject of ["13", null]) {
+  for (const direct of [true, false]) {
+    test(`タスクタイムラインの${direct ? "直リンク" : "一覧からの切替"}で${createdProject ? "別所属" : "未所属"}の作成タスクを集計しない`, async t => {
+      const calls = []
+      const f = await fixture(t, WorkListSurface, {}, s => {
+        s.params = new URLSearchParams("project_id=12&created=42&status_mismatch=42")
+        if (direct) s.params.set("view", "timeline")
+        const visible = { ...s.snapshotTask(), project_id: "12", scheduled_at: new Date().toISOString() }
+        s.api = async path => {
+          calls.push(path)
+          if (path === "/api/v1/tasks/42") return { task: { ...visible, id: "42", project_id: createdProject, title: "対象外" } }
+          return { tasks: [visible] }
+        }
+      })
+      if (!direct) {
+        assert.ok(!f.list.querySelector("#task-row-42"))
+        const link = f.list.querySelector('a[href*="view=timeline"]')
+        assert.equal(link.getAttribute("href"), "/tasks?project_id=12&view=timeline")
+        f.state.params = new URLSearchParams(link.search)
+        await f.render()
+      }
+      const chart = f.list.querySelector('[aria-label="タスクのタイムライン"]')
+      assert.match(chart.querySelector("h2").textContent, /期間内 1件/)
+      assert.deepEqual([...chart.querySelectorAll('a[id^="task-row-"]')].map(a => a.id), ["task-row-41"])
+      assert.doesNotMatch(f.list.textContent, /対象外|作業を保存しました/)
+      assert.ok(calls.length && calls.every(path => path === "/api/v1/tasks?project_id=12"))
+      for (const link of f.list.querySelectorAll("a")) {
+        assert.doesNotMatch(link.search, /created=|status_mismatch=/)
+      }
+      const clear = [...f.list.querySelectorAll("a")].find(a => a.textContent === "クリア")
+      assert.equal(clear.getAttribute("href"), "/tasks?view=timeline")
+    })
+  }
+}
+
+for (const filter of ["status=pending", "delegation_type=other"]) {
+  test(`タスク一覧の表示時に作成通知より ${filter} を優先する`, async t => {
+    const calls = []
+    const f = await fixture(t, WorkListSurface, {}, s => {
+      s.params = new URLSearchParams(`view=board&${filter}&created=41&status_mismatch=41`)
+      s.api = async path => {
+        calls.push(path)
+        return { tasks: [] }
+      }
+    })
+    assert.deepEqual(calls, [`/api/v1/tasks?${filter}`])
+    assert.match(f.list.textContent, /条件に合うタスクはありません/)
+    assert.doesNotMatch(f.list.textContent, /作業を保存しました/)
+  })
+}
+
+test("タスクタイムラインのキャッシュ復元時に移動済みと種別違いの送信待ちを行・件数に含めない", async t => {
+  const previous = globalThis.indexedDB
+  globalThis.indexedDB = new IDBFactory()
+  t.after(() => { globalThis.indexedDB = previous })
+  const owner = "fixture-owner"
+  const query = "project_id=12&delegation_type=code"
+  const path = `/api/v1/tasks?${query}`
+  const first = {
+    id: "41", title: "確認", project_id: "12", project_name: "準備", status: "pending",
+    delegation_type: "code", scheduled_at: new Date().toISOString(),
+  }
+  const second = { ...first, id: "42", title: "移動した作業" }
+  await remember(owner, path, { tasks: [first, second] })
+  await remember(owner, "/api/v1/tasks?project_id=13", {
+    tasks: [{ ...second, project_id: "13", project_name: "移動先" }],
+  })
+  await enqueueOutbox(owner, {
+    method: "POST", path: "/api/v1/tasks", idempotencyKey: crypto.randomUUID(),
+    body: JSON.stringify({ task: {
+      title: "別種別の作業", project_id: "12", delegation_type: "other", scheduled_at: first.scheduled_at,
+    } }),
+  })
+  const cached = await readCachedResponse(owner, path)
+  assert.ok(cached)
+  const f = await fixture(t, WorkListSurface, {}, s => {
+    s.params = new URLSearchParams(`view=timeline&${query}`)
+    s.api = async url => {
+      assert.equal(url, path)
+      return cached.data
+    }
+  })
+  const chart = f.list.querySelector('[aria-label="タスクのタイムライン"]')
+  assert.match(chart.querySelector("h2").textContent, /期間内 1件/)
+  assert.equal(chart.querySelector("h3 span:last-child").textContent, "1件")
+  assert.ok(chart.querySelector("#task-row-41"))
+  assert.doesNotMatch(chart.textContent, /移動した作業|移動先|別種別の作業|送信待ち/)
+})
+
+test("タスクタイムラインで送信待ちの所属先名が未取得でも未所属と表示しない", async t => {
+  const f = await fixture(t, WorkListSurface, {}, s => {
+    s.params = new URLSearchParams("view=timeline&project_id=12")
+    s.patchTask({ id: "pending-new", offline_pending: true, project_id: "12", project_name: null })
+  })
+  const chart = f.list.querySelector('[aria-label="タスクのタイムライン"]')
+  assert.match(chart.textContent, /送信待ち/)
+  assert.doesNotMatch(chart.textContent, /プロジェクト未設定/)
+})
+
+test("タスクタイムラインは同日の期限を時刻順に表示し、未所属・期間外・未送信を区別する", async t => {
+  const today = new Date()
+  const at = hour => new Date(today.getFullYear(), today.getMonth(), today.getDate(), hour).toISOString()
+  const f = await fixture(t, WorkListSurface, {}, s => {
+    s.params = new URLSearchParams("view=timeline&delegation_type=other")
+    s.api = async path => {
+      assert.equal(path, "/api/v1/tasks?delegation_type=other")
+      s.reads++
+      const base = s.snapshotTask()
+      return { tasks: [
+        { ...base, scheduled_at: at(17) },
+        { ...base, id: "42", scheduled_at: at(9), project_id: "12", project_name: "準備", status: "approved" },
+        { ...base, id: "43", scheduled_at: at(-24 * 28) },
+        { ...base, id: "44", scheduled_at: at(24 * 21) },
+        { ...base, id: "pending-new", offline_pending: true },
+      ] }
+    }
+  })
+  const chart = f.list.querySelector('[aria-label="タスクのタイムライン"]')
+  assert.ok(chart?.querySelector('[aria-current="date"]'))
+  assert.deepEqual([...chart.querySelectorAll('a[id^="task-row-"]')].map(a => a.id), ["task-row-43","task-row-42","task-row-41","task-row-44"])
+  assert.match(chart.querySelector("#task-row-42").textContent, /準備/)
+  assert.match(chart.querySelector("#task-row-41").textContent, /プロジェクト未設定/)
+  assert.match(chart.querySelector("#task-row-42").textContent, /完了/)
+  assert.match(chart.querySelector("#task-row-43").textContent, /期限切れ/)
+  assert.equal(chart.querySelector("#task-row-41").getAttribute("href"), "/tasks?view=timeline&delegation_type=other&task=41")
+  assert.match(chart.textContent, /送信待ち/)
+  assert.equal(chart.querySelector('a[href*="pending-new"]'), null)
+  const next = [...chart.querySelectorAll("button")].find(b => b.textContent === "次へ")
+  await act(() => next.click())
+  assert.equal(chart.querySelector('[aria-current="date"]'), null)
+  assert.equal(chart.querySelector("#task-row-44").closest("details"), null)
+  assert.equal(f.state.reads, 1)
+})
+
+test("タスクタイムラインは未所属のタスクの詳細で期限を保存・解除すると再配置する", async t => {
+  const f = await fixture(t, WorkListSurface, {}, s => s.params.set("view", "timeline"))
+  assert.match(f.list.textContent, /期限未設定/)
+  await f.open()
+  await editTaskField(f, 'input[aria-label="期限"]', "2026-11-25T20:00")
+  await f.save()
+  assert.doesNotMatch(f.list.textContent, /期限未設定/)
+  assert.match(f.list.querySelector("#task-row-41").textContent, /20:00/)
+  await editTaskField(f, 'input[aria-label="期限"]', "")
+  await f.save()
+  await f.dismiss()
+  assert.match(f.list.textContent, /期限未設定/)
+  assert.equal(f.state.metadataWrites.length, 2)
+})
 
 test("保存中に詳細がアンマウントされても、保存完了後に一覧を更新する", async t => {
   const f = await fixture(t)

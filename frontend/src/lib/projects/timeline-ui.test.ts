@@ -784,8 +784,26 @@ test("range dropdown changes the displayed days without resetting filters or fet
   }
 })
 
-test("changing range and returning to Today bring the anchor into view without resetting manual scroll on filtering", async t => {
+test("desktop advances the date marker at midnight without moving a manually scrolled timeline", async t => {
+  const intervals = t.mock.method(win, "setInterval")
   const f = await fixture(t)
+  const tick = intervals.mock.calls.find(call => call.arguments[1] === 60_000)?.arguments[0]
+  assert.ok(tick)
+  const grid = f.container.querySelector('[aria-label="横軸タイムライン"]')
+  Object.defineProperty(grid, "clientWidth", { value: 1000, configurable: true })
+  await selectRange(f, "3m")
+  const marker = () => grid.querySelector('[aria-current="date"]')?.textContent
+  assert.match(marker(), /12\/29/)
+  grid.scrollLeft = 3100
+  t.mock.timers.setTime(new Date(2026, 11, 30).getTime())
+  await act(() => tick())
+  assert.match(marker(), /12\/30/)
+  assert.equal(grid.scrollLeft, 3100)
+})
+
+test("desktop marks today without a Today button and brings it into view when navigating back", async t => {
+  const f = await fixture(t)
+  assert.ok(![...f.container.querySelectorAll("button")].some(el => el.textContent === "今日"))
   const clickText = async text => {
     const button = [...f.container.querySelectorAll("button")].find(el => el.textContent === text)
     await act(async () => button.click())
@@ -808,12 +826,9 @@ test("changing range and returning to Today bring the anchor into view without r
   await clickText("次へ")
   assert.equal(grid.scrollLeft, 0)
   assert.equal(grid.querySelector('[aria-current="date"]'), null)
-  for (let i = 0; i < 2; i++) {
-    grid.scrollLeft = 2900
-    await clickText("今日")
-    assertTodayVisible()
-    assert.equal(rangeSelect(f).value, "3m")
-  }
+  await clickText("前へ")
+  assertTodayVisible()
+  assert.equal(rangeSelect(f).value, "3m")
 })
 
 async function mobileFixture(t, setup) {
@@ -895,7 +910,7 @@ test("mobile timeline summarizes many crowded days above projects and respects m
   assert.match(chart.textContent, /21–28/)
 })
 
-test("mobile filters, period changes and Today retain state without fetching; tasks beyond the window stay reachable", async t => {
+test("mobile period arrows keep filters and tasks without fetching or showing a Today button", async t => {
   const f = await mobileFixture(t, s => {
     s.tasks = [sampleTask("1","pending","2099-03-01T12:00:00Z"), sampleTask("2","approved")]
   })
@@ -908,9 +923,14 @@ test("mobile filters, period changes and Today retain state without fetching; ta
   await f.click('input[type="checkbox"]')
   await act(() => toggle.click())
   await f.click('[data-mobile-project="41"]')
+  assert.ok(![...f.container.querySelectorAll("button")].some(el => el.textContent === "今日"))
+  const chart = f.container.querySelector('[aria-label="プロジェクトごとのタイムライン"]')
+  assert.ok(chart.querySelector('[aria-current="date"]'))
   for (const range of ["1m","3m","2w"]) {
     await selectRange(f,range)
-    for (const text of ["次へ","今日"]) await act(() => [...f.container.querySelectorAll("button")].find(el => el.textContent === text).click())
+    const dates = f.container.querySelector('p[aria-live="polite"]').textContent
+    for (const text of ["次へ","前へ"]) await act(() => [...f.container.querySelectorAll("button")].find(el => el.textContent === text).click())
+    assert.equal(f.container.querySelector('p[aria-live="polite"]').textContent, dates)
     assert.equal(rangeSelect(f).value, range)
     assert.ok(f.container.querySelector('[data-task-id="1"]'))
     assert.ok(f.container.querySelector('[data-task-id="2"]'))

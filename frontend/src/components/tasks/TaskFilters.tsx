@@ -5,6 +5,7 @@ import { useEffect, useState, type ReactNode } from "react"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import { SlidersHorizontal, X } from "lucide-react"
 import { fetchProjects } from "@/lib/api/projects"
+import { withoutTaskCreationNotice } from "@/lib/tasks/created-task-list"
 import type { Project } from "@/types/project"
 import type { DelegationType, TaskStatus } from "@/types/task"
 
@@ -71,9 +72,12 @@ export function TaskFilters({
     }
   }, [projectId])
 
-  function hrefFor(key: string, value: string) {
-    const params = new URLSearchParams(searchParams.toString())
+  function filterParams() {
+    return projectId ? new URLSearchParams(searchParams.toString()) : withoutTaskCreationNotice(searchParams)
+  }
 
+  function hrefFor(key: string, value: string) {
+    const params = filterParams()
     if (value) {
       params.set(key, value)
     } else {
@@ -89,7 +93,7 @@ export function TaskFilters({
   }
 
   function clearSecondaryFiltersHref() {
-    const params = new URLSearchParams(searchParams.toString())
+    const params = filterParams()
     params.delete("delegation_type")
     params.delete("status")
     params.delete("status_option_id")

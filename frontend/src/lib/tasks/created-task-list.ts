@@ -1,3 +1,10 @@
+export function withoutTaskCreationNotice(searchParams: URLSearchParams) {
+  const params = new URLSearchParams(searchParams.toString())
+  params.delete("created")
+  params.delete("status_mismatch")
+  return params
+}
+
 export function shouldLoadMoreForCreatedTask(options: {
   createdTaskId: string | null
   loading: boolean
