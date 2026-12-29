@@ -1018,7 +1018,7 @@ test("semantic receipts combine the delivered page and pack without tracking a l
   assert.equal(links.filter(r=>r.parent_kind==="memo"&&r.parent_id===extra).length,1);
 });
 
-async function qualityFixture(t, {enabled=true, install=true, pack=true,link=false,memo=false,redo=false}={}) {
+async function qualityFixture(t, {enabled=true, install=true, pack=true,link=false,memo=false,redo=false,missing=""}={}) {
   const f=await semanticFixture(t);
   const {c,owner,page,task,project}=f;
   await c.query(`GRANT INSERT(user_id,project_id,title,excerpt,source_task_id,document_type,document_kind,post_format,publication_status,generated_at,created_at,updated_at)
@@ -1039,6 +1039,7 @@ async function qualityFixture(t, {enabled=true, install=true, pack=true,link=fal
   await c.query("UPDATE documents SET excerpt='旅費のスタイル' WHERE id=$1",[note]);
   await f.save({style_document_id:note});
   const memoId=memo?await seedMemo(c,owner.id,{projectId:project,text:"旅費の原本"}):null;
+  if (missing) await c.query("UPDATE tasks SET objective='旅費' WHERE id=$1",[task]);
   let request=await f.create(task,{instruction:"必須語：旅費\n見出しを付ける。",...(link?{reference_document_ids:[page]}:{})});
   let previous;
   if (redo) {
@@ -1049,7 +1050,23 @@ async function qualityFixture(t, {enabled=true, install=true, pack=true,link=fal
   }
   const item=await f.as(()=>useBotConnection(c,f.token,["bot_requests:read"],async(s,db)=>
     (await queryBotRequests(db,s,{view:"pending",limit:20},null,{draftChecks:enabled,conversations:true})).items[0]));
-  if(pack) await f.read({bot_request_id:request.id},env);
+  if (missing) {
+    const args={bot_request_id:request.id};
+    const first=await f.read({...args,limit:missing==="repeat"?10:1},env);
+    assert.equal(first.items[0].kind,"task");
+    if (missing==="link") {
+      const second=await f.received();
+      assert.ok(second.items[0].instruction.includes("/documents/"+page));
+    } else {
+      const {client:locker}=await makeAuthzDb();
+      try {
+        await locker.query("BEGIN");
+        if (missing==="lock") await locker.query("SELECT FROM bot_draft_checks WHERE request_id=$1 FOR UPDATE",[request.id]);
+        const second=await f.read(args,missing==="lock" || missing==="complete"?env:{});
+        assert.ok(second.items.some(i=>i.id===page && i.kind!=="task"));
+      } finally {await locker.query("ROLLBACK");locker.release()}
+    }
+  } else if(pack) await f.read({bot_request_id:request.id},env);
   const save=()=>f.as(()=>useBotConnection(c,f.token,["documents:draft:create"],(actor,db)=>runBotWrite(db,actor,"create_document_draft",
     {request_id:item.write_request_id,bot_request_id:item.id,project_id:project,title:"結果",body:"旅費を公開"},
     crypto.randomUUID(),new AbortController().signal,undefined,{botRequestsEnabled:true,draftChecks:enabled})));
@@ -1198,4 +1215,58 @@ test("quality suppresses stale source versions, revoked context scope and stale 
   await f.run();
   assert.deepEqual(f.sent,[]);
   assert.equal(await f.inbox(),undefined);
+});
+
+test("quality fully recorded re-delivery remains checkable after SQL reapplication",{skip:!READY},async t=>{
+  const f=await qualityFixture(t,{missing:"complete",link:true});
+  await f.c.query(file("add-draft-quality-production.sql"));
+  await f.run();
+  assert.equal(f.sent.length,1);
+  assert.equal((await f.received()).state,"done");
+  await protectDoc(f.c,f.page);
+  for(const read of [f.received,f.inbox,f.history,f.thread]) assert.equal(await read(),undefined);
+});
+
+for(const missing of ["off","lock","repeat","link"]) test("quality incomplete receipts suppress all checks but preserve saving and acceptance "+missing,{skip:!READY},async t=>{
+  const f=await qualityFixture(t,{missing,link:missing==="link"});
+  assert.equal(f.draft.status,"draft");
+  if (missing==="off") await f.c.query("UPDATE documents SET project_id=NULL WHERE id=$1",[f.page]);
+  if (missing==="lock") await f.c.query("UPDATE documents SET excerpt='新しい版' WHERE id=$1",[f.page]);
+  await f.run();
+  assert.equal(f.sent.length,0);
+  for(const read of [f.received,f.inbox,f.history,f.thread]) assert.equal(await read(),undefined);
+  const {readBrowserBotInbox}=await import("../src/bot-inbox.ts");
+  const card=(await f.as(()=>readBrowserBotInbox(f.c,f.session))).items[0];
+  const result=await f.as(()=>reviewBrowserBotRequest(f.c,f.session,card.id,
+    {decision:"accepted",client_operation_id:crypto.randomUUID()},{overnight:false,canNotify:()=>false}));
+  assert.equal(result.decision,"accepted");
+});
+
+for(const mode of ["none","title","body","legacy","expanded"]) test("quality preserves actual task attachment through inbox and browser replies "+mode,{skip:!READY},async t=>{
+  const f=await semanticFixture(t);
+  const {c,task,owner}=f;
+  await c.query(file("add-draft-quality-production.sql"));
+  await c.query("UPDATE tasks SET description='本人だけの本文' WHERE id=$1",[task]);
+  const token=await f.connection(owner,["bot_requests:read","documents:draft:create"]);
+  const create=fields=>f.create(task,{connection_id:token.connectionId,...fields});
+  const request=await create({include_source_text:mode!=="none",include_task_body:mode==="body"});
+  if(mode==="legacy") await c.query("UPDATE bot_requests SET source_attachment=NULL WHERE id=$1",[request.id]);
+  await completeDraft(f,request.id,"結果");
+  const {readBrowserBotConversation}=await import("../src/bot-requests.ts");
+  const history=await f.as(()=>readBrowserBotConversation(c,f.session,request.id,true));
+  const expected=mode==="legacy" || mode==="expanded"?"title":mode;
+  const fetch=()=>f.as(()=>useBotConnection(c,token,["bot_requests:read"],async(s,db)=>
+    (await queryBotRequests(db,s,{view:"pending",limit:20},null,{conversations:true,draftChecks:true})).items[0]));
+  const accepted=await f.as(()=>reviewBrowserBotRequest(c,f.session,request.id,
+    {decision:"redo",note:"修正",client_operation_id:crypto.randomUUID()},{overnight:false,canNotify:()=>false}));
+  const redo=await fetch();
+  assert.equal(redo.id,accepted.reply.id);
+  assert.equal(redo.source_snapshot,expected==="none"?null:expected==="body"?"出張の計画\n\n判断・問題・成果\n本人だけの本文":"出張の計画");
+  assert.equal(history.requests[0].source_attachment,expected);
+  await completeDraft(f,redo.id,"再提出");
+  const browserReply=await create({request_mode:"deadline",due_at:new Date(Date.now()+86400000).toISOString(),
+    reply_to_request_id:redo.id,include_source_text:true,include_task_body:true,...(mode==="expanded"?{expand_source_attachment:true}:{})});
+  const repeated=await fetch();
+  assert.equal(repeated.id,browserReply.id);
+  assert.equal(repeated.source_snapshot,mode==="expanded"?"出張の計画\n\n判断・問題・成果\n本人だけの本文":redo.source_snapshot);
 });

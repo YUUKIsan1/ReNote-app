@@ -57,6 +57,7 @@ export function botRequestConversationsEnabled(env: { BOT_REQUEST_CONVERSATIONS_
   return env.BOT_REQUEST_CONVERSATIONS_ENABLED === "true";
 }
 const conversationFields = {
+  expand_source_attachment: z.literal(true).optional(),
   request_mode: z.enum(["deadline", "immediate"]).optional(),
   due_at: z.iso.datetime({ offset: true }).transform(value => new Date(value).toISOString()).optional(),
   reply_to_request_id: uuid.optional(),
@@ -97,13 +98,14 @@ const overnightFields = {
   operation: z.literal("create_document_draft"),
   request_mode: z.literal("overnight"),
   overnight_note: overnightNote.optional(),
+  expand_source_attachment: z.literal(true).optional(),
   reply_to_request_id: uuid.optional(),
 };
 const overnightRules = (value: { source_kind: string; include_source_text?: boolean; include_task_body?: boolean }) =>
   !value.include_task_body || (value.source_kind === "task" && value.include_source_text === true);
 export const overnightBotRequestCreateSchema = z.strictObject(overnightFields).refine(overnightRules);
 export const assignedOvernightBotRequestCreateSchema = z.strictObject({ ...overnightFields, assignee_slot: assigneeSlot }).refine(overnightRules);
-export type OwnerRequestInput = z.infer<typeof botRequestCreateSchema> & { assignee_slot?: (typeof ASSIGNEE_SLOTS)[number]; request_mode?: "deadline" | "immediate" | "overnight"; due_at?: string; reply_to_request_id?: string; overnight_note?: string };
+export type OwnerRequestInput = z.infer<typeof botRequestCreateSchema> & { expand_source_attachment?: boolean; assignee_slot?: (typeof ASSIGNEE_SLOTS)[number]; request_mode?: "deadline" | "immediate" | "overnight"; due_at?: string; reply_to_request_id?: string; overnight_note?: string };
 
 type RequestErrorCode = "reference_ambiguous" | "reference_unavailable" | "target_unavailable" | "version_conflict" | "request_id_conflict" | "pending_request_exists" | "request_limit" | "request_not_pending" | "snapshot_too_large" | "status_not_allowed" | "assignee_unconfigured" | "assignee_conflict" | "assignee_pending" | "invalid_deadline" | "reply_unavailable" | "notification_unavailable" | "overnight_unavailable" | "overnight_not_ready" | "overnight_queue_full";
 export class BotRequestError extends Error {
@@ -123,6 +125,7 @@ function pendingSourceHref(row: { source_kind?: string; source_id?: string }): s
 }
 export type BotRequestSummary = {
   draft_check?: DraftCheck;
+  source_attachment?: "none"|"title"|"body";
   id: string; source_kind: "task" | "document"; source_id: string;
   operation: "create_document_draft" | "set_task_status"; state: "pending" | "completed" | "cancelled" | "expired";
   target_status: string | null; created_at: Date; expires_at: Date;
@@ -301,6 +304,25 @@ export async function saveOwnerBotRequest(client: Client, owner: { userId: strin
       const project = await client.query("SELECT id FROM projects WHERE id=$1::bigint AND user_id=$2::bigint FOR SHARE", [projectId,userId]);
       if (!project.rows[0]) throw new BotRequestError("target_unavailable");
     }
+    // Recheck the parent server-side as older clients defaulted to full text.
+    // Keep the original fingerprint for an idempotent retry.
+    const requestId = crypto.randomUUID();
+    let conversationId = requestId;
+    if (!previous.rows[0] && conversations && input.reply_to_request_id) {
+      const parent = await client.query(`SELECT coalesce(r.conversation_id,r.id)::text AS conversation_id,
+          ${visible.attachment} AS attachment FROM bot_requests r
+        WHERE r.id=$1::uuid AND r.user_id=$2::bigint AND r.supabase_subject=$3::uuid AND r.connection_id=$4::uuid
+          AND r.source_kind=$5 AND coalesce(r.source_task_id,r.source_document_id)=$6::bigint
+          AND r.project_id IS NOT DISTINCT FROM $7::bigint AND r.operation=$8 AND r.state='completed'`,
+        [input.reply_to_request_id,userId,owner.subject,input.connection_id,input.source_kind,input.source_id,projectId,input.operation]);
+      if (!parent.rows[0]) throw new BotRequestError("reply_unavailable");
+      const {attachment,conversation_id} = parent.rows[0];
+      conversationId = conversation_id;
+      if (!input.expand_source_attachment) {
+        input = {...input,include_source_text:input.include_source_text && (attachment==="title" || attachment==="body"),
+          include_task_body:attachment==="body" && input.include_task_body===true};
+      }
+    }
     const source = await client.query(
       `SELECT CASE WHEN octet_length(s.title)<=16384 THEN s.title END AS title,
        CASE WHEN $4::boolean AND ${attachmentBytesSql(input.source_kind, input.include_task_body === true)}<=16384 THEN ${sourceBodySql(input.source_kind, input.include_task_body === true)} END AS excerpt,
@@ -359,8 +381,6 @@ export async function saveOwnerBotRequest(client: Client, owner: { userId: strin
     if (!capacityAvailable || pending.rows.length >= 100) throw new BotRequestError("request_limit");
     if (overnight && sameConnection.filter(r => r.pending_mode === "overnight").length >= OVERNIGHT_QUEUE_LIMIT) throw new BotRequestError("overnight_queue_full");
     if (conversations && input.request_mode === "immediate" && !canNotify) throw new BotRequestError("notification_unavailable");
-    const requestId = crypto.randomUUID();
-    let conversationId = requestId;
     let minimumDueAt: string | undefined;
     // The client never chooses an overnight due time.
     const dueAt = overnight ? overnightDueAt(Date.now()) : input.due_at ?? null;
@@ -370,19 +390,14 @@ export async function saveOwnerBotRequest(client: Client, owner: { userId: strin
       minimumDueAt = window.min_due_at;
       if (!(due > now && due >= Date.parse(window.min_due_at) && due <= Date.parse(window.max_due_at))) throw new BotRequestError("invalid_deadline", null, window.min_due_at);
     }
-    if (conversations && input.reply_to_request_id) {
-      const parent = await client.query(`SELECT coalesce(conversation_id,id)::text AS conversation_id FROM bot_requests
-        WHERE id=$1::uuid AND user_id=$2::bigint AND supabase_subject=$3::uuid AND connection_id=$4::uuid
-          AND source_kind=$5 AND coalesce(source_task_id,source_document_id)=$6::bigint
-          AND project_id IS NOT DISTINCT FROM $7::bigint AND operation=$8 AND state='completed'`,
-        [input.reply_to_request_id,userId,owner.subject,input.connection_id,input.source_kind,input.source_id,projectId,input.operation]);
-      if (!parent.rows[0]) throw new BotRequestError("reply_unavailable");
-      conversationId = parent.rows[0].conversation_id;
-    }
     const extraStart = 17 + (assignee ? 1 : 0) + (requester ? 1 : 0);
     const attach = references.length > 0;
     let extraColumns = conversations ? ",request_mode,due_at,conversation_id,reply_to_request_id" : "";
     let extraValues = conversations ? `,$${extraStart},$${extraStart + 1}::timestamptz,$${extraStart + 2}::uuid,$${extraStart + 3}::uuid` : "";
+    if (visible.storesAttachment) {
+      extraColumns += ",source_attachment";
+      extraValues += snapshot===null ? ",'none'" : input.source_kind==="document" || row.excerpt ? ",'body'" : ",'title'";
+    }
     if (visible.tracked && input.operation === "create_document_draft") {
       extraColumns += ",context_delivery_tracked";
       extraValues += ",true";
@@ -914,7 +929,7 @@ export function readBrowserBotConversation(client: Client, session: Authenticate
   return browser(client, session, false, async userId => {
     if (!await conversationStorageReady(client)) return null;
     const visible = await botVisibility(client);
-    const result = await client.query(`SELECT ${HISTORY},r.request_mode,r.due_at,
+    const result = await client.query(`SELECT ${HISTORY},${visible.attachment} AS source_attachment,r.request_mode,r.due_at,
       coalesce(r.conversation_id,r.id)::text AS conversation_id,r.reply_to_request_id::text,
       (CASE WHEN r.operation='set_task_status' THEN t.id IS NOT NULL ELSE d.id IS NOT NULL END) AS result_available,
       left(coalesce(d.title,t.title),200) AS result_title,left(d.excerpt,2000) AS result_text,

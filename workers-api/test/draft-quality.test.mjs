@@ -29,3 +29,26 @@ test("only fixed assessments survive invalid replies and unavailable inference",
   assert.deepEqual(await assessDraft(data,env),fallback);
   assert.deepEqual(await assessDraft({...data,body:"文".repeat(9000)},env),fallback);
 });
+
+test("match complete dates and time components and keep character ranges out of dates",()=>{
+  for(const [wanted,wrong] of [["1月2日","11月2日"],["8:30","18:30"],["8時30分","18時30分"],["1/2","1/21"],["1月2日 8:30","11月2日 18:30"]]) {
+    assert.equal(checkRules(wanted,wrong).date,"attention");
+  }
+  assert.equal(checkRules("1月2日 8:30","01月02日 08:30のお知らせ").date,"ok");
+  assert.deepEqual(checkRules("10-15文字","0123456789"),{length:"ok"});
+  assert.deepEqual(checkRules("10〜15字以内","短い"),{length:"attention"});
+  assert.equal(checkRules("1月2日","2026年1月2日").date,"ok");
+  assert.equal(checkRules("2026-01-02","2026-01-03").date,"attention");
+});
+test("consecutive quoted words are separate constraints and malformed specifications are not OK",()=>{
+  for(const word of ["極秘","内密"]) {
+    assert.equal(checkRules("「極秘」「内密」は使わない",word).forbidden,"attention");
+    assert.equal(checkRules("禁止語：「極秘」「内密」",word).forbidden,"attention");
+    assert.equal(checkRules("必須語：『極秘』『内密』",word).required,"attention");
+  }
+  assert.equal(checkRules('禁止語："短い" "長い"',"短い").forbidden,"attention");
+  for (const spec of ["禁止語：「内密","禁止語：「」","禁止語：「内密」など","禁止語："]) {
+    assert.equal(checkRules(spec,"本文").forbidden,"unchecked");
+  }
+  assert.equal(checkRules("禁止語：「内密」「極秘」","案内").forbidden,"ok");
+});

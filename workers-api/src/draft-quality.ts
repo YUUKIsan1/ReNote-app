@@ -32,10 +32,15 @@ export async function recordChecks(c:Client, rows:{request:string; receipts:Rece
   return optional(c,async()=>{
     const previous = (await c.query("SHOW lock_timeout")).rows[0].lock_timeout;
     await c.query("SET LOCAL lock_timeout='75ms'");
-    const saved = await c.query(`INSERT INTO bot_draft_checks AS q(request_id,subject,connection_id,state,receipts)
-      SELECT request,current_setting('renote.bot_subject')::uuid,current_setting('renote.bot_connection_id')::uuid,$2,receipts
-      FROM jsonb_to_recordset($1::jsonb) x(request uuid,receipts jsonb) ORDER BY request
-      ON CONFLICT(request_id) DO UPDATE SET state=excluded.state,receipts=CASE
+    const saved = await c.query(`INSERT INTO bot_draft_checks AS q(request_id,subject,connection_id,state,receipts,recorded_count)
+      SELECT request,current_setting('renote.bot_subject')::uuid,current_setting('renote.bot_connection_id')::uuid,$2,x.receipts,jsonb_array_length(x.receipts)
+      FROM jsonb_to_recordset($1::jsonb) x(request uuid,receipts jsonb)
+      JOIN bot_draft_deliveries counts ON counts.request_id=x.request
+      LEFT JOIN bot_draft_checks old ON old.request_id=x.request
+      WHERE $2='collecting' OR counts.delivered_count=coalesce(old.recorded_count,0)
+      ORDER BY request
+      ON CONFLICT(request_id) DO UPDATE SET state=excluded.state,
+      recorded_count=q.recorded_count+excluded.recorded_count,receipts=CASE
         WHEN q.receipts @> excluded.receipts THEN q.receipts
         WHEN jsonb_array_length(q.receipts || excluded.receipts)<=48 THEN q.receipts || excluded.receipts
         ELSE '[{"kind":"overflow"}]'::jsonb END
@@ -68,6 +73,7 @@ const version = (alias:string) => `${alias}.xmin::text||':'||to_char(${alias}.up
 function authorized(input:boolean) {
   return `SELECT q.request_id AS id,q.items,q.state${input?`,r.instruction,d.excerpt AS body,parts.passages`:""}
     FROM bot_draft_checks q
+    JOIN bot_draft_deliveries counts ON counts.request_id=q.request_id AND counts.delivered_count=q.recorded_count
     JOIN bot_requests r ON r.id=q.request_id AND r.supabase_subject=q.subject AND r.connection_id=q.connection_id
     JOIN users u ON u.id=r.user_id AND u.supabase_id=q.subject
     JOIN bot_connections c ON c.id=r.connection_id AND c.user_id=r.user_id AND c.supabase_subject=q.subject

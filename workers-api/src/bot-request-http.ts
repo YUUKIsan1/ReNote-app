@@ -63,6 +63,7 @@ function requestError(error: BotRequestError): Response {
 
 function publicRequest(row: {
   draft_check?: InboxItem["draft_check"];
+  source_attachment?: "none"|"title"|"body";
   id: string; source_kind: "task" | "document"; source_id: string; operation: string; state: string;
   target_status: string | null; created_at: Date | string; expires_at: Date | string;
   created_by_bot?: boolean; connection_id?: string; connection_disconnected?: boolean;
@@ -87,6 +88,7 @@ function publicRequest(row: {
     instruction: prompt?.text,
     ...(prompt?.needsEdit ? { reference_needs_edit: true } : {}),
     result_href: resultHref,
+    ...(row.source_attachment ? {source_attachment:row.source_attachment} : {}),
     ...(resultHref && row.draft_check ? {draft_check:row.draft_check} : {}),
     wake_state: row.wake_state ?? null,
     ...(row.request_mode ? { request_mode: row.request_mode, due_at: row.due_at ? new Date(row.due_at).toISOString() : null, conversation_id: row.conversation_id, reply_to_request_id: row.reply_to_request_id ?? null } : {}),

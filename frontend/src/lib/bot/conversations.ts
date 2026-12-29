@@ -13,6 +13,7 @@ export function overnightNoteLength(value: string): number {
   return Array.from(value.trim()).length
 }
 export type ConversationTurn = {
+  source_attachment?: "none" | "title" | "body"
   draft_check?: import("../../../../shared/draft-quality.ts").DraftCheck
   id: string; conversation_id?: string; reply_to_request_id?: string | null; connection_id?: string
   source_kind: "task" | "document"; source_id?: string; source_href: string

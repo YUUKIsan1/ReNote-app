@@ -146,7 +146,7 @@ export async function reviewBrowserBotRequest(client: Client, session: Authentic
     const visible = await botVisibility(client);
     const found = await client.query(
       `SELECT r.id::text,r.state,r.operation,r.source_kind,coalesce(r.source_task_id,r.source_document_id)::text AS source_id,
-         r.project_id::text,d.id::text AS result_id,r.connection_id::text,r.instruction,(r.source_snapshot IS NOT NULL) AS had_snapshot,
+         r.project_id::text,d.id::text AS result_id,r.connection_id::text,r.instruction,${visible.attachment} AS source_attachment,
          ${storage.assignee ? "r.assignee_slot" : "NULL::text AS assignee_slot"},
          (r.completed_at>clock_timestamp()-interval '${INBOX_DAYS} days') AS recent,
          r.owner_review,r.owner_reviewed_at,r.owner_review_note,r.owner_review_operation_id::text
@@ -227,7 +227,7 @@ async function approveSourceTask(client: Client, userId: string, row: { source_i
 }
 
 async function saveRedoReply(client: Client, session: AuthenticatedSession, userId: string,
-  row: { id: string; source_kind: "task" | "document"; source_id: string; connection_id: string; instruction: string; had_snapshot: boolean; assignee_slot: string | null },
+  row: { id: string; source_kind: "task" | "document"; source_id: string; connection_id: string; instruction: string; source_attachment: "none"|"title"|"body"; assignee_slot: string | null },
   note: string, operationId: string, assigneeStored: boolean,
   options: { overnight: boolean; canNotify: (connectionId: string) => boolean; deadlinePolicy?: BotDeadlinePolicy }) {
   const table = row.source_kind === "task" ? "tasks" : "documents";
@@ -243,8 +243,8 @@ async function saveRedoReply(client: Client, session: AuthenticatedSession, user
     expected_source_version: source.rows[0].version,
     operation: "create_document_draft",
     instruction: redoInstruction(note, row.instruction),
-    include_source_text: row.had_snapshot,
-    ...(row.had_snapshot && row.source_kind === "task" ? { include_task_body: true } : {}),
+    include_source_text: row.source_attachment==="title" || row.source_attachment==="body",
+    ...(row.source_attachment==="body" && row.source_kind==="task" ? {include_task_body:true} : {}),
     reply_to_request_id: row.id,
     ...(overnight ? { request_mode: "overnight" as const } : { request_mode: "deadline" as const, due_at: botDeadlineWindow(canNotify, options.deadlinePolicy).recommended_due_at }),
   };

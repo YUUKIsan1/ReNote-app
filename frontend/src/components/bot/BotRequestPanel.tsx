@@ -198,7 +198,7 @@ export function BotRequestComposer({ referenceSelection, active = true, agentPic
   </>
 }
 
-function BotRequestForm({ referenceSelection, active = true, agentPicker, historyInList = false, initialPreferences, onPreferencesChange, embedded = false, reissue, replyToRequestId, replyConnectionId, otherPending = false, onPreviewTitle, onChangeSource, owner, sourceKind, sourceId, status, instruction, initialOperationId, onBusyChange, onInstructionChange, onClose, onSaved }: { referenceSelection: ReferenceSelection; active?: boolean; agentPicker?: BotAgentPickerControl; historyInList?: boolean; onChangeSource?: () => void; initialPreferences?: BotRequestPreferences; onPreferencesChange?: (value: BotRequestPreferences) => void; embedded?: boolean; reissue?: ConversationTurn; replyToRequestId?: string; replyConnectionId?: string; otherPending?: boolean; onPreviewTitle?: (kind: SourceKind, id: string, title: string) => void; owner: string; sourceKind: SourceKind; sourceId: string; status?: string; instruction: string; initialOperationId?: string; onBusyChange?: (busy: boolean) => void; onInstructionChange: (text: string) => void; onClose: () => void; onSaved: () => void }) {
+function BotRequestForm({ referenceSelection, active = true, agentPicker, historyInList = false, initialPreferences, onPreferencesChange, embedded = false, reissue, replyToRequestId, replyConnectionId, replyAttachment, otherPending = false, onPreviewTitle, onChangeSource, owner, sourceKind, sourceId, status, instruction, initialOperationId, onBusyChange, onInstructionChange, onClose, onSaved }: { referenceSelection: ReferenceSelection; active?: boolean; agentPicker?: BotAgentPickerControl; historyInList?: boolean; onChangeSource?: () => void; initialPreferences?: BotRequestPreferences; onPreferencesChange?: (value: BotRequestPreferences) => void; embedded?: boolean; reissue?: ConversationTurn; replyToRequestId?: string; replyConnectionId?: string; replyAttachment?: ConversationTurn["source_attachment"]; otherPending?: boolean; onPreviewTitle?: (kind: SourceKind, id: string, title: string) => void; owner: string; sourceKind: SourceKind; sourceId: string; status?: string; instruction: string; initialOperationId?: string; onBusyChange?: (busy: boolean) => void; onInstructionChange: (text: string) => void; onClose: () => void; onSaved: () => void }) {
   const sourceState = useContext(BotRequestSourceStateContext)
   const [previewRevision, setPreviewRevision] = useState(sourceState.revision)
   const sourceReady = !sourceState.blockedReason && previewRevision === sourceState.revision
@@ -289,8 +289,14 @@ function BotRequestForm({ referenceSelection, active = true, agentPicker, histor
   const selected = operations.includes(operation) ? operation : operations[0]
   const needsBinding = !connection
   const taskBodyBytes = preview?.task_body_supported === true ? preview.task_body_attachment_bytes : undefined
-  const includesTaskBody = sourceKind === "task" && typeof taskBodyBytes === "number"
-  const attachmentBytes = includesTaskBody ? taskBodyBytes : preview?.attachment_bytes ?? 0
+  const [expandAttachment, setExpandAttachment] = useState(false)
+  const priorAttachment = reissue?.source_attachment ?? replyAttachment
+  const followUp = Boolean(replyToRequestId || reissue)
+  const canExpand = followUp && priorAttachment !== "body" && (sourceKind === "document" || typeof taskBodyBytes === "number")
+  const expand = canExpand && expandAttachment
+  const includeSource = !followUp || priorAttachment === "body" || (sourceKind === "task" && priorAttachment === "title") || expand
+  const includesTaskBody = sourceKind === "task" && typeof taskBodyBytes === "number" && (!followUp || priorAttachment === "body" || expand)
+  const attachmentBytes = !includeSource ? 0 : includesTaskBody ? taskBodyBytes : preview?.attachment_bytes ?? 0
   const oversized = Boolean(preview && attachmentBytes > preview.attachment_limit)
   const conversations = preview?.request_options?.enabled === true
   const deadlineOptions = preview ? botRequestDeadlineOptions(preview, connectionId) : undefined
@@ -367,7 +373,8 @@ function BotRequestForm({ referenceSelection, active = true, agentPicker, histor
           // Overnight uses the Worker's fixed production-pack template plus the optional note.
           ...(overnight ? (cleanedPrompt.trim() ? { overnight_note: cleanedPrompt.trim() } : {}) : { instruction: cleanedPrompt }),
           ...(references.length ? { reference_document_ids: references.map(item => item.id) } : {}),
-          include_source_text: true,
+          include_source_text: includeSource,
+          ...(replyToRequestId && expand ? { expand_source_attachment: true } : {}),
           ...(includesTaskBody ? { include_task_body: true } : {}),
           ...(conversations ? { request_mode: mode, ...(dueAt ? { due_at: dueAt } : {}), ...(replyToRequestId ? { reply_to_request_id: replyToRequestId } : {}) } : {}),
           ...(selected === "set_task_status" && !overnight ? { target_status: targetStatus } : {}),
@@ -503,7 +510,12 @@ function BotRequestForm({ referenceSelection, active = true, agentPicker, histor
                 <div className="min-w-0 flex-1"><p className="break-words text-sm font-medium text-text-primary">{preview ? preview.title_preview || "無題" : "対象を確認しています…"}</p><p className="mt-1 text-xs text-text-secondary">対象の内容: {(attachmentBytes / 1024).toFixed(1)} KB / 上限 {((preview?.attachment_limit ?? 16384) / 1024).toFixed(0)} KB</p></div>
                 {preview && !oversized && <Check aria-hidden className="h-4 w-4 shrink-0 text-brand" />}
               </div>
-              <p className="mt-3 text-xs leading-6 text-text-secondary">{sourceKind === "document" ? "依頼文・タイトル・保存済み本文を渡します。未保存の編集内容は含みません。" : includesTaskBody ? "依頼文・タイトル・保存済みの目的・判断・問題・成果・説明を渡します。関連資料と未保存の編集内容は含みません。" : "依頼文・タイトルを渡します。タスクの説明文は含みません。"}</p>
+              {canExpand && <label className="mt-2 flex min-h-11 items-center gap-2 text-sm text-text-primary">
+                <input type="checkbox" disabled={pending || otherPending} checked={expand} onChange={event => setExpandAttachment(event.target.checked)}
+                  aria-label={sourceKind === "task" ? "タスクのタイトルと本文を添付する" : "ドキュメントのタイトルと本文を添付する"} />
+                {sourceKind === "task" ? "タスク" : "ドキュメント"}のタイトルと本文を添付する
+              </label>}
+              <p className="mt-3 text-xs leading-6 text-text-secondary">{!includeSource ? "依頼文に対象のタイトルと本文は添付しません。" : sourceKind === "document" ? "依頼文・タイトル・保存済み本文を渡します。未保存の編集内容は含みません。" : includesTaskBody ? "依頼文・タイトル・保存済みの目的・判断・問題・成果・説明を渡します。関連資料と未保存の編集内容は含みません。" : "依頼文・タイトルを渡します。タスクの説明文は含みません。"}</p>
               <p className="mt-1 text-xs leading-6 text-text-secondary">文脈パックを許可した接続は、同じスペースと添付資料の関連箇所も別途取得できます。保護中の資料は対象外です。</p>
               {oversized && <div role="alert" className="mt-3 space-y-2"><p className="text-sm leading-6 text-text-primary">対象の内容が上限を超えています。対象を短く保存してから、内容を再取得してください。長い本文を切り捨てて送ることはありません。</p><button className="action-secondary" disabled={pending || otherPending} onClick={() => void load()} type="button">対象の内容を再取得</button></div>}
             </div>
@@ -746,7 +758,7 @@ export function ConversationReply({ owner, sourceKind, sourceId, turn, onSaved, 
   const overnight = reissue && turn.request_mode === "overnight"
   const form = <BotRequestForm referenceSelection={{ references, onChange: setReferences }} owner={owner} sourceKind={sourceKind} sourceId={sourceId} instruction={instruction} initialOperationId={operationId}
       initialPreferences={overnight ? { mode: "overnight", deadline: "" } : correction ? { mode: "deadline", deadline: "", note: correction } : undefined}
-      {...(reissue ? { reissue: turn } : { replyToRequestId: turn.id, replyConnectionId: turn.connection_id })}
+      {...(reissue ? { reissue: turn } : { replyToRequestId: turn.id, replyConnectionId: turn.connection_id, replyAttachment: turn.source_attachment })}
       onInstructionChange={setInstruction} onBusyChange={onBusyChange} onClose={reissue ? onClose : () => setClosed(true)} onSaved={onSaved} />
   if (reissue) return form
   return <div className="rounded-lg border border-border-default bg-card p-3"><h4 className="mb-3 text-sm font-semibold text-text-primary">{correction ? "やり直しを依頼" : "続けて依頼する"}</h4>{correction && <p className="mb-2 text-sm leading-6 text-text-secondary">注意点と前回の依頼文を編集できます。添付資料は必要に応じて選び直してください。</p>}{form}</div>

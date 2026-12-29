@@ -16,7 +16,7 @@ import {
 import { SectionHeading } from "@/components/dashboard/SectionHeading"
 
 type Toast = { text: string; failed?: boolean } | null
-type PendingAcceptance = { item: BotInboxItem; timer: ReturnType<typeof setTimeout>; send: () => Promise<BotReviewResponse> }
+type PendingAcceptance = { timer: ReturnType<typeof setTimeout>; send: () => Promise<BotReviewResponse> }
 
 const latestInbox = (owner: string) => apiFetchForOwner<BotInbox>("/api/v1/bot/inbox", owner, { method: "GET", cache: "no-store" })
 
@@ -34,11 +34,13 @@ export function BotInboxSection({ initial, now }: { initial?: BotInbox; now?: nu
   const [inbox, setInbox] = useState<BotInbox | null>(initial ?? null)
   const [hidden, setHidden] = useState<Set<string>>(() => new Set())
   const [toast, setToast] = useState<Toast>(null)
-  const [redoFor, setRedoFor] = useState<BotInboxItem | null>(null)
+  const [redoId, setRedoId] = useState<string | null>(null)
+  const [stale, setStale] = useState(false)
+  const redoFor = !stale && inbox?.items.find(item => item.id === redoId)
   const pending = useRef(new Map<string, PendingAcceptance>())
   const mounted = useRef(false)
   const paging = useRef(false)
-  const [waiting, setWaiting] = useState<BotInboxItem[]>([])
+  const [waitingIds, setWaiting] = useState<string[]>([])
   const [visibleLimit, setVisibleLimit] = useState(INBOX_VISIBLE)
   const [loadingMore, setLoadingMore] = useState(false)
   const [pageError, setPageError] = useState<string | null>(null)
@@ -76,7 +78,7 @@ export function BotInboxSection({ initial, now }: { initial?: BotInbox; now?: nu
     if (!entry) return
     clearTimeout(entry.timer)
     pending.current.delete(id) // Transfer once, even when lifecycle events overlap.
-    if (mounted.current) setWaiting([...pending.current.values()].map(p => p.item))
+    if (mounted.current) setWaiting([...pending.current.keys()])
     void entry.send().then(result => {
       if (mounted.current) setToast({ text: reviewResultMessage(result.review) })
     }).catch(error => {
@@ -106,8 +108,8 @@ export function BotInboxSection({ initial, now }: { initial?: BotInbox; now?: nu
     const body = acceptedBody(item, crypto.randomUUID())
     hide(item.id, true)
     const timer = setTimeout(() => flushAcceptance(item.id), UNDO_MS)
-    pending.current.set(item.id, { item, timer, send: () => send(item, body, true) })
-    setWaiting([...pending.current.values()].map(p => p.item))
+    pending.current.set(item.id, { timer, send: () => send(item, body, true) })
+    setWaiting([...pending.current.keys()])
   }, [owner, hide, send, flushAcceptance])
 
   const undo = (id: string) => {
@@ -116,7 +118,7 @@ export function BotInboxSection({ initial, now }: { initial?: BotInbox; now?: nu
     clearTimeout(entry.timer)
     pending.current.delete(id)
     hide(id, false)
-    setWaiting([...pending.current.values()].map(p => p.item))
+    setWaiting([...pending.current.keys()])
   }
 
   const loadPage = async (refresh = false) => {
@@ -128,6 +130,10 @@ export function BotInboxSection({ initial, now }: { initial?: BotInbox; now?: nu
     }
     if (!refresh && !inbox.next_cursor) return
     paging.current = true
+    if (refresh) {
+      setStale(true)
+      setRedoId(null)
+    }
     setLoadingMore(true)
     setPageError(null)
     try {
@@ -138,6 +144,7 @@ export function BotInboxSection({ initial, now }: { initial?: BotInbox; now?: nu
         // A fresh count already excludes receipts saved since the first load.
         setHidden(current => new Set([...current].filter(id => pending.current.has(id) || page.items.some(item => item.id === id))))
         setInbox(page)
+        setStale(false)
         setVisibleLimit(INBOX_VISIBLE)
         return
       }
@@ -164,7 +171,11 @@ export function BotInboxSection({ initial, now }: { initial?: BotInbox; now?: nu
 
   if (!inbox) return null
   const total = inbox.next_cursor === null ? inbox.items.length : inbox.count
-  const { visible, more } = inboxView(inbox.items, total, hidden, visibleLimit)
+  // Keep receipt-only OK and undo available without exposing stale results.
+  const cards = stale ? inbox.items.map(item => ({ ...item, draft_check: undefined,
+    result_title: null, source_title: null, result_href: null, task: null })) : inbox.items
+  const { visible, more } = inboxView(cards, total, hidden, visibleLimit)
+  const waiting = waitingIds.map(id => ({ id, result_title: cards.find(item => item.id === id)?.result_title }))
   const showSection = visible.length > 0 || more > 0 || waiting.length > 0
   return <>
     {showSection && <section aria-label="朝の受け取り" className="mb-6">
@@ -196,13 +207,13 @@ export function BotInboxSection({ initial, now }: { initial?: BotInbox; now?: nu
               ? <Link className="action-secondary action-compact" href={item.result_href}>開く</Link>
               : <span className="action-secondary action-compact" aria-disabled="true">開く</span>}
             <button type="button" className="action-primary action-compact" onClick={() => accept(item)} disabled={!owner} aria-label={`OK：${item.result_title ?? "結果"}`}>OK</button>
-            <button type="button" className="action-secondary action-compact" onClick={() => setRedoFor(item)}>やり直し</button>
+            <button type="button" className="action-secondary action-compact" disabled={stale} onClick={() => setRedoId(item.id)}>やり直し</button>
           </div>
         </li>)}
-        {visible.some(item => item.draft_check?.state === "pending") && <li className="px-3 py-2">
+        {(stale || visible.some(item => item.draft_check?.state === "pending")) && <li className="px-3 py-2">
           <button type="button" className="action-secondary min-h-11 w-full" disabled={loadingMore || !owner} onClick={() => void loadPage(true)}>点検結果を更新</button>
         </li>}
-        {more > 0 && <li className="px-3 py-2">
+        {!stale && more > 0 && <li className="px-3 py-2">
           <button aria-busy={loadingMore} type="button" className="action-secondary w-full" disabled={loadingMore || !owner} onClick={() => void loadPage()} aria-label="ほかの結果を表示"><ActionLabel busy={loadingMore} pendingText="読み込み中…">{`ほか ${more} 件を表示`}</ActionLabel></button>
         </li>}
         {pageError && <li role="alert" className="px-3 py-2 text-sm text-status-failed">{pageError}</li>}
@@ -232,10 +243,10 @@ export function BotInboxSection({ initial, now }: { initial?: BotInbox; now?: nu
         </button>
       </div>
     )}
-    {redoFor && <RedoSheet item={redoFor} onClose={() => setRedoFor(null)} onSubmit={async note => {
+    {redoFor && <RedoSheet key={redoFor.id} item={redoFor} onClose={() => setRedoId(null)} onSubmit={async note => {
       const result = await send(redoFor, redoBody(note, crypto.randomUUID()))
       hide(redoFor.id, true)
-      setRedoFor(null)
+      setRedoId(null)
       setToast({ text: reviewResultMessage(result.review) })
     }} />}
   </>
