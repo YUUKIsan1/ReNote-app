@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import {test,after} from 'node:test'
+import { setPostsEnabled } from "../../../test/posts-flag.ts"
 import {createRequire} from 'node:module'
 import {mkdtempSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
@@ -136,6 +137,32 @@ test('CSV clipboard refusal suggests downloading instead of reporting a server f
  assert.match(f.container.textContent,/CSVをコピーできませんでした。ダウンロードをお試しください/)
  assert.doesNotMatch(f.container.textContent,/サーバーで.*確認/);assert.ok(f.container.querySelector('table'))
 })
+for (const enabled of [false, true]) test(`新規文書の公開案内とシートの関連候補 (${enabled})`, async t => {
+  setPostsEnabled(t, enabled)
+  const page = await fixture(t, "page")
+  assert.equal(page.container.textContent.includes("承認して公開"), enabled)
+  const f = await fixture(t, "sheet", s => {
+    s.data.columns.push({ id: SHEET_LINK_COLUMNS.document, name: "関連Document", type: "url" })
+    s.data.rows[0].cells[SHEET_LINK_COLUMNS.document] = "https://app.example/documents/5"
+    const original = s.api
+    s.api = async (...args) => {
+      const result = await original(...args)
+      if (result.documents) result.documents.push({ id: "5", title: "過去の記事", document_kind: "post" })
+      return result
+    }
+  })
+  await f.flush()
+  assert.equal(!!f.container.querySelector('a[href="/documents/5"]'), enabled)
+  assert.doesNotMatch(f.container.textContent, /無効な関連付け/)
+  await f.click("関連付け")
+  const select = document.querySelector('select[aria-label="関連ドキュメント"]')
+  assert.equal(select.value, "5")
+  assert.equal(select.textContent.includes("過去の記事"), enabled)
+  assert.equal(select.querySelector('option[value="5"]').disabled, !enabled)
+  assert.match(select.textContent, /台本/)
+  assert.equal(f.s.calls.some(c => c.options.method === "PATCH"), false)
+})
+
 test('row links select same Project owned candidates, save URL columns, and open targets',async t=>{
  const f=await fixture(t);await f.click('関連付け');
  assert.doesNotMatch(document.body.textContent,/他人のTask/);

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
+import { setPostsEnabled } from "../../../test/posts-flag.ts"
 import type { DocumentItem } from "../../types/document"
 import {
   documentKindLabel,
@@ -43,7 +44,8 @@ describe("isShipOnToday", () => {
 })
 
 describe("filterTodayShipments", () => {
-  it("returns compact rows for today's ship_on only", () => {
+  it("returns compact rows for today's ship_on only", t => {
+    setPostsEnabled(t, true)
     const now = new Date("2026-10-01T03:00:00+09:00")
     const rows = filterTodayShipments(
       [
@@ -62,6 +64,15 @@ describe("filterTodayShipments", () => {
         ["2", "投稿", "/documents/2"],
       ],
     )
+  })
+
+  it("投稿停止中は混在する投稿を今日の件数・一覧に含めない", t => {
+    setPostsEnabled(t, false)
+    const rows = filterTodayShipments([
+      doc({ id: "1", title: "資料", ship_on: "2026-10-01" }),
+      doc({ id: "2", title: "原稿", ship_on: "2026-10-01", document_kind: "post" }),
+    ], new Date("2026-10-01T03:00:00+09:00"))
+    assert.deepEqual(rows.map(row => row.id), ["1"])
   })
 
   it("returns empty when nothing ships today", () => {

@@ -1,3 +1,4 @@
+import { isPostsEnabled } from "@/lib/launch-flags"
 import { isQueueableSendFailure, QueuedOfflineError } from "@/lib/pwa/outbox"
 import { queuePatch } from "@/lib/pwa/offline-views"
 import { apiFetch, apiFetchForOwner, readFreshBrowserSessionUserId } from "@/lib/api/client"
@@ -18,7 +19,8 @@ function documentQuery(filters: DocumentFilters = {}) {
 
   if (filters.q?.trim()) params.set("q", filters.q.trim())
   if (filters.type) params.set("type", filters.type)
-  if (filters.document_kind) params.set("document_kind", filters.document_kind)
+  const kind = filters.document_kind ?? (isPostsEnabled() ? undefined : "knowledge")
+  if (kind) params.set("document_kind", kind)
   if (filters.project_id) params.set("project_id", filters.project_id)
   if (filters.closed) params.set("closed", filters.closed)
   if (filters.ship_on) params.set("ship_on", filters.ship_on)

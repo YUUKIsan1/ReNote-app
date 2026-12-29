@@ -1,5 +1,6 @@
 "use client"
 
+import { isPostsEnabled } from "@/lib/launch-flags"
 import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { SheetCreateLink } from "@/components/sheets/SheetCreateLink"
@@ -266,7 +267,9 @@ function NewDocumentForm({ initialProjectId = "", returnToProject = false, owner
           />
         </article>
 
-        <p className="mx-auto mt-4 max-w-3xl text-xs leading-5 text-text-muted">公開する場合はプロジェクトを選び、作成後のプレビューから「承認して公開」します。</p>
+        {isPostsEnabled() && (
+          <p className="mx-auto mt-4 max-w-3xl text-xs leading-5 text-text-muted">公開する場合はプロジェクトを選び、作成後のプレビューから「承認して公開」します。</p>
+        )}
 
         {error && (
           <div className="mx-auto mt-4 max-w-3xl rounded-lg border border-status-failed/30 bg-status-failed/10 p-4 text-sm text-status-failed">

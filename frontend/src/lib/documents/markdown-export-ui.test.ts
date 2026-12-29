@@ -1,6 +1,7 @@
 import { revisionDiff } from "./revision-diff.ts"
 import assert from "node:assert/strict"
 import { after, test } from "node:test"
+import { setPostsEnabled } from "../../../test/posts-flag.ts"
 import { createRequire } from "node:module"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -33,7 +34,7 @@ const mocks = {
   "@/lib/last-visited": "export const dropVisitedEntity=()=>{};export const recordEntityVisit=()=>{}",
   "@/lib/product-events": "export const trackProjectRevisited=()=>{}",
 }
-await build({absWorkingDir:frontend,outfile:join(dir,"fixture.cjs"),platform:"node",format:"cjs",bundle:true,logLevel:"silent",stdin:{resolveDir:frontend,loader:"tsx",contents:"export{ApiException}from'@/lib/api/client';export{act,createElement}from'react';export{createRoot}from'react-dom/client';export{ContentProtection}from'./src/components/security/ContentProtection';export{default as SecurityPage}from'./src/app/settings/security/page';export{DocumentDetailClient}from'./src/components/documents/DocumentDetailClient'"},plugins:[{name:"fixture",setup(b){
+await build({absWorkingDir:frontend,outfile:join(dir,"fixture.cjs"),platform:"node",format:"cjs",bundle:true,logLevel:"silent",stdin:{resolveDir:frontend,loader:"tsx",contents:"export{ApiException}from'@/lib/api/client';export{act,createElement}from'react';export{createRoot}from'react-dom/client';export{ContentProtection}from'./src/components/security/ContentProtection';export{default as SecurityPage}from'./src/app/settings/security/page';export{DocumentDetailClient}from'./src/components/documents/DocumentDetailClient';export{fetchDocumentPage}from'@/lib/api/documents'"},plugins:[{name:"fixture",setup(b){
   b.onResolve({filter:/^(react|react-dom)(\/.*)?$/},a=>({path:req.resolve(a.path),external:true}))
   b.onResolve({filter:/.*/},a=>Object.hasOwn(mocks,a.path)?{path:a.path,namespace:"mock"}:undefined)
   b.onLoad({filter:/.*/,namespace:"mock"},a=>({contents:mocks[a.path],loader:"js"}))
@@ -41,13 +42,13 @@ await build({absWorkingDir:frontend,outfile:join(dir,"fixture.cjs"),platform:"no
 const win = new Window({url:"https://app.example/documents/1"})
 for(const key of ["window","document","navigator","localStorage","Element","HTMLElement","Event","CustomEvent","Node"])Object.defineProperty(globalThis,key,{configurable:true,value:key==="window"?win:win[key]})
 globalThis.IS_REACT_ACT_ENVIRONMENT=true
-const {ApiException,act,createElement,createRoot,DocumentDetailClient,SecurityPage,ContentProtection}=req(join(dir,"fixture.cjs"))
+const {ApiException,act,createElement,createRoot,DocumentDetailClient,SecurityPage,ContentProtection,fetchDocumentPage}=req(join(dir,"fixture.cjs"))
 after(()=>{stop();win.happyDOM.close();rmSync(dir,{recursive:true,force:true})})
 function deferred(){let resolve;const promise=new Promise(r=>{resolve=r});return{promise,resolve}}
 async function fixture(t,configure=()=>{}){
  win.history.replaceState({},"","/documents/1")
  const s={owner:"owner-a",listeners:new Set(),calls:[],blobs:[],downloads:[],copies:[],markdown:"# 日本語の資料\n\n保存済み本文",failure:null,gate:null}
- s.api=async(path,owner)=>{s.calls.push({path,owner});if(path.endsWith("/review_share"))return{share:null,comments:[],unresolved_count:0};if(path.endsWith("/markdown")){if(s.gate)await s.gate.promise;if(s.failure)throw s.failure;return{markdown:s.markdown,filename:"document-1.md"}}return{document:{id:"1",title:"日本語の資料",document_type:"draft",document_kind:"knowledge",post_format:"article",body:"保存済み本文",excerpt:"保存済み本文",generated_at:"2026-12-01T00:00:00Z",project:null,source_task:null,external_source:null,external_id:null,protection_enabled:s.protected??false,content_format:s.contentFormat??"page",slide_url:s.slideUrl??null}}}
+ s.api=async(path,owner)=>{s.calls.push({path,owner});if(path.endsWith("/review_share"))return{share:null,comments:[],unresolved_count:0};if(path.endsWith("/markdown")){if(s.gate)await s.gate.promise;if(s.failure)throw s.failure;return{markdown:s.markdown,filename:"document-1.md"}}return{document:{id:"1",title:"日本語の資料",document_type:"draft",document_kind:s.kind ?? "knowledge",publication_status:s.status,slug:s.slug,post_format:"article",body:"保存済み本文",excerpt:"保存済み本文",generated_at:"2026-12-01T00:00:00Z",project:null,source_task:null,external_source:null,external_id:null,protection_enabled:s.protected??false,content_format:s.contentFormat??"page",slide_url:s.slideUrl??null}}}
  configure(s);globalThis.__mdExport=s
  const create=URL.createObjectURL,revoke=URL.revokeObjectURL,click=win.HTMLAnchorElement.prototype.click
  URL.createObjectURL=blob=>{s.blobs.push(blob);return "blob:fixture"};URL.revokeObjectURL=()=>{}
@@ -143,7 +144,48 @@ test("the missing-owner screen links to login with the current Document context"
  assert.equal(f.s.calls.length,0)
 })
 
+test("投稿停止時も通常のドキュメントを編集・共有でき、投稿メニューと公開案内はない", async t => {
+  setPostsEnabled(t, false)
+  const { container } = await fixture(t)
+  assert.ok(container.querySelector('a[href="/documents/1/edit"]'))
+  assert.match(container.textContent, /変更履歴/)
+  assert.match(container.textContent, /確認用リンクを共有/)
+  assert.doesNotMatch(container.textContent, /投稿|仕上げて出す|公開の確認|承認して公開/)
+  assert.equal(container.querySelector('a[href^="/posts"]'), null)
+})
+
+for (const enabled of [false, true]) {
+  test(`ホームと資料検索は件数を絞る前に投稿を除外する (${enabled})`, async t => {
+    setPostsEnabled(t, enabled)
+    const { s } = await fixture(t)
+    await fetchDocumentPage({ ship_on: "today", limit: 30 })
+    const today = new URL(s.calls.at(-1).path, win.location.origin)
+    assert.equal(today.searchParams.get("document_kind"), enabled ? null : "knowledge")
+    assert.equal(today.searchParams.get("limit"), "30")
+    await fetchDocumentPage({ document_kind: "post" })
+    assert.match(s.calls.at(-1).path, /document_kind=post/)
+  })
+
+  for (const status of ["draft", "published"]) {
+    test(`旧投稿の詳細からの導線と公開状態の表示 (${enabled}, ${status})`, async t => {
+      setPostsEnabled(t, enabled)
+      const { container } = await fixture(t, s => Object.assign(s, { kind: "post", status, slug: "sample" }))
+      assert.equal(!!container.querySelector('a[href="/posts/manage"]'), enabled)
+      assert.equal(!!container.querySelector('a[href="/posts/1/edit"]'), enabled)
+      assert.equal(!!container.querySelector('a[href="/p/sample"]'), enabled && status === "published")
+      assert.equal(container.textContent.includes("承認して公開"), enabled && status === "draft")
+      assert.equal(container.querySelector('a[href="/documents/1/edit"]'), null)
+      if (!enabled) {
+        assert.ok(container.querySelector('a[href="/documents"]'))
+        assert.doesNotMatch(container.textContent, /投稿|公開の確認|公開前プレビュー/)
+        if (status === "published") assert.match(container.textContent, /公開中/)
+      }
+    })
+  }
+}
+
 test("ドキュメントの「仕上げて出す」は投稿作成とは別に下書き管理へ移動する", async t => {
+  setPostsEnabled(t, true)
   const { container } = await fixture(t)
   const menu = container.querySelector('details [role="group"]')
   const manage = menu?.querySelector('a[href="/posts/manage"]')

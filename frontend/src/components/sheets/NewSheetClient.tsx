@@ -42,7 +42,7 @@ function OwnedNewSheet({owner,initialProjectId,returnToProject,initialImportOpen
  return <main className="mx-auto w-full max-w-3xl space-y-6 px-4 py-5 pb-[calc(6rem+env(safe-area-inset-bottom))] md:px-8">
   <Link className={SHEET_BUTTON} href={returnToProject&&initialProjectId?projectDocumentsPath(initialProjectId):'/documents'}><ArrowLeft aria-hidden className="h-4 w-4"/>ドキュメントに戻る</Link>
   <div className="flex gap-2"><Link className={SHEET_BUTTON} href={pageHref}><FileText aria-hidden className="h-4 w-4"/>ページ</Link><span className={`${SHEET_BUTTON} border-brand bg-brand/10 text-brand`}><Table2 aria-hidden className="h-4 w-4"/>スプシ</span></div>
-  <div><h1 className="text-2xl font-semibold text-text-primary">スプシを作成</h1><p className="mt-2 text-sm leading-6 text-text-secondary">管理したい内容を行と列で整理します。投稿は自分で行い、ここでは素材と進捗を管理します。</p></div>
+  <div><h1 className="text-2xl font-semibold text-text-primary">スプシを作成</h1><p className="mt-2 text-sm leading-6 text-text-secondary">素材や進捗を行と列で整理します。</p></div>
   {ready===null&&<p role="status" className="text-sm text-text-secondary">準備状態を確認しています…</p>}
   {ready===false&&<div role="status" className="rounded-lg border border-border-default bg-card p-4 text-sm leading-6 text-text-secondary">スプシは準備中です。対応API・SQLの準備後に作成できます。今はページを作成できます。</div>}
   {error&&<p role="alert" className="text-sm leading-6 text-status-failed">{error}</p>}

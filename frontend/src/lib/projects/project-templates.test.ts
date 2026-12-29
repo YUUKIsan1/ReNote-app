@@ -4,6 +4,7 @@ import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, test } from "node:test"
+import { setPostsEnabled } from "../../../test/posts-flag.ts"
 import { fileURLToPath } from "node:url"
 import { build, stop } from "esbuild"
 import { Window } from "happy-dom"
@@ -95,7 +96,8 @@ test("guests return to the same preview and signing in never clones without a ta
   await act(async () => root.unmount())
 })
 
-test("owner selection excludes protected documents, sheets and posts and requires confirmation", async () => {
+for (const enabled of [false, true]) test(`owner selection excludes protected documents, sheets and posts and requires confirmation (posts: ${enabled})`, async t => {
+  setPostsEnabled(t, enabled)
   const root = createRoot(document.body)
   const writes = []
   win.api = async (url, init) => {
@@ -112,8 +114,9 @@ test("owner selection excludes protected documents, sheets and posts and require
     }
   }
   await act(async () => root.render(createElement(TemplateEditor, { projectId:"42", name:"公開パック", close() {} })))
-  assert.equal(document.querySelectorAll("input:disabled").length,3)
-  for (const reason of ["暗号化保護中のため含められません","シート形式は含められません","Post は含められません"])
+  assert.equal(document.querySelectorAll("input:disabled").length, enabled ? 3 : 2)
+  assert.equal(document.body.textContent.includes("Post は含められません"), enabled)
+  for (const reason of ["暗号化保護中のため含められません","シート形式は含められません"])
     assert.ok(document.body.textContent.includes(reason))
   await act(async () => document.querySelector(".action-primary").click())
   const publish = document.querySelector(".action-primary")

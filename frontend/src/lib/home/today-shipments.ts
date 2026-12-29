@@ -1,4 +1,5 @@
 import type { DocumentItem, DocumentKind } from "../../types/document"
+import { isPostsEnabled } from "../launch-flags.ts"
 import { tokyoDateKey } from "../me/overview.ts"
 
 export type TodayShipmentRow = {
@@ -33,8 +34,9 @@ export function documentHref(document: Pick<DocumentItem, "id" | "document_kind"
 }
 
 export function filterTodayShipments(documents: DocumentItem[], now = new Date()): TodayShipmentRow[] {
+  const postsEnabled = isPostsEnabled()
   return documents
-    .filter((document) => isShipOnToday(document.ship_on, now))
+    .filter((document) => (postsEnabled || document.document_kind !== "post") && isShipOnToday(document.ship_on, now))
     .map((document) => ({
       id: document.id,
       title: document.title,

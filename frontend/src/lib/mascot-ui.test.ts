@@ -4,6 +4,7 @@ import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { after, test } from "node:test"
+import { setPostsEnabled } from "../../test/posts-flag.ts"
 import { fileURLToPath } from "node:url"
 import { build, stop } from "esbuild"
 import { Window } from "happy-dom"
@@ -54,7 +55,7 @@ await build({
     export { actions }
     export { act } from "react"
     export { createRoot } from "react-dom/client"
-    export const login = async mode => renderToStaticMarkup(await Login({ searchParams: Promise.resolve({ mode }) }))
+    export const login = async (mode, next) => renderToStaticMarkup(await Login({ searchParams: Promise.resolve({ mode, next }) }))
     export const splash = () => renderToStaticMarkup(<AppSplash />)
     export const fab = calendarDay => (
       <BotRequestDockContext.Provider value={{ open: () => actions.push("bot"), dialogId: "dock" }}>
@@ -70,6 +71,16 @@ await build({
 })
 Object.assign(globalThis, { window: win, document: win.document, Node: win.Node, IS_REACT_ACT_ENVIRONMENT: true })
 const { act, createRoot, actions, login, splash, fab } = req(outfile)
+
+test("投稿停止時はプロフィールからのログインで投稿一覧を案内しない", async t => {
+  setPostsEnabled(t, false)
+  const profile = await login(undefined, "/u/sample")
+  assert.match(profile, /href="\/u\/sample"/)
+  assert.doesNotMatch(profile, /投稿へ戻る/)
+  assert.doesNotMatch(await login(undefined, "/posts/manage"), /href="\/posts"|投稿へ戻る/)
+  process.env.NEXT_PUBLIC_POSTS_ENABLED = "true"
+  assert.match(await login(undefined, "/posts/manage"), /投稿へ戻る/)
+})
 
 for (const enabled of [false, true]) {
   test(`login, splash and creation menu with mascot ${enabled ? "enabled" : "unset"}`, async t => {
