@@ -236,29 +236,51 @@ async function clone(client: PoolClient, user: string, slug: string, key: string
 
 const galleryPageSize = 18;
 
+// Keep the original sort key even if the last card is unlisted or deleted.
+// The two sorts have disjoint key formats: a UTC timestamp or a nonnegative int4.
+function galleryCursor(raw: string | null, sort: "newest" | "popular") {
+  if (raw === null) return null;
+  const match = /^([^_]{1,27})_([1-9A-HJ-NP-Za-km-z]{24})$/.exec(raw);
+  if (!match) invalid("ページの指定を確認してください");
+  const [, value, slug] = match;
+  if (sort === "popular") {
+    if (!/^(0|[1-9]\d{0,9})$/.test(value) || Number(value) > 2147483647) invalid("ページの指定を確認してください");
+  } else {
+    const millis = value.slice(0, 23) + "Z";
+    if (!/^(?!0000)\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(value)
+      || Number.isNaN(Date.parse(millis)) || new Date(millis).toISOString() !== millis) {
+      invalid("ページの指定を確認してください");
+    }
+  }
+  return { value, slug };
+}
+
 async function gallery(client: PoolClient, query: URLSearchParams) {
   const sort = query.get("sort") ?? "newest";
   if (sort !== "newest" && sort !== "popular") invalid("並び順を確認してください");
   const search = text(query.get("q") ?? "", 100, "検索語");
-  const cursor = query.get("cursor");
-  if (cursor !== null && !/^[1-9A-HJ-NP-Za-km-z]{24}$/.test(cursor)) invalid("ページの指定を確認してください");
+  const cursor = galleryCursor(query.get("cursor"), sort);
 
-  // Only fixed column names enter the SQL. The cursor row must still be listed.
+  // Keep PostgreSQL microseconds for the cursor. The public timestamp remains unchanged.
   const rank = sort === "popular" ? "clone_count" : "published_at";
-  const after = cursor ? `AND (t.${rank}, t.public_slug) < (
-    SELECT ${rank}, public_slug FROM project_templates
-    WHERE public_slug=$3 AND is_published AND is_listed)` : "";
+  const cursorRank = sort === "popular" ? "t.clone_count" :
+    `to_char(t.published_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+  const after = cursor ? `AND (t.${rank}, t.public_slug) < ($3, $4)` : "";
   const args = [search, galleryPageSize + 1];
-  if (cursor) args.push(cursor);
+  if (cursor) args.push(cursor.value, cursor.slug);
   const { rows } = await client.query(`SELECT t.public_slug,t.title,t.description,t.category,t.tags,t.clone_count,t.published_at,
+      ${cursorRank} AS cursor_rank,
       json_build_object('display_name',u.display_name,'username',u.username) AS author
     FROM project_templates t JOIN users u ON u.id=t.user_id
     WHERE t.is_published AND t.is_listed ${after}
       AND ($1::text='' OR strpos(lower(concat_ws(' ',t.title,t.description,t.category,array_to_string(t.tags,' '),
         u.display_name,u.username)),lower($1))>0)
     ORDER BY t.${rank} DESC,t.public_slug DESC LIMIT $2`, args);
-  return { templates: rows.slice(0, galleryPageSize),
-    next_cursor: rows.length > galleryPageSize ? rows[galleryPageSize - 1].public_slug : null };
+  const last = rows[galleryPageSize - 1];
+  return {
+    templates: rows.slice(0, galleryPageSize).map(({ cursor_rank, ...card }) => card),
+    next_cursor: rows.length > galleryPageSize ? `${last.cursor_rank}_${last.public_slug}` : null,
+  };
 }
 
 export async function projectTemplate(client: PoolClient, user: string, action: TemplateAction) {
