@@ -49,7 +49,7 @@ function schedule(text: string, quoted=false) {
     const separator = lastEnd<0 ? null : source.slice(lastEnd,match.index).trim();
     if (quoted && separator===null && match.index>0) invalid=true;
     if (month) {
-      if (quoted && separator && !/^[、,]$/u.test(separator)) invalid=true;
+      if (quoted && separator && !/^(?:まで)?[、,]$/u.test(separator)) invalid=true;
       const m = Number(month), d = Number(day ?? numericDay);
       if (!m || m>12 || !d || d>new Date(Date.UTC(Number(year??2000),m,0)).getUTCDate()) {
         invalid = true;
@@ -158,7 +158,7 @@ function checkSchedule(layers:ReturnType<typeof parseLayer>[], body:string) {
   const {entries:expected,invalid} = schedule(layers[0]?.directives??"");
   let uncertain = invalid || layers[0]?.unknown.date;
   for (const layer of layers.slice(1)) {
-    for (const clause of layer.directives.split(/[。;\n、,]/u)) {
+    for (const clause of layer.directives.split(/[。;\n]/u)) {
       const result = reviseSchedule(expected,clause.trim());
       if (!result) uncertain = true;
       else if (result==="replaced") uncertain = false;
@@ -194,42 +194,78 @@ function validOperand(field:string, value:string, quoted:boolean) {
   return entries.every(when=>field==="日時" || (field==="日付" ? when.day!==undefined : when.time!==undefined));
 }
 
-// For 日時 the time alone may be quoted. Do not absorb a new word
-// requirement such as 「10時」も必ず含める after the date.
-function followsDate(prefix:string, suffix:string) {
-  if (/^(?:も|は|を)?\s*(?:必ず|含め|使|入れ|禁止|不可|必須|変更しない|そのまま|変えない)/u.test(suffix)) return false;
-  const date = schedule(oneWord(prefix)??prefix,true);
-  return !date.invalid && !date.after && date.entries.length===1 && date.entries[0].time===undefined;
+// A comma separates commands in prose, but within a schedule field it
+// separates appointments. Determine the field before unwrapping values.
+const separateCommands = (text:string)=>text.replace(/[、,]/gu,"。");
+
+function scheduleField(field:string, raw:string, masked:string, unknown:UnknownConstraints, claim:(offset:number)=>void) {
+  // An adjacent quoted word has its own verb. Leave it for collectWords.
+  let end = raw.length;
+  for (const span of raw.matchAll(quotation)) {
+    const before = masked.slice(0,span.index).trimEnd();
+    const after = masked.slice(span.index+span[0].length);
+    const verb = /[、,]$/u.test(before) ? after.replace(/^□+/u,"") : after;
+    if (before && !/(?:から|[〜~–→-])$/u.test(before) &&
+        /^\s*(?:も|は|を)?\s*(?:必ず|含め|使|入れ|禁止|不可|必須|変更しない|そのまま|変えない)/u.test(verb)) {
+      // A dated item before the verb can itself close the list.
+      if (/[、,]$/u.test(before) && schedule(span[0]).entries.some(item=>item.day)) continue;
+      end = before.replace(/前稿の$/u,"").length;
+      break;
+    }
+  }
+  const content = masked.slice(0,end).trimEnd().replace(/[、,]$/u,"");
+  // Keep verbs outside the value, even for a multi-appointment addition.
+  const action = /(?:に|へ|を|も|は)?(?:変更|修正|ずら|移動|追記|追加|維持|そのまま|変えない|必ず含め|含め|必須)/u.exec(content);
+  const limit = action?.index ?? content.length;
+  const values = raw.slice(0,limit).replace(quotation,(span,offset)=>{
+    claim(offset);
+    return oneWord(span) ?? "□";
+  }).trim();
+  const change = action && /変更|修正|移動|ずら/u.test(action[0]);
+  const operands = change ? values.split(/から|→/u) : values.split("→");
+  if (operands.some(value=>!validOperand(field,value.trim(),true))) {
+    unknown.date=true;
+    return "□";
+  }
+  return values+separateCommands(masked.slice(limit));
 }
 
 function constraintClause(raw:string, masked:string, unknown:UnknownConstraints, claim:(offset:number)=>void) {
-  const fields = [...masked.matchAll(/(日時|日付|時刻|文字数)[ \t]*([:をは]|(?=□))/gu)];
-  if (!fields.length) return masked;
-  let result = masked.slice(0,fields[0].index);
+  const fields = [...masked.matchAll(/(日時|日付|時刻|文字数)[ \t]*([:をは]|(?=□))|見出し|箇条書き|(?:他|元)の日程/gu)];
+  let result = separateCommands(masked.slice(0,fields[0]?.index));
   for (const [i,field] of fields.entries()) {
     const start = field.index+field[0].length;
     const end = fields[i+1]?.index ?? raw.length;
     const value = raw.slice(start,end);
-    const key = field[1]==="文字数" ? "length" : "date";
-    const plain = masked.slice(start,end).trim();
-    if (field[2]===":" && !plain.startsWith("□") && !validOperand(field[1],plain,false)) unknown[key]=true;
-    const heading = field[2] ? field[0] : field[1]+":";
-    result += heading+value.replace(quotation,(span,offset)=>{
+    const plain = masked.slice(start,end);
+    if (!field[1]) {
+      result += separateCommands(field[0]+plain);
+      continue;
+    }
+    result += field[2] ? field[0] : field[1]+":";
+    if (field[1]!=="文字数") {
+      if (field[2]===":" || /^\s*(?:□|\d|午[前後])/u.test(plain)) {
+        result += scheduleField(field[1],value,plain,unknown,offset=>claim(start+offset));
+      } else result += separateCommands(plain);
+      continue;
+    }
+    if (field[2]===":" && !plain.trimStart().startsWith("□") && !validOperand(field[1],plain.trim(),false)) unknown.length=true;
+    result += separateCommands(value.replace(quotation,(span,offset)=>{
       const prefix = value.slice(0,offset).trim();
       const suffix = value.slice(offset+span.length).trimStart();
       if (prefix && !/(?:から|→)$/u.test(prefix)) {
-        if (/(?:または|もしくは|あるいは)$/u.test(prefix)) unknown[key]=true;
-        if (field[1]!=="日時" || !followsDate(prefix,suffix)) return "□".repeat(span.length);
+        if (/(?:または|もしくは|あるいは)$/u.test(prefix)) unknown.length=true;
+        return "□".repeat(span.length);
       }
       claim(start+offset);
       const operand = oneWord(span);
-      if (key==="length" && operand && /^\d{1,7}$/u.test(operand) && /^文?字/u.test(suffix)) return operand;
+      if (operand && /^\d{1,7}$/u.test(operand) && /^文?字/u.test(suffix)) return operand;
       if (!operand || !validOperand(field[1],operand,true)) {
-        unknown[key]=true;
+        unknown.length=true;
         return "□".repeat(span.length);
       }
       return operand;
-    });
+    }));
   }
   return result;
 }
@@ -239,7 +275,7 @@ function constraintClause(raw:string, masked:string, unknown:UnknownConstraints,
 function parseLayer(input: string, index:number) {
   const lists: {key:string; value:string}[] = [];
   let text = "", offset = 0;
-  const marker = /「[^」\n]*」?|『[^』\n]*』?|"[^"\n]*"?|(必須語|キーワード|禁止語|禁止ワード|NGワード|禁止事項|必須)[ \t]*:|((?:日時|日付|時刻|文字数)[ \t]*(?::|(?=[「『"]))|(?:見出し|箇条書き)[ \t]*:)|[\n。;]/gu;
+  const marker = /「[^」\n]*」?|『[^』\n]*』?|"[^"\n]*"?|(必須語|キーワード|禁止語|禁止ワード|NGワード|禁止事項|必須)[ \t]*(?::|(?=[「『"]))|((?:日時|日付|時刻|文字数)[ \t]*(?::|(?=[「『"]))|(?:見出し|箇条書き)[ \t]*:)|[\n。;]/gu;
   let key = "", start = 0;
   for (const match of (input+"\n").matchAll(marker)) {
     if (/^[「『"]/u.test(match[0])) continue;
@@ -264,13 +300,14 @@ function parseLayer(input: string, index:number) {
   const separated = outsideQuotes(text).replace(
     /(?<=変更|修正|追加|追記|維持)して|(?<=含め|入れ)て/gu, join=>"。".repeat(join.length)
   );
-  const directives = separated.replace(/[^。;\n、,]+/gu,(masked,at)=>{
-    const clause = text.slice(at,at+masked.length);
-    const command = clause.trim();
+  const numeric = separated.replace(/[^。;\n、,]+/gu,(masked,at)=>{
+    const command = text.slice(at,at+masked.length).trim();
     commands.push(command);
-    if (wordCommand.test(command)) return " ";
-    return constraintClause(clause,masked,unknown,offset=>operands.add(at+offset));
+    return wordCommand.test(command) ? "。".repeat(masked.length) : masked;
   });
+  const directives = numeric.replace(/[^。;\n]+/gu,(masked,at)=>
+    constraintClause(text.slice(at,at+masked.length),masked,unknown,offset=>operands.add(at+offset))
+  );
   // Adjacent quoted words form a list. Keep numeric operands out of it.
   const wordText = text.replace(quotation,(span,at)=>operands.has(at) ? " " : span);
   return {lists,text:wordText,commands,directives,unknown,revision:index>0};
@@ -305,7 +342,7 @@ export function checkRules(prompt: string, draft: string, previous?: string): As
   for (const layer of layers) {
     collectWords(layer,words,rules);
     const format = layer.revision ? layer.directives
-      .replace(/前回の参照条件を守り、[^。\n]+を見直してください。/gu,"")
+      .replace(/前回の参照条件を守り[、。][^。\n]+を見直してください。/gu,"")
       .replace(/文字数(?:を|は|:)[^、。\n]{1,48}?から([^、。\n]{1,48}?)に(?:変更|修正)/gu,"文字数:$1")
       : layer.directives;
     Object.assign(rules,checkFormat(format,body,count));

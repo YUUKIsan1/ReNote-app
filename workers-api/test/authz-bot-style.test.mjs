@@ -1355,3 +1355,22 @@ for (const redo of [false,"inbox","task"]) for(const [example,body,expected] of 
   await protectDoc(f.c,f.previous??f.draft.id);
   for (const read of readers) assert.equal(await read(),undefined);
 });
+
+for (const redo of [false,"inbox","task"]) for(const [example,dates,body,date] of [
+  ["missing","「1月2日 8:30」、「1月3日 9:30」","1月2日 8:30、説明会は10時","attention"],
+  ["complete","「1月2日 8:30」、「1月3日 9:30」","1月3日 9:30、1月2日 8:30、説明会は10時","ok"],
+  ["unclear","「1月2日 8:30」、「1月3日 未定」","1月2日 8:30、説明会は10時","unchecked"],
+  ["range complete","1月2日 『8時』〜『10時』","1月2日 8時〜10時","ok"],
+  ["wrong end date","1月2日 『8時』〜『10時』","1月2日 8時、1月3日 10時","attention"],
+]) test("quality schedule lists and ranges across all readers "+(redo||"initial")+" "+example,{skip:!READY},async t=>{
+  const conditions="日時："+dates+"。必須語：「10時」";
+  const f=await qualityFixture(t,{redo,body,pack:false,instruction:redo?"案内を作成":conditions,change:conditions});
+  assert.equal(f.draft.status,"draft");
+  assert.equal((await f.inbox()).state,"pending");
+  await f.run({...f.env,AI:undefined});
+  const readers=[f.inbox,f.history,f.thread,f.received];
+  for (const read of readers) assert.deepEqual(await read(),{state:"done",items:{date,required:"ok"}});
+  assert.deepEqual(f.sent,[]);
+  await protectDoc(f.c,f.previous??f.draft.id);
+  for (const read of readers) assert.equal(await read(),undefined);
+});

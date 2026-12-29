@@ -395,3 +395,122 @@ test("an explicit heading immediately followed by its quoted value keeps the che
     assert.deepEqual(checkRules("日付：1月2日 時刻"+q("調整中"),"1月2日"),{date:"unchecked"});
   }
 });
+
+test("every schedule list member is checked regardless of quotation placement",()=>{
+  const dates=["1月2日 8:30","1月3日 9:30","1月4日 12:30","1月5日 13:30"];
+  const quote=x=>"「"+x+"」";
+  for (let n=2;n<=dates.length;n++) {
+    const rows=dates.slice(0,n);
+    for(const separator of ["、",", "]) {
+      const forms=[
+        list=>list.join(separator),
+        list=>quote(list.join(separator)),
+        list=>list.map(quote).join(separator),
+        list=>list.map((row,i)=>i===1?row.replace(/ (.+)$/u," 『$1』"):row).join(separator),
+        list=>list.map(row=>row.split(" ").map(quote).join(" ")).join(separator),
+        list=>quote(list.slice(0,-1).join(separator))+separator+list.at(-1),
+      ];
+      for(const render of forms) {
+        const request=list=>"日時："+render(list)+"。必須語：「10時」";
+        const full=rows.toReversed().join("、");
+        for(const prompt of [request(rows),revise("案内",request(rows)),revise(request(rows),"全日程を維持")]) {
+          assert.deepEqual(checkRules(prompt,full+"、説明会は10時"),{date:"ok",required:"ok"},prompt);
+          assert.deepEqual(checkRules(prompt,full),{date:"ok",required:"attention"},prompt);
+          for(let i=0;i<n;i++) {
+            const missing=rows.filter((_,j)=>j!==i).join("、")+"、説明会は10時";
+            assert.deepEqual(checkRules(prompt,missing),{date:"attention",required:"ok"},prompt);
+          }
+        }
+        for(let i=0;i<n;i++) {
+          const unclear=request(rows.map((row,j)=>j===i?row.replace(/ .+$/u," 未定"):row));
+          for(const prompt of [unclear,revise("案内",unclear)]) {
+            assert.deepEqual(checkRules(prompt,full+"、説明会は10時"),{date:"unchecked",required:"ok"},prompt);
+          }
+        }
+      }
+    }
+  }
+});
+
+test("a quoted range binds both endpoints to the same date throughout a list",()=>{
+  for(const value of ["1月2日 8時〜10時","「1月2日 8時〜10時」","1月2日 『8時』〜『10時』",
+      "1月2日 8時〜「10時」","「1月2日」「8時」「〜」「10時」","1月2日 「8時」から「10時」まで",
+      "1月2日 「8時〜」「10時」"]) {
+    for(const position of [0,1,2]) {
+      const others=["1月3日 9:30","1月4日 11:30"];
+      const prompt="日時："+others.toSpliced(position,0,value).join("、")+"。必須語：「10時」";
+      for(const request of [prompt,revise("案内",prompt)]) {
+        for(const [body,date] of [["1月2日 8時〜10時","ok"],["1月2日 8時、1月5日 10時","attention"],
+            ["1月2日 8時","attention"],["1月2日 9時〜10時","attention"],["1月5日 8時〜10時","attention"]]) {
+          assert.equal(checkRules(request,body+"、"+others.join("、")).date,date,request);
+        }
+      }
+    }
+  }
+  for(const end of ["未定","「未定」","「25時」","「調整中」","「」"]) {
+    assert.equal(checkRules("日時：1月2日 「8時」〜"+end,"1月2日 8時〜10時").date,"unchecked",end);
+  }
+});
+
+test("a schedule field ends before other instructions and never borrows their quoted values",()=>{
+  const dates="日時：「1月2日 8:30」、「1月3日 9:30」";
+  for(const tail of ["、必須語：「10時」","　「10時」も必ず含める","、「10時」も必ず含める","、必須語に「10時」を追加"]) {
+    const prompt=dates+tail+"。禁止語：「11時」。文字数：「30文字以内」";
+    assert.deepEqual(checkRules(prompt,"1月2日 8:30、1月3日 9:30、説明会は10時"),
+      {date:"ok",required:"ok",forbidden:"ok",length:"ok"},prompt);
+    assert.deepEqual(checkRules(prompt,"1月2日 8:30、説明会は10時"),
+      {date:"attention",required:"ok",forbidden:"ok",length:"ok"},prompt);
+  }
+  assert.deepEqual(checkRules(dates+"、「11時」は禁止","1月2日 8:30、1月3日 9:30"),{date:"ok",forbidden:"ok"});
+  assert.deepEqual(checkRules(dates+"、前稿の「11時」を変更しない","1月2日 8:30、1月3日 9:30、別途11時","11時"),
+    {date:"ok",preserve:"ok"});
+  assert.equal(checkRules("日時：「1月2日 8:30」、「文字数：10文字以内」","1月2日 8:30").date,"unchecked");
+  assert.equal(checkRules("日時：1月2日 8:30、調整中、1月4日 10時","1月2日 8:30、1月4日 10時").date,"unchecked");
+});
+
+test("a whole list can be appended then one of its previously quoted appointments changed",()=>{
+  const original="日時：1月1日 7:30";
+  for(const list of ["1月2日 8:30、1月3日 9:30","「1月2日 8:30、1月3日 9:30」","「1月2日 8:30」、「1月3日 9:30」"]) {
+    const added=revise(original,"日時："+list+"を追記");
+    const changed=revise(added,"1月3日の時刻を「11時」に変更");
+    assert.equal(checkRules(added,"1月1日 7:30、1月2日 8:30").date,"attention",list);
+    assert.equal(checkRules(added,"1月3日 9:30、1月2日 8:30、1月1日 7:30").date,"ok",list);
+    assert.equal(checkRules(changed,"1月3日 11時、1月2日 8:30、1月1日 7:30").date,"ok",list);
+    assert.equal(checkRules(changed,"1月3日 11時、1月1日 7:30").date,"attention",list);
+  }
+});
+
+test("following format and word instructions stay outside a schedule list",()=>{
+  for(const dates of ["日時：1月2日 8:30、1月3日 9:30","日時：「1月2日 8:30、1月3日 9:30」","日時：「1月2日 8:30」、「1月3日 9:30」"]) {
+    const complete="1月2日 8:30、1月3日 9:30";
+    const format=dates+"、見出しを付ける、箇条書きで。文字数：「40文字以内」";
+    assert.deepEqual(checkRules(format,complete),{date:"ok",heading:"attention",list:"attention",length:"ok"});
+    assert.deepEqual(checkRules(format,"# 日時\n- "+complete),{date:"ok",heading:"ok",list:"ok",length:"ok"});
+    for(const note of ["、必須語「10時」「会場」","、「10時」「会場」を必ず含める"]) {
+      const request=dates+note;
+      assert.deepEqual(checkRules(request,complete+"、会場"),{date:"ok",required:"attention"},request);
+      assert.deepEqual(checkRules(request,complete+"、会場は10時"),{date:"ok",required:"ok"},request);
+    }
+    assert.deepEqual(checkRules(dates+"、他の日程は維持",complete),{date:"ok"});
+    assert.deepEqual(checkRules(dates+"、見出し不要",complete),{date:"ok",heading:"ok"});
+  }
+});
+
+test("the last appointment is still a date when the whole list is required",()=>{
+  for(const list of ["1月2日 8:30、1月3日 9:30","「1月2日 8:30、1月3日 9:30」","「1月2日 8:30」、「1月3日 9:30」"]) {
+    const prompt="日時："+list+"を必ず含める。必須語：「10時」";
+    assert.deepEqual(checkRules(prompt,"1月2日 8:30、説明会は10時"),{date:"attention",required:"ok"},list);
+    assert.deepEqual(checkRules(prompt,"1月2日 8:30、1月3日 09:30、説明会は10時"),{date:"ok",required:"ok"},list);
+  }
+});
+
+test("a quoted schedule edit keeps the other listed dates and the following word request",()=>{
+  const parent="日時：「1月2日 8:30」、「1月3日 9:30」";
+  for (const note of ["日時：1月2日 8:30→1月4日 8:30","日時：「1月2日 8:30」→「1月4日 8:30」"]) {
+    const request=revise(parent,note);
+    assert.equal(checkRules(request,"1月4日 8:30").date,"attention");
+    assert.equal(checkRules(request,"1月4日 8:30、1月3日 9:30").date,"ok");
+  }
+  const kept=revise(parent,"日時を変更しない、「10時」を必ず含める");
+  assert.deepEqual(checkRules(kept,"1月2日 8:30、1月3日 9:30"),{date:"ok",required:"attention"});
+});
