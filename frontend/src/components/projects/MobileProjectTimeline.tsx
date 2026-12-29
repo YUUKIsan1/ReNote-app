@@ -132,7 +132,7 @@ function ProjectRow({ project, tasks, period, days, todayIndex, today, truncated
       </span>
       <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-secondary">
         {span && <span>{dateRange(span.start, span.end, days)}</span>}
-        {span && !markers.length && <span>期間内の期限なし</span>}
+        {span && !markers.length && <span>{truncated ? "取得した範囲では期間内の期限なし" : "期間内の期限なし"}</span>}
         {overdue > 0 && <span className="text-status-failed">期限切れ {overdue}件</span>}
         {undated.length > 0 && <span>期限未設定 {undated.length}件</span>}
         {!tasks.length && (truncated ? "取得した範囲に表示対象なし" : "表示するタスクはありません")}

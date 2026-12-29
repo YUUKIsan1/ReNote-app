@@ -823,6 +823,22 @@ async function mobileFixture(t, setup) {
   return f
 }
 
+for (const truncated of [true, false]) {
+  test(`mobile project rows qualify missing deadlines only for partial results (truncated=${truncated})`, async t => {
+    const f = await mobileFixture(t, s => {
+      s.truncated = truncated
+      s.tasks = [sampleTask("1", "pending", new Date(2026, 11, 21, 12).toISOString())]
+    })
+    const row = f.container.querySelector('[data-mobile-project="41"]')
+    assert.match(row.textContent, /期間内の期限なし/)
+    assert.equal(row.textContent.includes("取得した範囲では期間内の期限なし"), truncated)
+
+    await act(() => [...f.container.querySelectorAll("button")].find(el => el.textContent === "前へ").click())
+    assert.ok(row.querySelector("[data-deadline-marker]"))
+    assert.doesNotMatch(row.textContent, /期間内の期限なし/)
+  })
+}
+
 test("mobile project rows expand independently and edit dated and unscheduled tasks without a second grid", async t => {
   const f = await mobileFixture(t, s => {
     const due = new Date().toISOString()
