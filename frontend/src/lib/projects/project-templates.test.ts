@@ -162,8 +162,9 @@ test("existing projects can still stop sharing and delete a template by project 
     await act(async () => button.click())
   }
   await act(async () => root.render(createElement(TemplateEditor, { projectId: "42", name: "動画", close() {} })))
+  assert.doesNotMatch(document.body.textContent, /この画面からは公開を再開できません/)
   await click("公開を停止")
-  assert.match(document.body.textContent, /公開を再開/)
+  assert.ok([...document.querySelectorAll("button")].some(el => el.textContent === "公開を再開"))
   await click("テンプレートを削除")
   assert.equal(calls.length, 2)
   await click("削除する")
@@ -209,6 +210,12 @@ test("account settings retry, stop sharing and confirm deletion without requirin
   await click("もう一度試す")
   assert.match(document.body.textContent, /公開中の手順/)
   assert.equal(document.querySelector('[role="alert"]'), null)
+  const stop = [...document.querySelectorAll("button")].find(el => el.textContent === "公開を停止")
+  const notice = "停止すると、この画面からは公開を再開できません。"
+  const hints = [...document.querySelectorAll("p")].filter(el => el.textContent === notice)
+  assert.equal(hints.length, 1)
+  assert.equal(document.getElementById(stop.getAttribute("aria-describedby")), hints[0])
+  assert.ok(stop.closest("section").textContent.includes(notice))
   await click("公開を停止")
   assert.equal([...document.querySelectorAll("span")].filter(el => el.textContent === "停止中").length, 2)
   assert.doesNotMatch(document.body.textContent, /公開を停止|公開を再開|リンクをコピー/)

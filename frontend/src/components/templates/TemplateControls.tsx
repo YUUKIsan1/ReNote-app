@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useId, useState } from "react"
 import { Copy } from "lucide-react"
 import { changeVisibility, deleteTemplate, type ManagedTemplate, type TemplateSummary } from "@/lib/api/project-templates"
 
@@ -16,6 +16,8 @@ export function TemplateControls(props: {
   const [confirm, setConfirm] = useState(false)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState("")
+  const stopHintId = useId()
+  const showStopHint = !attached && template.is_published
   const url = new URL(`/t/${template.public_slug}`, window.location.origin).href
 
   async function perform(action: "copy" | "delete" | "toggle") {
@@ -57,8 +59,10 @@ export function TemplateControls(props: {
       </div>
     </> : <>
       {attached && !template.is_published && <p>公開を再開すると、リンクを知っている人は誰でも保存済みの内容を見られます。</p>}
+      {showStopHint && <p id={stopHintId} className="leading-6 text-text-secondary">停止すると、この画面からは公開を再開できません。</p>}
       <div className="flex flex-wrap gap-2">
-        {(template.is_published || attached) && <button type="button" disabled={busy} className="action-secondary grow" onClick={() => perform("toggle")}>
+        {(template.is_published || attached) && <button type="button" aria-describedby={showStopHint ? stopHintId : undefined}
+          disabled={busy} className="action-secondary grow" onClick={() => perform("toggle")}>
           {template.is_published ? "公開を停止" : "公開を再開"}
         </button>}
         <button type="button" disabled={busy} className="action-danger grow" onClick={() => setConfirm(true)}>テンプレートを削除</button>
