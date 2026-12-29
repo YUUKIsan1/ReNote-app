@@ -13,6 +13,7 @@ import { fetchDocument, updateDocument } from "@/lib/api/documents"
 import { ApiException } from "@/lib/api/client"
 import { DocumentDraftRecovery, type DocumentDraftFields } from "./DocumentDraftRecovery"
 import { DocumentOwner } from "./DocumentOwner"
+import { DocumentUnavailable, matchesDocumentContext } from "./DocumentContext"
 import type { OwnedDraft } from "@/lib/documents/unsaved-draft"
 import { fetchProjects } from "@/lib/api/projects"
 import { DOCUMENT_TYPE_OPTIONS } from "@/components/documents/documentMeta"
@@ -33,12 +34,13 @@ type EditDocumentProps = {
   documentId: string
   projectContextId?: string
   /** Set inside DocumentPopup: saving and cancelling return to the detail instead of navigating. */
-  popup?: { onCancel: () => void; onSaved: (document: DocumentDetail) => void }
+  popup?: { onCancel: () => void; onClose: () => void; onSaved: (document: DocumentDetail) => void }
 }
 export function EditDocumentClient({ owner: knownOwner, ...props }: EditDocumentProps & { owner?: string }) {
   const [revision, refresh] = useReducer(n => n + 1, 0)
-  if (knownOwner) return <EditDocumentForm key={`${knownOwner}:${props.documentId}:${revision}`} refresh={refresh} {...props} owner={knownOwner} />
-  return <DocumentOwner>{owner => <EditDocumentForm key={`${owner}:${props.documentId}:${revision}`} refresh={refresh} {...props} owner={owner} />}</DocumentOwner>
+  const key = `${props.documentId}:${props.projectContextId ?? ""}:${revision}`
+  if (knownOwner) return <EditDocumentForm key={`${knownOwner}:${key}`} refresh={refresh} {...props} owner={knownOwner} />
+  return <DocumentOwner>{owner => <EditDocumentForm key={`${owner}:${key}`} refresh={refresh} {...props} owner={owner} />}</DocumentOwner>
 }
 function EditDocumentForm({ documentId, projectContextId, owner, popup, refresh }: EditDocumentProps & { owner: string; refresh: () => void }) {
   const [protection, setProtection] = useState<Pick<DocumentDetail, "protection_enabled" | "locked" | "unlocked_until" | "title">>()
@@ -54,6 +56,7 @@ function EditDocumentForm({ documentId, projectContextId, owner, popup, refresh 
   const [slideUrl, setSlideUrl] = useState("")
   const [shipOn, setShipOn] = useState("")
   const [loading, setLoading] = useState(true)
+  const [unavailable, setUnavailable] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [dirty, setDirty] = useState(false)
@@ -106,6 +109,10 @@ function EditDocumentForm({ documentId, projectContextId, owner, popup, refresh 
     fetchDocument(documentId, owner)
       .then(async document => {
         if (!active) return
+        if (!matchesDocumentContext(document, documentId, projectContextId)) {
+          setUnavailable(true)
+          return
+        }
         if (document.protection_enabled) {
           clearUnsavedDraft(draftKey)
           setProtection({ protection_enabled: true, locked: document.locked, unlocked_until: document.unlocked_until, title: document.title })
@@ -130,6 +137,10 @@ function EditDocumentForm({ documentId, projectContextId, owner, popup, refresh 
       })
       .catch(() => {
         if (!active) return
+        if (projectContextId !== undefined) {
+          setUnavailable(true)
+          return
+        }
         setError("ドキュメントを取得できませんでした")
       })
       .finally(() => {
@@ -139,7 +150,7 @@ function EditDocumentForm({ documentId, projectContextId, owner, popup, refresh 
     return () => {
       active = false
     }
-  }, [documentId, draftKey, owner])
+  }, [documentId, draftKey, owner, projectContextId])
 
   useEffect(() => {
     let active = true
@@ -184,8 +195,9 @@ function EditDocumentForm({ documentId, projectContextId, owner, popup, refresh 
     try {
       const latest = await fetchDocument(documentId, owner)
       if (!alive.current) return
+      if (!matchesDocumentContext(latest, documentId, projectContextId)) throw new Error("invalid_document_context")
       if (latest.locked || Boolean(latest.protection_enabled) !== Boolean(protection?.protection_enabled)) { refresh(); return }
-      if (latest.id !== documentId || latest.content_format === "sheet" || typeof latest.updated_at !== "string" || !latest.updated_at) throw new Error("invalid_document_version")
+      if (latest.content_format === "sheet" || typeof latest.updated_at !== "string" || !latest.updated_at) throw new Error("invalid_document_version")
       setLatestForReview(latest)
     } catch {
       if (alive.current) setReviewError("最新の内容を取得できませんでした。入力を残したまま再試行できます。")
@@ -240,7 +252,7 @@ function EditDocumentForm({ documentId, projectContextId, owner, popup, refresh 
         popup.onSaved(document)
         return
       }
-      const contextQuery = projectContextId ? `?project_id=${encodeURIComponent(projectContextId)}` : ""
+      const contextQuery = projectContextId && document.project?.id === projectContextId ? `?project_id=${encodeURIComponent(projectContextId)}` : ""
       router.push(`/documents/${document.id}${contextQuery}`)
     } catch (updateError) {
       if (updateError instanceof QueuedOfflineError) {
@@ -264,6 +276,7 @@ function EditDocumentForm({ documentId, projectContextId, owner, popup, refresh 
     return <PageLoading label="ドキュメントを読み込み中…" />
   }
 
+  if (unavailable) return <DocumentUnavailable projectId={projectContextId} onClose={popup?.onClose} />
   if (protection?.locked) return <ContentProtection kind="document" id={documentId} owner={owner} enabled lockedTitle={protection.title} refresh={refresh} />
   if (isSheet) return <DocumentSheetClient documentId={documentId} projectId={projectContextId} />
 

@@ -55,6 +55,7 @@ import { DocumentRemainingTasksPanel } from "@/components/documents/DocumentRema
 import { SetStyleNoteAction } from "@/components/bot/BotStyleSettings"
 import { DocumentRevisions } from "@/components/documents/DocumentRevisions"
 import { DocumentActionsMenu } from "@/components/documents/DocumentActionsMenu"
+import { DocumentUnavailable, matchesDocumentContext } from "./DocumentContext"
 import { ApiException, readFreshBrowserSessionUserId } from "@/lib/api/client"
 import {
   DOCUMENT_SIDEBAR_STORAGE_EVENT,
@@ -87,7 +88,7 @@ type DocumentDetailProps = { documentId: string; projectId?: string; popup?: Doc
 
 export function DocumentDetailClient(props: DocumentDetailProps) {
   const [revision, refresh] = useReducer(n => n + 1, 0)
-  return <PrivateOwner>{owner => <OwnedDocumentDetail key={`${owner}:${props.documentId}:${revision}`} refresh={refresh} {...props} owner={owner} />}</PrivateOwner>
+  return <PrivateOwner>{owner => <OwnedDocumentDetail key={`${owner}:${props.documentId}:${props.projectId ?? ""}:${revision}`} refresh={refresh} {...props} owner={owner} />}</PrivateOwner>
 }
 
 function OwnedDocumentDetail({ documentId, projectId, owner, popup, refresh }: DocumentDetailProps & { owner: string; refresh: () => void }) {
@@ -96,7 +97,8 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup, refresh }: D
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   const router = useRouter()
   const confirmDelete = useConfirmDialog()
-  const [document, setDocument] = useState<DocumentDetail | null>(null)
+  const [loaded, setDocument] = useState<DocumentDetail | null>(null)
+  const document = loaded && matchesDocumentContext(loaded, documentId, projectId) ? loaded : null
   useProtectionExpiry(document?.unlocked_until, refresh)
   const [showRevisions, setShowRevisions] = useState(false)
   const [showReviewShare, setShowReviewShare] = useState(false)
@@ -155,6 +157,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup, refresh }: D
     fetchDocument(documentId, owner)
       .then((nextDocument) => {
         if (!active) return
+        if (!matchesDocumentContext(nextDocument, documentId, projectId)) return
         setDocument(nextDocument)
         setError(null)
         if (nextDocument.project?.id) {
@@ -180,7 +183,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup, refresh }: D
     return () => {
       active = false
     }
-  }, [documentId, owner])
+  }, [documentId, owner, projectId])
 
   useEffect(() => {
     const syncFavorite = () => {
@@ -239,6 +242,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup, refresh }: D
   }
 
   const Root = popup ? "div" : "main"
+  if (!document && !error) return <DocumentUnavailable projectId={projectId} onClose={popup?.onClose} />
   if (!document || error) {
     return (
       <Root className={popup ? undefined : "mx-auto w-full max-w-4xl px-6 py-8 md:px-8"}>
