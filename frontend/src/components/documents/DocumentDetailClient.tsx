@@ -1,13 +1,12 @@
 "use client"
 
+import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react"
 import { isPostsEnabled } from "@/lib/launch-flags"
-import { useReducer } from "react"
 import { ContentProtection, useProtectionExpiry } from "@/components/security/ContentProtection"
 
 import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { useEffect, useRef, useState } from "react"
 import type { ReactNode } from "react"
 import { DocumentSheetClient } from "@/components/sheets/DocumentSheetClient"
 import { SheetOwner as PrivateOwner } from "@/components/sheets/SheetOwner"
@@ -57,6 +56,7 @@ import { DocumentRemainingTasksPanel } from "@/components/documents/DocumentRema
 import { SetStyleNoteAction } from "@/components/bot/BotStyleSettings"
 import { DocumentRevisions } from "@/components/documents/DocumentRevisions"
 import { DocumentActionsMenu } from "@/components/documents/DocumentActionsMenu"
+import { DocumentUnavailable, matchesDocumentContext } from "./DocumentContext"
 import { ApiException, readFreshBrowserSessionUserId } from "@/lib/api/client"
 import {
   DOCUMENT_SIDEBAR_STORAGE_EVENT,
@@ -89,7 +89,7 @@ type DocumentDetailProps = { documentId: string; projectId?: string; popup?: Doc
 
 export function DocumentDetailClient(props: DocumentDetailProps) {
   const [revision, refresh] = useReducer(n => n + 1, 0)
-  return <PrivateOwner>{owner => <OwnedDocumentDetail key={`${owner}:${props.documentId}:${revision}`} refresh={refresh} {...props} owner={owner} />}</PrivateOwner>
+  return <PrivateOwner>{owner => <OwnedDocumentDetail key={`${owner}:${props.documentId}:${props.projectId ?? ""}:${revision}`} refresh={refresh} {...props} owner={owner} />}</PrivateOwner>
 }
 
 function OwnedDocumentDetail({ documentId, projectId, owner, popup, refresh }: DocumentDetailProps & { owner: string; refresh: () => void }) {
@@ -98,11 +98,13 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup, refresh }: D
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   const router = useRouter()
   const confirmDelete = useConfirmDialog()
-  const [document, setDocument] = useState<DocumentDetail | null>(null)
+  const [loaded, setDocument] = useState<DocumentDetail | null>(null)
+  const document = loaded && matchesDocumentContext(loaded, documentId, projectId) ? loaded : null
   useProtectionExpiry(document?.unlocked_until, refresh)
   const [showRevisions, setShowRevisions] = useState(false)
   const [showReviewShare, setShowReviewShare] = useState(false)
   const [botSection, setBotSection] = useState<"request" | "history">("request")
+  const requestDialogHeight = useRef(0)
   const [markdownExport, setMarkdownExport] = useState<DocumentMarkdownExport | null>(null)
   const [loading, setLoading] = useState(true)
   const [markdownLoading, setMarkdownLoading] = useState(false)
@@ -156,6 +158,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup, refresh }: D
     fetchDocument(documentId, owner)
       .then((nextDocument) => {
         if (!active) return
+        if (!matchesDocumentContext(nextDocument, documentId, projectId)) return
         setDocument(nextDocument)
         setError(null)
         if (nextDocument.project?.id) {
@@ -181,7 +184,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup, refresh }: D
     return () => {
       active = false
     }
-  }, [documentId, owner])
+  }, [documentId, owner, projectId])
 
   useEffect(() => {
     const syncFavorite = () => {
@@ -201,6 +204,24 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup, refresh }: D
   }, [documentId])
 
   const editing = popup?.editing ?? false
+  function changeBotSection(next: "request" | "history") {
+    if (next === botSection) return
+    if (popup && next === "history") {
+      requestDialogHeight.current = headingRef.current?.closest<HTMLElement>('[role="dialog"]')?.offsetHeight ?? 0
+    }
+    setBotSection(next)
+  }
+
+  // Measure before hiding the document. Long histories still scroll inside the dialog.
+  useLayoutEffect(() => {
+    if (botSection !== "history" || editing || showRevisions || !requestDialogHeight.current) return
+    const dialog = headingRef.current?.closest<HTMLElement>('[role="dialog"]')
+    if (!dialog) return
+    const previousHeight = dialog.style.height
+    dialog.style.height = `${requestDialogHeight.current}px`
+    return () => { dialog.style.height = previousHeight }
+  }, [botSection, editing, showRevisions])
+
   useEffect(() => {
     if (editing) { leftEditor.current = true; return }
     if (!leftEditor.current) return
@@ -222,6 +243,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup, refresh }: D
   }
 
   const Root = popup ? "div" : "main"
+  if (!document && !error) return <DocumentUnavailable projectId={projectId} onClose={popup?.onClose} />
   if (!document || error) {
     return (
       <Root className={popup ? undefined : "mx-auto w-full max-w-4xl px-6 py-8 md:px-8"}>
@@ -636,7 +658,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup, refresh }: D
           </header>
           {document.publication_status !== "published" && <ContentProtection kind="document" id={document.id}
             owner={owner} menuAction={protectionAction} enabled={document.protection_enabled} refresh={refresh} />}
-          {!document.protection_enabled && <BotRequestPanel sourceId={document.id} sourceKind="document" section={botSection} onSectionChange={setBotSection} />}
+          {!document.protection_enabled && <BotRequestPanel sourceId={document.id} sourceKind="document" section={botSection} onSectionChange={changeBotSection} />}
 
           <div hidden={botSection === "history"}>
           {document.slide_url && (

@@ -2,8 +2,8 @@
 
 import { Suspense, useEffect, type ReactNode } from "react"
 import dynamic from "next/dynamic"
-import { usePathname, useRouter, useSearchParams } from "next/navigation"
-import { DOCUMENT_POPUP_PARAM, documentIdFromUrl, openPopupHref, TASK_POPUP_PARAM, taskIdFromUrl } from "@/lib/navigation/entity-popup"
+import { useRouter, useSearchParams } from "next/navigation"
+import { closePopupHref, DOCUMENT_POPUP_PARAM, DOCUMENT_POPUP_PROJECT_PARAM, documentIdFromUrl, openPopupHref, TASK_POPUP_PARAM, taskIdFromUrl } from "@/lib/navigation/entity-popup"
 import { hasPopStateGuard } from "@/lib/navigation/history-guard"
 
 const TaskDetailClient = dynamic(
@@ -47,7 +47,7 @@ export function TaskPopupProvider({ children }: { children: ReactNode }) {
       // With unsaved input on the page, leave the click to that editor's own confirmation.
       if (hasPopStateGuard()) return
       event.preventDefault()
-      router.push(openPopupHref(window.location.href, DOCUMENT_POPUP_PARAM, nextDocumentId), { scroll: false })
+      router.push(openPopupHref(window.location.href, DOCUMENT_POPUP_PARAM, nextDocumentId, url.searchParams.get("project_id")), { scroll: false })
     }
 
     // Capture before Next.js Link prevents the browser navigation in its own click handler.
@@ -66,21 +66,17 @@ export function TaskPopupProvider({ children }: { children: ReactNode }) {
 }
 
 function TaskPopup() {
-  const pathname = usePathname()
   const router = useRouter()
   const searchParams = useSearchParams()
   const taskId = searchParams.get(TASK_POPUP_PARAM)
   const documentId = searchParams.get(DOCUMENT_POPUP_PARAM)
+  const projectId = searchParams.get(DOCUMENT_POPUP_PROJECT_PARAM) ?? undefined
 
   function closePopup() {
-    const params = new URLSearchParams(searchParams.toString())
-    params.delete(TASK_POPUP_PARAM)
-    params.delete(DOCUMENT_POPUP_PARAM)
-    const query = params.toString()
-    router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false })
+    router.replace(closePopupHref(window.location.href), { scroll: false })
   }
 
-  if (!taskId) return documentId ? <DocumentPopup key={documentId} documentId={documentId} onClose={closePopup} /> : null
+  if (!taskId) return documentId ? <DocumentPopup key={`${documentId}:${projectId ?? ""}`} documentId={documentId} projectId={projectId} onClose={closePopup} /> : null
 
   return (
     <TaskDetailDialog appearance="task" onClose={closePopup} presentation="modal" size="wide" title="タスク詳細">

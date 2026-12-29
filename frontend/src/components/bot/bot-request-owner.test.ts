@@ -114,7 +114,7 @@ function sessionFor(owner: "a" | "b") {
   }
 }
 
-async function mount(element: unknown, { holdSave = false, holdCancel = false, holdOwnerA = false, rejectBinding = false, bindingNetworkError = false, bindingError = null as {status:number;code:string} | null, holdBinding = false, pendingElsewhere = "", revealHistoryOnSave = false, assigneesAvailable = true, previewStatus = 200, previewBytes = 0, taskBodySupported = true, previewConnections = undefined as Record<string, unknown>[] | undefined, previewConnectionsByOwner = undefined as Record<string, Record<string, unknown>[]> | undefined, savedWake = "reserved", saveError = undefined as { status: number; code: string; message: string } | undefined } = {}) {
+async function mount(element: unknown, { holdSave = false, holdCancel = false, holdOwnerA = false, rejectBinding = false, bindingNetworkError = false, bindingError = null as {status:number;code:string} | null, holdBinding = false, pendingElsewhere = "", revealHistoryOnSave = false, assigneesAvailable = true, previewStatus = 200, previewCode = "unavailable", historyStatus = 200, previewBytes = 0, taskBodySupported = true, previewConnections = undefined as Record<string, unknown>[] | undefined, previewConnectionsByOwner = undefined as Record<string, Record<string, unknown>[]> | undefined, savedWake = "reserved", saveError = undefined as { status: number; code: string; message: string } | undefined } = {}) {
   win.sessionStorage.clear()
   const calls: { path: string; search: string; auth: string; method: string; body: string }[] = []
   const held: Array<() => void> = []
@@ -143,7 +143,7 @@ async function mount(element: unknown, { holdSave = false, holdCancel = false, h
     if (path === "/api/v1/bot/passkeys") return json({ bootstrapped: false, keys: [], can_add: true, recovery_available: false })
     if (path === "/api/v1/bot/connections") { const body={connections:globalThis.__botConnections??[],truncated:false}; return holdOwnerA&&!auth.includes("token-b")?new Promise(resolve=>held.push(()=>resolve(json(body)))):json(body) }
     if (path === "/api/v1/bot/requests/preview" || path === "/api/v1/bot/requests/assignees" && method === "GET") {
-      if (previewStatus !== 200) return new Response(JSON.stringify({ error: { code: "unavailable", message: "preview unavailable" } }), { status: previewStatus, headers: { "content-type": "application/json" } })
+      if (previewStatus !== 200) return Response.json({ error: { code: previewCode, message: "見つかりません。" } }, { status: previewStatus })
       const owner = auth.includes("token-b") ? "b" : "a"
       const body = {
         version: globalThis.__sheetPreviewVersion ?? "1:2026-01-01T00:00:00.000000Z",
@@ -166,6 +166,7 @@ async function mount(element: unknown, { holdSave = false, holdCancel = false, h
         return json({ requests: matches ? [item(instruction, thread)] : [], truncated: false })
       }
       const sourceKind = parsed.searchParams.get("source_kind")
+      if (historyStatus === 404) return Response.json({ error: { code: "not_found", message: "見つかりません。" } }, { status: 404 })
       const matches = (sourceKind === "task" || sourceKind === "document" && revealHistoryOnSave) && ["1", "2"].includes(parsed.searchParams.get("source_id") ?? "") && !(revealHistoryOnSave && !globalThis.__botHistoryReady)
       const body = { requests: matches ? [item(instruction, { source_kind: sourceKind, source_href: `/${sourceKind}s/${parsed.searchParams.get("source_id")}`, ...globalThis.__botHistoryPatch ?? {} })] : [], truncated: false }
       if (!auth.includes("token-b") && holdOwnerA) return new Promise(resolve => held.push(() => resolve(json(body))))
@@ -211,6 +212,7 @@ async function mount(element: unknown, { holdSave = false, holdCancel = false, h
     calls,
     container,
     setPreviewStatus: (status: number) => { previewStatus = status },
+    setHistoryStatus: (status: number) => { historyStatus = status },
     render: async (element: unknown) => { await act(async () => root.render(element)) },
     releaseSave: async () => { await act(async () => { for (const resolve of heldSaves.splice(0)) resolve() }) },
     releaseCancel: async () => { await act(async () => { for (const resolve of heldCancels.splice(0)) resolve() }) },
@@ -1012,6 +1014,95 @@ test("saving the request shows a single pending guide only in history", async ()
   } finally { await ui.close(); delete globalThis.__botHistoryReady }
 })
 
+for (const [sourceKind, previewStatus, previewCode] of [
+  ["document", 404, "not_found"], ["task", 404, "not_found"], ["document", 503, "bot_disabled"],
+] as const) test(`${sourceKind}: unavailable Bot preview (${previewCode}) offers settings and retries only the preview`, async () => {
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind, sourceId: "1" }), { previewStatus, previewCode })
+  try {
+    await ui.click("Botに頼む")
+    const link = ui.container.querySelector('a[href="/settings/bots"]')
+    assert.ok(link)
+    assert.equal(link.textContent, "Botの接続設定を開く")
+    assert.equal(link.getAttribute("target"), sourceKind === "task" ? "_blank" : null)
+    if (sourceKind === "task") assert.match(link.getAttribute("rel"), /noopener noreferrer/)
+    assert.match(ui.container.textContent, /今はBotに依頼できません/)
+    assert.doesNotMatch(ui.container.textContent, /HTTP|見つかりません|確認しています/)
+    assert.equal(ui.container.querySelector('button[type="submit"]'), null)
+    ui.setPreviewStatus(200)
+    const before = ui.calls.length
+    await ui.click("もう一度試す")
+    assert.deepEqual(ui.calls.slice(before).map(c => [c.method, c.path]), [["GET", "/api/v1/bot/requests/preview"]])
+    assert.match(ui.container.textContent, /Aの対象/)
+    assert.equal(ui.container.querySelector('[role="alert"]'), null)
+  } finally { await ui.close() }
+})
+
+test("a missing Bot request target keeps its own guidance without suggesting a connection change", async () => {
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "document", sourceId: "1" }), { previewStatus: 404, previewCode: "target_unavailable" })
+  try {
+    await ui.click("Botに頼む")
+    assert.match(ui.container.textContent, /対象を確認できません/)
+    assert.doesNotMatch(ui.container.textContent, /HTTP|確認しています/)
+    assert.equal(ui.container.querySelector('a[href="/settings/bots"]'), null)
+  } finally { await ui.close() }
+})
+
+test("unavailable Bot history offers settings and clears the notice after a successful retry", async () => {
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "document", sourceId: "1" }), { historyStatus: 404 })
+  try {
+    await ui.click("履歴一覧")
+    assert.ok(ui.container.querySelector('a[href="/settings/bots"]'))
+    assert.match(ui.container.querySelector('[role="status"]')?.textContent ?? "", /まだ表示できる履歴はありません/)
+    assert.equal(ui.container.querySelector('[role="alert"]'), null)
+    assert.doesNotMatch(ui.container.textContent, /HTTP|見つかりません/)
+    ui.setHistoryStatus(200)
+    await ui.click("履歴を更新")
+    assert.match(ui.container.textContent, /この項目への依頼はまだありません/)
+    assert.equal(ui.container.querySelector('a[href="/settings/bots"]'), null)
+    assert.equal(ui.container.querySelector('[role="alert"]'), null)
+    assert.ok(ui.calls.every(c => c.method === "GET"))
+  } finally { await ui.close() }
+})
+
+test("a 404 while refreshing keeps the visible request history", async () => {
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1" }))
+  try {
+    await ui.click("履歴一覧")
+    await ui.click("依頼の履歴")
+    assert.match(visibleText(ui.container), /Aの依頼文/)
+    ui.setHistoryStatus(404)
+    await ui.click("状態を再確認")
+    assert.match(visibleText(ui.container), /Aの依頼文/)
+    assert.match(ui.container.querySelector('[role="alert"]')?.textContent ?? "", /履歴を更新できませんでした/)
+    assert.doesNotMatch(visibleText(ui.container), /履歴はありません|HTTP 404|見つかりません/)
+  } finally { await ui.close() }
+})
+
+test("after a failed submission, opening settings from history preserves the draft without resending", async t => {
+  const open = t.mock.method(win, "open", () => null)
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "document", sourceId: "1" }), {
+    historyStatus: 404,
+    saveError: { status: 404, code: "not_found", message: "見つかりません。" },
+  })
+  try {
+    await ui.click("Botに頼む")
+    await enterInstruction(ui.container, "編集中の依頼文")
+    await ui.click("この内容でBotに依頼する")
+    assert.doesNotMatch(ui.container.textContent, /HTTP|見つかりません/)
+    assert.equal(visibleNodes(ui.container, 'a[href="/settings/bots"]')[0]?.getAttribute("target"), "_blank")
+    assert.equal(ui.container.querySelector("textarea")?.value, "編集中の依頼文")
+    await ui.click("履歴一覧")
+    const [settings] = visibleNodes(ui.container, 'a[href="/settings/bots"]')
+    assert.ok(settings instanceof HTMLElement)
+    await act(async () => settings.click())
+    assert.deepEqual(open.mock.calls.map(call => call.arguments.slice(0, 2)), [[win.location.origin + "/settings/bots", "_blank"]])
+    assert.match(settings.getAttribute("rel") ?? "", /noopener noreferrer/)
+    await ui.click("依頼する")
+    assert.equal(ui.container.querySelector("textarea")?.value, "編集中の依頼文")
+    assert.equal(ui.calls.filter(c => c.method === "POST").length, 1)
+  } finally { await ui.close() }
+})
+
 test("an unconfigured Document with no connections shows a settings link beside the explanation", async t => {
   assigneeEntry(t, { connection_id: null, client_name: null, can_draft: false })
   const ui = await mount(createElement(BotRequestPanel, { sourceKind: "document", sourceId: "1" }), { previewConnections: [] })
@@ -1188,7 +1279,7 @@ test("a previous owner's late preview cannot add its Bot names to the next owner
   } finally { await ui.releaseA(); await ui.close() }
 })
 
-for (const sourceKind of ["task", "document"]) test(`${sourceKind}: connection settings link respects keeping a Task open`, async t => {
+for (const sourceKind of ["task", "document"]) test(`${sourceKind}: connection settings preserve an open Task or a draft`, async t => {
   assigneeEntry(t, { connection_id: null })
   const ui = await mount(createElement(BotRequestPanel, { sourceKind, sourceId: "1" }), { previewConnections: [] })
   try {
@@ -1197,6 +1288,9 @@ for (const sourceKind of ["task", "document"]) test(`${sourceKind}: connection s
     assert.ok(link)
     assert.equal(link.getAttribute("target"), sourceKind === "task" ? "_blank" : null)
     if (sourceKind === "task") assert.match(link.getAttribute("rel"), /noopener/)
+    await enterInstruction(ui.container)
+    assert.equal(link.getAttribute("target"), "_blank")
+    assert.match(link.getAttribute("rel"), /noopener noreferrer/)
   } finally { await ui.close() }
 })
 

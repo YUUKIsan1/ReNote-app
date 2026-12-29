@@ -134,6 +134,27 @@ test("履歴一覧では本文・スライド・関連情報を隠し、依頼�
  assert.match(grid.className,/320px/)
  assert.equal(body.isConnected,true)
 })
+test("document popup keeps the request height only while showing Bot history", async t => {
+ const f = await fixture(t, withHistory)
+ const popup = { editing: false, onClose() {}, renderEditor: () => null }
+ await act(async () => f.root.render(createElement("section", { role: "dialog" },
+   createElement(DocumentDetailClient, { documentId: "1", popup }))))
+ const dialog = f.container.querySelector('[role="dialog"]')
+ let height = 614
+ Object.defineProperty(dialog, "offsetHeight", { get: () => height })
+ await f.press("履歴一覧")
+ assert.equal(dialog.style.height, "614px")
+ await f.press("依頼する")
+ assert.equal(dialog.style.height, "")
+ height = 778
+ await f.press("履歴一覧")
+ assert.equal(dialog.style.height, "778px")
+ await f.press("変更履歴")
+ assert.equal(dialog.style.height, "")
+ await f.press("ドキュメントに戻る")
+ assert.equal(dialog.style.height, "778px")
+})
+
 test("the missing-owner screen links to login with the current Document context",async t=>{
  const path="/projects/41?view=documents&document=1"
  const f=await fixture(t,s=>{s.owner=null;win.history.replaceState({},"",path)})

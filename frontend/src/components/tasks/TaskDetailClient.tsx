@@ -161,7 +161,7 @@ function TaskDetailContent({
     const linkedTaskId = popup ? taskIdFromUrl(url, window.location.origin) : null
     const linkedDocumentId = popup ? documentIdFromUrl(url, window.location.origin) : null
     void navigateAway(linkedTaskId ? openPopupHref(window.location.href, TASK_POPUP_PARAM, linkedTaskId)
-      : linkedDocumentId ? openPopupHref(window.location.href, DOCUMENT_POPUP_PARAM, linkedDocumentId)
+      : linkedDocumentId ? openPopupHref(window.location.href, DOCUMENT_POPUP_PARAM, linkedDocumentId, url.searchParams.get("project_id"))
       : `${url.pathname}${url.search}${url.hash}`)
   }
   useEffect(() => {
