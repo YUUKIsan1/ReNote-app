@@ -1,5 +1,6 @@
 "use client"
 
+import { isPostsEnabled } from "@/lib/launch-flags"
 import { useEffect, useRef, useState } from "react"
 import { ArrowLeft, X } from "lucide-react"
 import { ApiException } from "@/lib/api/client"
@@ -48,13 +49,17 @@ export function TemplateEditor({ projectId, name, close }: { projectId: string; 
 }
 
 function Editor({ data, projectId, name, toTop }: { data: Candidates; projectId: string; name: string; toTop: () => void }) {
+  // 保護した投稿は除外理由が protected になるため、種別も確認する。
+  const documents = isPostsEnabled()
+    ? data.documents
+    : data.documents.filter(doc => doc.document_kind !== "post" && doc.ineligible_reason !== "post")
   const [saved, setSaved] = useState(data.template)
   const [editing, setEditing] = useState(!data.template)
   const [selection, setSelection] = useState<Selection>(() => ({
     title: saved?.title ?? name, description: saved?.description ?? "", category: saved?.category ?? "",
     tags: saved?.tags ?? [], ai_prompts: saved?.snapshot.ai_prompts ?? [],
     task_ids: data.tasks.filter(task => !saved || task.selected).map(task => task.id),
-    document_ids: saved ? data.documents
+    document_ids: saved ? documents
       .filter(doc => doc.eligible && doc.selected_position != null)
       .sort((a, b) => a.selected_position! - b.selected_position!)
       .map(doc => doc.id) : [],
@@ -159,8 +164,8 @@ function Editor({ data, projectId, name, toTop }: { data: Candidates; projectId:
       </fieldset>
       <fieldset className="min-w-0">
         <legend className="font-semibold">含めるドキュメント（{selection.document_ids.length}/20）</legend>
-        {data.documents.length === 0 && <p className="mt-2 text-sm text-text-muted">ドキュメントはありません</p>}
-        {data.documents.map(doc => <label className="flex min-h-12 items-center gap-3 border-b border-border-default py-2 [overflow-wrap:anywhere]" key={doc.id}>
+        {documents.length === 0 && <p className="mt-2 text-sm text-text-muted">ドキュメントはありません</p>}
+        {documents.map(doc => <label className="flex min-h-12 items-center gap-3 border-b border-border-default py-2 [overflow-wrap:anywhere]" key={doc.id}>
           <input type="checkbox" className="size-5 shrink-0 accent-brand" disabled={!doc.eligible}
             checked={selection.document_ids.includes(doc.id)} onChange={e => check("document_ids", doc.id, e.target.checked)} />
           <span>{doc.title || "無題"}

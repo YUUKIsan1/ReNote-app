@@ -1,5 +1,6 @@
 "use client"
 
+import { isPostsEnabled } from "@/lib/launch-flags"
 import { LoadingRows } from "@/components/common/LoadingRows"
 import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
@@ -23,6 +24,10 @@ export function PublicPostClient({ slug }: { slug: string }) {
   const router = useRouter()
   const searchParams = useSearchParams()
   const fromMe = searchParams.get("from") === "me"
+  const postsEnabled = isPostsEnabled()
+  const timelineHref = postsEnabled ? "/posts" : "/"
+  const myPostsHref = postsEnabled ? "/me/posts" : "/me"
+  const myPostsLabel = postsEnabled ? "自分の投稿へ戻る" : "マイページへ戻る"
   const confirmDelete = useConfirmDialog()
   const [data, setData] = useState<PublicPost | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -56,9 +61,9 @@ export function PublicPostClient({ slug }: { slug: string }) {
     return (
       <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col justify-center px-4 py-10 sm:px-6">
         <p className="text-sm text-text-secondary">{error}</p>
-        <Link className="mt-4 inline-flex items-center gap-2 text-sm text-brand hover:text-brand-hover" href="/posts">
+        <Link className="mt-4 inline-flex items-center gap-2 text-sm text-brand hover:text-brand-hover" href={timelineHref}>
           <ArrowLeft className="h-4 w-4" />
-          公開タイムラインへ戻る
+          {postsEnabled ? "公開タイムラインへ戻る" : "トップへ戻る"}
         </Link>
       </div>
     )
@@ -91,7 +96,7 @@ export function PublicPostClient({ slug }: { slug: string }) {
     setError(null)
     try {
       await deleteDocument(post.id)
-      router.push(fromMe ? "/me/posts" : "/posts")
+      router.push(fromMe ? myPostsHref : timelineHref)
     } catch (deleteError) {
       console.error("[posts] failed to delete published post", deleteError)
       setError("投稿を削除できませんでした")
@@ -102,12 +107,12 @@ export function PublicPostClient({ slug }: { slug: string }) {
   return (
     <div className="mx-auto w-full max-w-3xl px-4 py-6 sm:px-6 sm:py-8">
       <Link
-        aria-label={fromMe ? "自分の投稿へ戻る" : `@${post.author.username} の公開プロフィールへ戻る`}
+        aria-label={fromMe ? myPostsLabel : `@${post.author.username} の公開プロフィールへ戻る`}
         className="inline-flex min-h-11 items-center gap-1.5 py-2 text-sm text-text-muted transition-colors hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/50"
-        href={fromMe ? "/me/posts" : "/u/" + encodeURIComponent(post.author.username)}
+        href={fromMe ? myPostsHref : "/u/" + encodeURIComponent(post.author.username)}
       >
         <ArrowLeft className="h-4 w-4" />
-        {fromMe ? "自分の投稿へ戻る" : `@${post.author.username} のプロフィールへ戻る`}
+        {fromMe ? myPostsLabel : `@${post.author.username} のプロフィールへ戻る`}
       </Link>
 
       <div className="mt-4">

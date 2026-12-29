@@ -1,5 +1,6 @@
 "use client"
 
+import { isPostsEnabled } from "@/lib/launch-flags"
 import { LoadingRows } from "@/components/common/LoadingRows"
 import { RetryLabel } from "@/components/common/ActionFeedback"
 import { useEffect, useState } from "react"
@@ -24,6 +25,7 @@ export function BotReferencePicker({ owner, value, onChange, disabled, limit, co
     const timeout = setTimeout(() => controller.abort(), 15000)
     const timer = setTimeout(() => {
       const params = new URLSearchParams({ limit: "20" })
+      if (!isPostsEnabled()) params.set("document_kind", "knowledge")
       if (query.trim()) params.set("q", query.trim())
       void apiFetchForOwner<{ documents: DocumentChoice[] }>(`/api/v1/documents?${params}`, owner, { cache: "no-store", signal: controller.signal }).then(result => {
         if (!active) return

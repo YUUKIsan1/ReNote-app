@@ -1,4 +1,5 @@
 'use client'
+import { isPostsEnabled } from "@/lib/launch-flags"
 import { RetryLabel } from "@/components/common/ActionFeedback"
 import {useCallback,useEffect,useState} from 'react'
 import {TaskDetailDialog} from '@/components/tasks/TaskDetailDialog'
@@ -6,7 +7,10 @@ import {apiFetchForOwner} from '@/lib/api/client'
 import {sheetLinkKind,withSheetRowLinks,type SheetData,type SheetRow} from '../../../../shared/document-sheet.ts'
 import {sheetReferenceId} from '@/lib/documents/sheet-reference'
 import {SHEET_BUTTON,SHEET_FIELD} from './NewSheetClient'
-type Entry={id:string;title:string;can_link_from_sheet?:boolean}
+type Entry={id:string;title:string;can_link_from_sheet?:boolean;document_kind?:'knowledge'|'post'}
+function hiddenPost(entry:Entry|undefined) {
+ return entry?.document_kind==='post'&&!isPostsEnabled()
+}
 type Index={documents:Entry[];tasks:Entry[];loading:boolean;error:boolean}
 export function useSheetLinkIndex(owner:string,projectId:string|undefined,enabled:boolean) {
  const [index,setIndex]=useState<Index>({documents:[],tasks:[],loading:true,error:false}),[attempt,setAttempt]=useState(0)
@@ -45,7 +49,7 @@ export function SheetRowLinkSummary({data,row,index,onOpen,disabled,canSelect=tr
   {(['document','task'] as const).map(kind=>{
    const value=values[kind];if(!value)return null
    const id=sheetReferenceId(value,kind),entry=(kind==='document'?index.documents:index.tasks).find(e=>e.id===id)
-   return <p key={kind} className="break-words text-xs text-text-secondary">{kind==='document'?'ドキュメント':'タスク'}：{!canSelect?'プロジェクトが未設定です（解除してください）':index.loading?'確認中…':index.error?'確認できません':entry?<a className="inline-flex min-h-11 items-center text-brand underline" href={`/${kind==='document'?'documents':'tasks'}/${entry.id}`} target="_blank" rel="noopener noreferrer">{entry.title}</a>:'無効な関連付け（削除済み・移動済み）'}</p>
+   return <p key={kind} className="break-words text-xs text-text-secondary">{kind==='document'?'ドキュメント':'タスク'}：{!canSelect?'プロジェクトが未設定です（解除してください）':index.loading?'確認中…':index.error?'確認できません':hiddenPost(entry)?'非表示のドキュメント':entry?<a className="inline-flex min-h-11 items-center text-brand underline" href={`/${kind==='document'?'documents':'tasks'}/${entry.id}`} target="_blank" rel="noopener noreferrer">{entry.title}</a>:'無効な関連付け（削除済み・移動済み）'}</p>
   })}
  </div>
 }
@@ -59,7 +63,10 @@ export function SheetRowLinksDialog({data,row,index,onApply,onClose,canSelect=tr
   <p className="text-sm leading-6 text-text-secondary">同じプロジェクトのドキュメントとタスクを1つずつ選びます。URL列として保存し、対象は変更しません。</p>
   {index.loading&&<p role="status" className="text-sm text-text-secondary">候補を確認しています…</p>}
   {index.error&&<div role="alert" className="space-y-2 text-sm text-text-secondary"><p>候補を取得できません。接続を確認して再取得してください。</p><button className={SHEET_BUTTON} type="button" onClick={index.reload}><RetryLabel /></button></div>}
-  {fields.map(field=><label key={field.kind} className="block text-sm text-text-secondary">{field.name}<select aria-label={`関連${field.name}`} className={`${SHEET_FIELD} mt-2`} disabled={index.loading||index.error} value={field.value} onChange={e=>field.set(e.target.value)}><option value="">紐付けなし</option>{field.value&&!field.items.some(i=>i.id===field.value)&&<option value={field.value}>無効な関連付け（選び直すか解除してください）</option>}{field.items.map(item=><option key={item.id} value={item.id}>{item.title}</option>)}</select></label>)}
+  {fields.map(field=><label key={field.kind} className="block text-sm text-text-secondary">{field.name}<select aria-label={`関連${field.name}`} className={`${SHEET_FIELD} mt-2`} disabled={index.loading||index.error} value={field.value} onChange={e=>field.set(e.target.value)}><option value="">紐付けなし</option>{field.value&&!field.items.some(i=>i.id===field.value)&&<option value={field.value}>無効な関連付け（選び直すか解除してください）</option>}{field.items.map(item=>{
+   if(hiddenPost(item))return item.id===field.value?<option key={item.id} value={item.id} disabled>非表示のドキュメント</option>:null
+   return <option key={item.id} value={item.id}>{item.title}</option>
+  })}</select></label>)}
   {(current.document||current.task)&&<button className="action-danger w-full" type="button" onClick={clear}>この行の関連付けを解除する</button>}
   {error&&<p role="alert" className="text-sm text-status-failed">{error}</p>}
   <button className="action-primary w-full" disabled={index.loading||index.error} type="submit">関連付けを保存する</button>

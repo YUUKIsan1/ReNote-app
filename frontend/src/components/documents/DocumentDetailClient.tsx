@@ -1,6 +1,7 @@
 "use client"
 
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react"
+import { isPostsEnabled } from "@/lib/launch-flags"
 import { ContentProtection, useProtectionExpiry } from "@/components/security/ContentProtection"
 
 import { ActionLabel } from "@/components/common/ActionFeedback"
@@ -276,29 +277,31 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup, refresh }: D
   const meta = DOCUMENT_TYPE_META[document.document_type]
   const Icon = meta.icon
   const isPostDocument = document.document_kind === "post"
-  const postStatusLabel = !isPostDocument
+  const isPublishedPost = isPostDocument && document.publication_status === "published"
+  const postsEnabled = isPostsEnabled()
+  const showPostActions = postsEnabled && isPostDocument
+  const postStatusLabel = !showPostActions
     ? null
     : document.publication_status === "published"
       ? "公開済み"
       : "下書き"
   const projectContextId = projectId && document.project?.id === projectId ? projectId : null
-  const backHref = isPostDocument
+  const backHref = showPostActions
     ? "/posts/manage"
     : projectContextId
       ? `/documents?project_id=${encodeURIComponent(projectContextId)}`
       : "/documents"
-  const backLabel = isPostDocument ? "投稿" : projectContextId ? "プロジェクトのドキュメント" : "ドキュメント"
+  const backLabel = showPostActions ? "投稿" : projectContextId ? "プロジェクトのドキュメント" : "ドキュメント"
   const editHref = !document.protection_enabled && isPostDocument
-    ? `/posts/${document.id}/edit`
+    ? postsEnabled ? `/posts/${document.id}/edit` : null
     : projectContextId
       ? `/documents/${document.id}/edit?project_id=${encodeURIComponent(projectContextId)}`
       : `/documents/${document.id}/edit`
 
   async function handleDelete() {
     if (!document) return
-    const isPublishedPost = isPostDocument && document.publication_status === "published"
     const confirmed = await confirmDelete({
-      title: isPublishedPost ? "公開済みの投稿を削除しますか？" : "このドキュメントを削除しますか？",
+      title: isPublishedPost && postsEnabled ? "公開済みの投稿を削除しますか？" : "このドキュメントを削除しますか？",
       description: isPublishedPost
         ? "公開ページも削除され、URLから読めなくなります。"
         : "削除したドキュメントは元に戻せません。",
@@ -325,7 +328,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup, refresh }: D
   }
 
   async function handlePublish() {
-    if (!document || publishing || document.publication_status === "published") return
+    if (!postsEnabled || !document || publishing || document.publication_status === "published") return
     const validationError = publicationValidationError(document)
     if (validationError) {
       setPublishError(validationError)
@@ -381,7 +384,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup, refresh }: D
   }
 
   async function handlePrepareForPublish() {
-    if (!document || isPostDocument || preparingForPublish) return
+    if (!postsEnabled || !document || isPostDocument || preparingForPublish) return
 
     setPreparingForPublish(true)
     setPublishError(null)
@@ -490,14 +493,13 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup, refresh }: D
         </Link>}
         <div className="flex min-w-0 flex-col items-start gap-2 sm:items-end">
           <div className="flex w-full flex-wrap items-center justify-end gap-2">
-            <Link
-              className="action-secondary action-compact shrink-0"
-              href={editHref}
-            >
-              <Pencil aria-hidden className="h-4 w-4" />
-              編集
-            </Link>
-            {!document.protection_enabled && isPostDocument && document.publication_status !== "published" && (
+            {editHref && (
+              <Link className="action-secondary action-compact shrink-0" href={editHref}>
+                <Pencil aria-hidden className="h-4 w-4" />
+                編集
+              </Link>
+            )}
+            {!document.protection_enabled && showPostActions && document.publication_status !== "published" && (
               <button
                 aria-busy={publishing}
                 className="action-primary shrink-0"
@@ -537,7 +539,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup, refresh }: D
                 <Star aria-hidden className={`h-4 w-4 shrink-0 ${favorite ? "fill-current" : ""}`} />
                 {favorite ? "お気に入りを解除" : "お気に入りに追加"}
               </button>
-              {isPostDocument && document.publication_status === "published" && document.slug ? (
+              {showPostActions && document.publication_status === "published" && document.slug ? (
                 <Link
                   className={menuActionClassName}
                   href={"/p/" + document.slug}
@@ -546,7 +548,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup, refresh }: D
                   <Globe2 aria-hidden className="h-4 w-4 shrink-0" />
                   公開ページを開く
                 </Link>
-              ) : !document.protection_enabled && !isPostDocument && (
+              ) : postsEnabled && !document.protection_enabled && !isPostDocument && (
                 <button
                   className={menuActionClassName}
                   disabled={preparingForPublish || isOffline}
@@ -558,7 +560,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup, refresh }: D
                   投稿を作成
                 </button>
               )}
-              {!isPostDocument && (
+              {postsEnabled && !isPostDocument && (
                 <Link className={menuActionClassName} href="/posts/manage">
                   <FilePenLine aria-hidden className="h-4 w-4 shrink-0" />
                   <span>
@@ -621,7 +623,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup, refresh }: D
                 <Icon className="h-3.5 w-3.5" />
                 {meta.label}
               </span>
-              {isPostDocument && (
+              {showPostActions && (
                 <span className="rounded-md border border-border-default px-2 py-1 text-[10px] font-semibold text-text-muted">
                   {document.publication_status === "published" ? "公開済み" : "公開前プレビュー"}
                 </span>
@@ -645,11 +647,13 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup, refresh }: D
               {document.title}
             </h1>
             <p className="mt-3 max-w-2xl text-sm leading-6 text-text-secondary">
-{isPostDocument
+              {showPostActions
                 ? document.publication_status === "published"
                   ? "公開済みの投稿です。編集内容は公開ページにも反映されます。"
                   : "この画面で公開前の本文を確認し、問題なければ「承認して公開」します。"
-                : "保存した内容を、あとで使える正本として確認します。"}
+                : isPublishedPost
+                  ? "このドキュメントは現在公開中です。"
+                  : "保存した内容を、あとで使える正本として確認します。"}
             </p>
           </header>
           {document.publication_status !== "published" && <ContentProtection kind="document" id={document.id}
@@ -693,7 +697,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup, refresh }: D
           <ChevronDown aria-hidden className={`h-4 w-4 transition-transform ${relatedOpen ? "rotate-180" : ""}`} />
         </button>
         <aside hidden={botSection === "history"} className={`${relatedOpen ? "mt-4 " : "hidden "}min-w-0 space-y-4 lg:mt-0 lg:block`}>
-          <section className="rounded-md border border-border-default bg-card p-4">
+          <section hidden={isPostDocument && !postsEnabled} className="rounded-md border border-border-default bg-card p-4">
             <p className="text-sm font-semibold text-text-primary">今日出す</p>
             <p className="mt-1 text-xs leading-5 text-text-muted">
               {document.ship_on ? `予定日 ${document.ship_on}` : "未設定（ホームの今日欄には出ません）"}
@@ -720,7 +724,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup, refresh }: D
               )}
             </div>
           </section>
-          {document.publication_status !== "published" && (
+          {postsEnabled && document.publication_status !== "published" && (
             <section className="rounded-md border border-brand/30 bg-brand-muted/30 p-4">
               <p className="text-sm font-semibold text-text-primary">公開の確認</p>
               <p className="mt-2 text-xs leading-5 text-text-secondary">

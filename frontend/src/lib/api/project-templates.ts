@@ -1,4 +1,5 @@
 import { apiFetch, apiFetchForOwner } from "@/lib/api/client"
+import type { DocumentKind } from "@/types/document"
 
 export type Prompt = { title: string; prompt: string }
 export type TemplateContent = {
@@ -25,7 +26,14 @@ export type ManagedTemplate = TemplateContent & {
 export type DetachedTemplate = Pick<ManagedTemplate, "title" | "public_slug" | "is_published" | "clone_count">
 export type Candidates = {
   tasks: { id: string; title: string; description: string; selected?: boolean }[]
-  documents: { id: string; title: string; eligible: boolean; selected_position?: number | null; ineligible_reason: "protected" | "sheet" | "post" | null }[]
+  documents: {
+    id: string
+    title: string
+    document_kind: DocumentKind
+    eligible: boolean
+    selected_position?: number | null
+    ineligible_reason: "protected" | "sheet" | "post" | null
+  }[]
   template: ManagedTemplate | null
 }
 export type Selection = Omit<TemplateContent, "snapshot"> & {

@@ -1,3 +1,5 @@
+import { isPostsEnabled } from "../launch-flags.ts"
+
 export type ProjectSwitcherBadgeTone = "ready" | "blocked" | "publishable"
 
 export type ProjectSwitcherBadge = {
@@ -26,7 +28,7 @@ export function projectSwitcherBadges(project: ProjectSwitcherBadgeCounts): Proj
   if (blocked > 0) {
     badges.push({ key: "blocked", label: "Blocked", count: blocked, tone: "blocked" })
   }
-  if (publishable > 0) {
+  if (isPostsEnabled() && publishable > 0) {
     badges.push({ key: "publishable", label: "公開可", count: publishable, tone: "publishable" })
   }
 

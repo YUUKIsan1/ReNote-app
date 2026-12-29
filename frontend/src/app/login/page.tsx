@@ -5,7 +5,7 @@ import { ArrowLeft } from "lucide-react"
 import { EmailAuthForm } from "@/components/auth/EmailAuthForm"
 import { GoogleLoginButton } from "@/components/auth/GoogleLoginButton"
 import { getSafeRedirectPath } from "@/lib/auth/redirects"
-import { isMascotEnabled } from "@/lib/launch-flags"
+import { isMascotEnabled, isPostsEnabled } from "@/lib/launch-flags"
 import { hasSupabasePublicEnv } from "@/lib/supabase/env"
 import { createSupabaseServerClient } from "@/lib/supabase/server"
 
@@ -25,18 +25,14 @@ export default async function LoginPage({
   const withdrawnParam = Array.isArray(params.withdrawn) ? params.withdrawn[0] : params.withdrawn
   const modeParam = Array.isArray(params.mode) ? params.mode[0] : params.mode
   const nextPath = getSafeRedirectPath(nextParam)
-  const returnToPosts =
-    nextPath === "/posts" ||
-    nextPath.startsWith("/posts/") ||
-    nextPath.startsWith("/p/") ||
-    nextPath.startsWith("/u/")
-  const backHref =
-    returnToPosts && (nextPath.startsWith("/p/") || nextPath.startsWith("/u/"))
-      ? nextPath
-      : returnToPosts
-        ? "/posts"
-        : "/"
-  const backLabel = returnToPosts ? "投稿へ戻る" : "HPに戻る"
+  const postsEnabled = isPostsEnabled()
+  const [backHref, backLabel] = nextPath.startsWith("/u/")
+    ? [nextPath, "プロフィールへ戻る"]
+    : nextPath.startsWith("/p/")
+      ? [nextPath, postsEnabled ? "投稿へ戻る" : "元のページへ戻る"]
+      : postsEnabled && (nextPath === "/posts" || nextPath.startsWith("/posts/"))
+        ? ["/posts", "投稿へ戻る"]
+        : ["/", "HPに戻る"]
 
   if (!hasSupabasePublicEnv()) {
     return (
