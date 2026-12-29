@@ -54,6 +54,7 @@ export function TaskTimeline({ tasks, taskHref, highlightedId }: Props) {
   function row(task: Task) {
     const key = scheduledDay(task)
     const overdue = key && key < today && task.status !== "approved"
+    const projectName = task.project_id ? task.project_name : "プロジェクト未設定"
     const content = <>
       {key && <time className="shrink-0 text-sm tabular-nums text-text-secondary" dateTime={task.scheduled_at!}>{clock.format(new Date(task.scheduled_at!))}</time>}
       <span className="min-w-0 flex-1">
@@ -61,7 +62,7 @@ export function TaskTimeline({ tasks, taskHref, highlightedId }: Props) {
         <span className="mt-1 flex flex-wrap gap-x-2 text-xs text-text-secondary">
           {overdue && <span className="text-status-failed">期限切れ</span>}
           {task.offline_pending && <span className="text-status-pending">送信待ち</span>}
-          <span className="truncate">{task.project_name || "プロジェクト未設定"}</span>
+          {projectName && <span className="truncate">{projectName}</span>}
         </span>
       </span>
       <span className="max-w-[38%] [overflow-wrap:anywhere] [&>span]:h-auto [&>span]:min-h-7 [&>span]:max-w-full">

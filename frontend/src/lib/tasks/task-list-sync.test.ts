@@ -329,6 +329,7 @@ test("タスクタイムラインで作成直後に絞り込んだとき、条�
     s.params = new URLSearchParams("view=timeline&created=41&status_mismatch=41")
   })
   assert.ok(f.list.querySelector("#task-row-41"))
+  assert.match(f.list.textContent, /作業を保存しました/)
   const status = f.list.querySelector('option[value="approved"]').closest("select")
   await act(() => {
     status.value = "approved"
@@ -343,6 +344,67 @@ test("タスクタイムラインで作成直後に絞り込んだとき、条�
   await f.render()
   assert.match(f.list.textContent, /条件に合うタスクはありません/)
   assert.equal(f.list.querySelector("#task-row-41"), null)
+})
+
+for (const createdProject of ["13", null]) {
+  for (const direct of [true, false]) {
+    test(`タスクタイムラインの${direct ? "直リンク" : "一覧からの切替"}で${createdProject ? "別所属" : "未所属"}の作成タスクを集計しない`, async t => {
+      const calls = []
+      const f = await fixture(t, WorkListSurface, {}, s => {
+        s.params = new URLSearchParams("project_id=12&created=42&status_mismatch=42")
+        if (direct) s.params.set("view", "timeline")
+        const visible = { ...s.snapshotTask(), project_id: "12", scheduled_at: new Date().toISOString() }
+        s.api = async path => {
+          calls.push(path)
+          if (path === "/api/v1/tasks/42") return { task: { ...visible, id: "42", project_id: createdProject, title: "対象外" } }
+          return { tasks: [visible] }
+        }
+      })
+      if (!direct) {
+        assert.ok(!f.list.querySelector("#task-row-42"))
+        const link = f.list.querySelector('a[href*="view=timeline"]')
+        assert.equal(link.getAttribute("href"), "/tasks?project_id=12&view=timeline")
+        f.state.params = new URLSearchParams(link.search)
+        await f.render()
+      }
+      const chart = f.list.querySelector('[aria-label="タスクのタイムライン"]')
+      assert.match(chart.querySelector("h2").textContent, /期間内 1件/)
+      assert.deepEqual([...chart.querySelectorAll('a[id^="task-row-"]')].map(a => a.id), ["task-row-41"])
+      assert.doesNotMatch(f.list.textContent, /対象外|作業を保存しました/)
+      assert.ok(calls.length && calls.every(path => path === "/api/v1/tasks?project_id=12"))
+      for (const link of f.list.querySelectorAll("a")) {
+        assert.doesNotMatch(link.search, /created=|status_mismatch=/)
+      }
+      const clear = [...f.list.querySelectorAll("a")].find(a => a.textContent === "クリア")
+      assert.equal(clear.getAttribute("href"), "/tasks?view=timeline")
+    })
+  }
+}
+
+for (const filter of ["status=pending", "delegation_type=other"]) {
+  test(`タスク一覧の表示時に作成通知より ${filter} を優先する`, async t => {
+    const calls = []
+    const f = await fixture(t, WorkListSurface, {}, s => {
+      s.params = new URLSearchParams(`view=board&${filter}&created=41&status_mismatch=41`)
+      s.api = async path => {
+        calls.push(path)
+        return { tasks: [] }
+      }
+    })
+    assert.deepEqual(calls, [`/api/v1/tasks?${filter}`])
+    assert.match(f.list.textContent, /条件に合うタスクはありません/)
+    assert.doesNotMatch(f.list.textContent, /作業を保存しました/)
+  })
+}
+
+test("タスクタイムラインで送信待ちの所属先名が未取得でも未所属と表示しない", async t => {
+  const f = await fixture(t, WorkListSurface, {}, s => {
+    s.params = new URLSearchParams("view=timeline&project_id=12")
+    s.patchTask({ id: "pending-new", offline_pending: true, project_id: "12", project_name: null })
+  })
+  const chart = f.list.querySelector('[aria-label="タスクのタイムライン"]')
+  assert.match(chart.textContent, /送信待ち/)
+  assert.doesNotMatch(chart.textContent, /プロジェクト未設定/)
 })
 
 test("タスクタイムラインは同日の期限を時刻順に表示し、未所属・期間外・未送信を区別する", async t => {
@@ -367,6 +429,7 @@ test("タスクタイムラインは同日の期限を時刻順に表示し、�
   assert.ok(chart?.querySelector('[aria-current="date"]'))
   assert.deepEqual([...chart.querySelectorAll('a[id^="task-row-"]')].map(a => a.id), ["task-row-43","task-row-42","task-row-41","task-row-44"])
   assert.match(chart.querySelector("#task-row-42").textContent, /準備/)
+  assert.match(chart.querySelector("#task-row-41").textContent, /プロジェクト未設定/)
   assert.match(chart.querySelector("#task-row-42").textContent, /完了/)
   assert.match(chart.querySelector("#task-row-43").textContent, /期限切れ/)
   assert.equal(chart.querySelector("#task-row-41").getAttribute("href"), "/tasks?view=timeline&delegation_type=other&task=41")

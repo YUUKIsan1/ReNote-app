@@ -784,6 +784,23 @@ test("range dropdown changes the displayed days without resetting filters or fet
   }
 })
 
+test("desktop advances the date marker at midnight without moving a manually scrolled timeline", async t => {
+  const intervals = t.mock.method(win, "setInterval")
+  const f = await fixture(t)
+  const tick = intervals.mock.calls.find(call => call.arguments[1] === 60_000)?.arguments[0]
+  assert.ok(tick)
+  const grid = f.container.querySelector('[aria-label="横軸タイムライン"]')
+  Object.defineProperty(grid, "clientWidth", { value: 1000, configurable: true })
+  await selectRange(f, "3m")
+  const marker = () => grid.querySelector('[aria-current="date"]')?.textContent
+  assert.match(marker(), /12\/29/)
+  grid.scrollLeft = 3100
+  t.mock.timers.setTime(new Date(2026, 11, 30).getTime())
+  await act(() => tick())
+  assert.match(marker(), /12\/30/)
+  assert.equal(grid.scrollLeft, 3100)
+})
+
 test("desktop marks today without a Today button and brings it into view when navigating back", async t => {
   const f = await fixture(t)
   assert.ok(![...f.container.querySelectorAll("button")].some(el => el.textContent === "今日"))

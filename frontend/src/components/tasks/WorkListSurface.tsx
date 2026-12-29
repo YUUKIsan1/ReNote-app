@@ -13,6 +13,7 @@ import {
   mergeCreatedTask,
   shouldFetchCreatedTask,
   shouldLoadMoreForCreatedTask,
+  withoutTaskCreationNotice,
 } from "@/lib/tasks/created-task-list"
 import { TaskCreatedNotice } from "@/components/tasks/TaskCreatedNotice"
 import { TaskFilters } from "@/components/tasks/TaskFilters"
@@ -73,7 +74,12 @@ export function WorkListSurface({ projectId, metadataLoading = false }: { projec
   const pathname = usePathname()
   const router = useRouter()
   const confirmDelete = useConfirmDialog()
-  const searchParams = useSearchParams()
+  const query = useSearchParams()
+  const searchParams = useMemo(() => {
+    // On a direct link the create notice can pin a task outside the requested filters.
+    if (projectId || !(query.get("project_id") || query.get("status") || query.get("delegation_type"))) return query
+    return withoutTaskCreationNotice(query)
+  }, [projectId, query])
   const taskListRevision = useTaskListRevision()
   const sharedStatusOptions = useOptionalProjectStatusOptions()
   const [tasks, setTasks] = useState<Task[]>([])
@@ -178,9 +184,8 @@ export function WorkListSurface({ projectId, metadataLoading = false }: { projec
   }
 
   function taskReturnHref() {
-    const params = new URLSearchParams(searchParams.toString())
+    const params = withoutTaskCreationNotice(searchParams)
     params.delete("task")
-    params.delete("created")
     const query = params.toString()
     return query ? `${pathname}?${query}` : pathname
   }

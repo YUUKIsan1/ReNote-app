@@ -1,7 +1,7 @@
 "use client"
 
 import Link from "next/link"
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react"
 import { CheckCircle2, ChevronDown, ChevronRight, Clock3, Diamond, SlidersHorizontal } from "lucide-react"
 import { TimelineControls, TIMELINE_CONTROL as CONTROL, useTimelinePeriod } from "@/components/common/TimelineControls"
 import { MobileProjectTimeline } from "@/components/projects/MobileProjectTimeline"
@@ -266,15 +266,17 @@ function TimelineDesktop({ truncated, anchor, projects, tasks, window, today, co
   const startKey = dayKey(window.start), endKey = dayKey(window.end)
   const positions = new Map(window.days.map((date,index) => [dayKey(date),index * DAY_WIDTH]))
   const todayX = positions.get(dayKey(today))
-  const focusX = todayX ?? positions.get(dayKey(anchor))
   const grid = useRef<HTMLDivElement>(null)
-  useLayoutEffect(() => {
+  const scrollToFocus = useEffectEvent(() => {
+    const focusX = todayX ?? positions.get(dayKey(anchor))
     const region = grid.current
     if (!region || focusX === undefined) return
     // Only the date columns scroll. The sticky project column covers the left edge.
     const visibleWidth = region.clientWidth - LEFT_WIDTH
     if (visibleWidth > 0) region.scrollLeft = Math.max(0, focusX + (DAY_WIDTH - visibleWidth) / 2)
-  }, [anchor, focusX, width])
+  })
+  // Midnight moves the marker, but only a period change should reset the viewport.
+  useLayoutEffect(() => { scrollToFocus() }, [startKey, endKey])
   const inRange = (task: ProjectTimelineTask) => { const key = scheduledDay(task)!; return key >= startKey && key < endKey }
   return <div ref={grid} aria-label="横軸タイムライン" className="mt-4 hidden max-h-[65vh] min-w-0 overflow-auto overscroll-contain rounded-lg border border-border-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand md:block" role="region" tabIndex={0}>
     <div style={{ minWidth: width + LEFT_WIDTH, width: "100%" }}>
