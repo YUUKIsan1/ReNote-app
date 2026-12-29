@@ -11,6 +11,11 @@ WITH tables AS (
     ('bot_requests','context_index_result'),('withdrawn_users','context_index_withdraw'),('users','context_index_user')
 )
 SELECT
+  (SELECT relrowsecurity AND EXISTS(SELECT FROM pg_policy WHERE polrelid=t.oid AND polname='request_guard' AND NOT polpermissive)
+     AND NOT EXISTS (SELECT FROM roles r WHERE has_any_column_privilege(r.oid,t.oid,'SELECT,UPDATE,REFERENCES')
+       OR has_table_privilege(r.oid,t.oid,'DELETE,TRUNCATE,TRIGGER')
+       OR has_any_column_privilege(r.oid,t.oid,'INSERT')<>writer)
+   FROM pg_class t WHERE t.oid='public.context_request_sources'::regclass) AS receipts_private,
   (SELECT count(*)=3 AND bool_and(relrowsecurity AND (SELECT count(*)=4 FROM pg_policy p
     WHERE p.polrelid=t.oid AND NOT p.polpermissive AND p.polname IN ('index_read','index_insert','index_update','index_delete')))
     FROM tables t) AS private_tables,
@@ -28,7 +33,7 @@ SELECT
     AND has_column_privilege(r.oid,t.oid,a.attnum,'INSERT')=(t.relname='context_index_jobs'
       AND a.attname IN ('owner_id','kind','source_id','action'))
     AND has_column_privilege(r.oid,t.oid,a.attnum,'UPDATE')=((t.relname='context_index_jobs'
-      AND a.attname IN ('action','state','lease','next_at','attempts','position','reserved','source_version','spans','failed_at'))
+      AND a.attname IN ('action','state','lease','next_at','attempts','position','reserved','source_version','spans','failed_at','uncertain','written','rechecking'))
       OR (t.relname='context_index_progress' AND a.attname='last_id')))
     FROM roles r CROSS JOIN tables t JOIN pg_attribute a ON a.attrelid=t.oid
     WHERE writer AND a.attnum>0 AND NOT a.attisdropped) AS writer_ready,
@@ -47,7 +52,8 @@ SELECT
       AND m.user_id=j.owner_id AND NOT m.protection_enabled)))) AS protected_sources_excluded;
 
 -- Monitor backlog and terminal failures without exposing users, inputs or vector IDs.
-SELECT action,count(*) FILTER (WHERE state='pending') AS pending,
-  max(clock_timestamp()-queued_at) FILTER (WHERE state='pending') AS oldest_pending,
+SELECT action,count(*) FILTER (WHERE state='pending' AND NOT rechecking) AS pending,
+  count(*) FILTER (WHERE state='pending' AND rechecking) AS periodic_rechecks,
+  max(clock_timestamp()-queued_at) FILTER (WHERE state='pending' AND NOT rechecking) AS oldest_pending,
   count(*) FILTER (WHERE state='failed') AS failed
 FROM public.context_index_jobs WHERE state<>'ready' GROUP BY action ORDER BY action;

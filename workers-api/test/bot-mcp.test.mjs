@@ -44,6 +44,7 @@ function fixture(scopes = ["tasks:read"]) {
   };
   const client = {
     async query(sql, values) {
+      if (sql.includes("AS lineage")) return { rows: [{lineage:false}] };
       calls.push({ sql, values });
       return { rows: [] };
     },

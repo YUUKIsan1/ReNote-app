@@ -1,3 +1,4 @@
+import { botVisibility } from "./bot-visibility.ts";
 import { inspectReferenceLines, stripReferenceLines } from "../../shared/bot-references.ts";
 import { z } from "zod";
 import type { PoolClient } from "pg";
@@ -68,6 +69,7 @@ export function readBrowserBotInbox(client: Client, session: AuthenticatedSessio
     const after = cursor === undefined ? null : inboxCursor.parse(cursor).split("|");
     const storage = await reviewStorageReady(client);
     if (!storage.ready) throw new BotInboxUnavailableError();
+    const visible = await botVisibility(client);
     const result = await client.query(
       `SELECT r.id::text,r.source_kind,coalesce(r.source_task_id,r.source_document_id)::text AS source_id,r.completed_at,
          to_char(r.completed_at AT TIME ZONE 'UTC',${stamp})||'Z' AS page_time,
@@ -83,12 +85,12 @@ export function readBrowserBotInbox(client: Client, session: AuthenticatedSessio
          AND sd.project_id IS NOT DISTINCT FROM r.project_id AND sd.closed_at IS NULL AND NOT sd.protection_enabled
        ${HISTORY_DRAFT_JOIN}
        LEFT JOIN bot_connections c ON c.id=r.connection_id AND c.user_id=r.user_id
-       WHERE ${UNREVIEWED}
+       WHERE ${UNREVIEWED} ${visible.request("r")}
          AND ($3::timestamptz IS NULL OR (r.completed_at,r.id)<($3::timestamptz,$4::uuid))
        ORDER BY r.completed_at DESC,r.id DESC LIMIT ${INBOX_LIMIT + 1}`,
       [userId, session.subject, after?.[0] ?? null, after?.[1] ?? null],
     );
-    const count = await client.query(`SELECT count(*)::int AS count FROM bot_requests r WHERE ${UNREVIEWED}`, [userId, session.subject]);
+    const count = await client.query(`SELECT count(*)::int AS count FROM bot_requests r WHERE ${UNREVIEWED} ${visible.request("r")}`, [userId, session.subject]);
     const page = result.rows.slice(0, INBOX_LIMIT);
     const last = page.at(-1);
     const items: InboxItem[] = page.map(row => ({
@@ -137,13 +139,14 @@ export async function reviewBrowserBotRequest(client: Client, session: Authentic
   const result: ReviewResult = await browser(client, session, true, async userId => {
     const storage = await reviewStorageReady(client);
     if (!storage.ready) throw new BotInboxUnavailableError();
+    const visible = await botVisibility(client);
     const found = await client.query(
       `SELECT r.id::text,r.state,r.operation,r.source_kind,coalesce(r.source_task_id,r.source_document_id)::text AS source_id,
          r.project_id::text,r.result_id::text,r.connection_id::text,r.instruction,(r.source_snapshot IS NOT NULL) AS had_snapshot,
          ${storage.assignee ? "r.assignee_slot" : "NULL::text AS assignee_slot"},
          (r.completed_at>clock_timestamp()-interval '${INBOX_DAYS} days') AS recent,
          r.owner_review,r.owner_reviewed_at,r.owner_review_note,r.owner_review_operation_id::text
-       FROM bot_requests r WHERE r.id=$1::uuid AND r.user_id=$2::bigint AND r.supabase_subject=$3::uuid`,
+       FROM bot_requests r WHERE r.id=$1::uuid AND r.user_id=$2::bigint AND r.supabase_subject=$3::uuid ${visible.request("r")}`,
       [requestId, userId, session.subject],
     );
     // browser() holds the exclusive owner lock, so reviews and reply saves for this owner are serialized.

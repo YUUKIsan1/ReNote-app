@@ -7,7 +7,7 @@ export type Match = {revision: string; part: number; score: number};
 export type ContextBindings = Pick<Env,"CONTEXT_SEMANTIC_ENABLED"|"VECTORIZE"|"AI"|"CONTEXT_QUEUE">;
 export function enabled(env: ContextBindings) {
   return env.CONTEXT_SEMANTIC_ENABLED === "true" && !!env.AI?.run && !!env.VECTORIZE?.query
-    && !!env.VECTORIZE.upsert && !!env.VECTORIZE.deleteByIds && !!env.CONTEXT_QUEUE?.send;
+    && !!env.VECTORIZE.upsert && !!env.VECTORIZE.deleteByIds && !!env.VECTORIZE.getByIds && !!env.CONTEXT_QUEUE?.send;
 }
 
 export const namespace = (owner: string) => "owner-" + owner;

@@ -1,3 +1,4 @@
+import { botVisibility } from "./bot-visibility.ts";
 import { z } from "zod";
 import type { PoolClient } from "pg";
 import { AuthenticationError } from "./auth.ts";
@@ -39,12 +40,13 @@ export function styleMetrics(raw: unknown) {
   return { columns, rows, total_rows: data.rows.length, original_bytes, truncated: rows.length !== selected.length };
 }
 async function settings(client: Client, userId: string) {
+  const visible = await botVisibility(client);
   const result = await client.query(`SELECT d.id::text AS style_id,left(d.title,200) AS style_title,
       m.id::text AS metrics_id,left(m.title,200) AS metrics_title
     FROM bot_style_settings s
-    LEFT JOIN documents d ON d.id=s.style_document_id AND d.user_id=s.user_id AND d.content_format='page' AND NOT d.protection_enabled
+    LEFT JOIN documents d ON d.id=s.style_document_id AND d.user_id=s.user_id AND d.content_format='page' AND ${visible.document('d')}
       AND (d.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.id=d.project_id AND p.user_id=s.user_id))
-    LEFT JOIN documents m ON m.id=s.metrics_sheet_id AND m.user_id=s.user_id AND m.content_format='sheet'
+    LEFT JOIN documents m ON m.id=s.metrics_sheet_id AND m.user_id=s.user_id AND m.content_format='sheet' AND ${visible.document('m')}
       AND (m.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.id=m.project_id AND p.user_id=s.user_id))
     WHERE s.user_id=$1::bigint`, [userId]);
   const row = result.rows[0];
@@ -63,7 +65,8 @@ export function saveBrowserStyleSettings(client: Client, session: AuthenticatedS
     if (!await styleStorageReady(client)) throw new BotStyleUnavailableError();
     for (const [field, format] of [["style_document_id", "page"], ["metrics_sheet_id", "sheet"]] as const) {
       if (!input[field]) continue;
-      const doc = await client.query(`SELECT id FROM documents d WHERE d.id=$2::bigint AND ${OWNED} AND d.content_format=$3 FOR SHARE`, [userId, input[field], format]);
+      const visible = await botVisibility(client);
+      const doc = await client.query(`SELECT id FROM documents d WHERE d.id=$2::bigint AND ${OWNED} AND d.content_format=$3 AND ${visible.document('d')} FOR SHARE`, [userId, input[field], format]);
       if (!doc.rows[0]) throw new BotStyleTargetError();
     }
     // Partial PUT is intentional: the Document menu changes only style, never resets metrics.
@@ -82,10 +85,11 @@ export async function queryBotStyleNote(client: Client, session: BotSession) {
   const refs = result.rows[0];
   let style_note: ({ id: string; title: string; version: string } & ReturnType<typeof trimStyleText>) | null = null;
   if (refs?.style_document_id) {
+    const visible = await botVisibility(client);
     const found = await client.query(`SELECT d.id::text,left(d.title,200) AS title,left(coalesce(d.excerpt,''),16384) AS body,
       octet_length(coalesce(d.excerpt,'')) AS body_bytes,
       d.xmin::text||':'||to_char(d.updated_at,'YYYY-MM-DD"T"HH24:MI:SS.US')||'Z' AS version
-      FROM documents d WHERE ${OWNED} AND d.id=$2::bigint AND d.content_format='page' AND NOT d.protection_enabled`, [session.userId, refs.style_document_id]);
+      FROM documents d WHERE ${OWNED} AND d.id=$2::bigint AND d.content_format='page' AND ${visible.document('d')}`, [session.userId, refs.style_document_id]);
     const row = found.rows[0];
     if (row) style_note = { id: row.id, title: row.title, version: row.version, ...trimStyleText(row.body, Number(row.body_bytes)) };
   }

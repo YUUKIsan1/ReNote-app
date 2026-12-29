@@ -28,6 +28,7 @@ export interface Env {
   VECTORIZE?: {
     upsert(rows: {id:string; namespace:string; values:number[]}[]): Promise<unknown>;
     deleteByIds(ids:string[]): Promise<unknown>;
+    getByIds(ids:string[]): Promise<unknown>;
     query(vector:number[], options:{namespace:string; topK:number; returnValues:false; returnMetadata:"none"}): Promise<unknown>;
   };
   CONTEXT_QUEUE?: { send(body: {revision:string; lease:string}): Promise<unknown> };

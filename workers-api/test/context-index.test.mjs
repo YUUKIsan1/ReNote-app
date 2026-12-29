@@ -19,7 +19,7 @@ function bindings() {
       assert.equal(options.namespace, namespace("8"));
       assert.equal(options.returnValues, false);
       return {matches:[{id:revision+":3",score:0.8}]};
-    }, upsert: async () => {}, deleteByIds: async () => {}},
+    }, getByIds:async()=>[], upsert: async () => {}, deleteByIds: async () => {}},
   };
 }
 

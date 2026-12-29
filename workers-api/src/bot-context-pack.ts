@@ -223,8 +223,18 @@ async function readPack(client: Client, owner: string, subject: string, connecti
   const { rows } = await client.query(search(installed,matches.length>0),matches.length ? [...params,JSON.stringify(matches)] : params);
   const current = rows[0];
   if (!current || (expiresAt !== undefined && expiresAt*1000 <= Date.now())) throw new BotRequestError("target_unavailable");
+  const pack = buildContextPack(rows.filter(r => r.id), terms, input);
+  if (installed && current.request_id && current.operation === "create_document_draft") {
+    // Record only what survived both budgets. Both callers hold the account
+    // transaction until this receipt commits, so a failed receipt yields no pack.
+    const sources = [...pack.items, ...(pack.previous_draft ? [pack.previous_draft] : [])];
+    if (sources.length) await client.query(`INSERT INTO context_request_sources(request_id,owner_id,parent_kind,parent_id)
+      SELECT $1::uuid,$2::bigint,kind,id FROM unnest($3::text[],$4::bigint[]) AS hit(kind,id)
+      ON CONFLICT DO NOTHING`,[current.request_id,owner,
+      sources.map(s=>s.kind==="draft" || s.kind==="style_note" ? "document" : s.kind),sources.map(s=>s.id)]);
+  }
   return {
-    ...buildContextPack(rows.filter(r => r.id), terms, input),
+    ...pack,
     request: current.request_id ? { id: current.request_id, operation: current.operation } : null,
     scope: { task_id: current.task_id, project_id: current.project_id },
   };

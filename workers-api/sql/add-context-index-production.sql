@@ -17,6 +17,20 @@ CREATE TABLE IF NOT EXISTS public.context_index_jobs (
   source_version text, spans integer[] NOT NULL DEFAULT '{}', failed_at timestamptz,
   CHECK (position BETWEEN 0 AND reserved AND attempts BETWEEN 0 AND 5)
 );
+-- Do not forget a range if an unacknowledged or delayed write may still appear.
+DO $upgrade$
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid='public.context_index_jobs'::regclass
+      AND attname='uncertain' AND NOT attisdropped) THEN
+    ALTER TABLE public.context_index_jobs
+      ADD COLUMN uncertain boolean NOT NULL DEFAULT false,
+      ADD COLUMN written integer NOT NULL DEFAULT 0,
+      ADD COLUMN rechecking boolean NOT NULL DEFAULT false;
+    -- Older installations did not distinguish accepted and observed writes.
+    UPDATE public.context_index_jobs SET uncertain=true
+      WHERE reserved>0 AND (action='delete' OR attempts>0);
+  END IF;
+END $upgrade$;
 CREATE UNIQUE INDEX IF NOT EXISTS context_index_current ON public.context_index_jobs(owner_id,kind,source_id) WHERE action='index';
 CREATE INDEX IF NOT EXISTS context_index_dispatch ON public.context_index_jobs(next_at,revision) WHERE state='pending';
 CREATE INDEX IF NOT EXISTS context_index_owner ON public.context_index_jobs(owner_id,kind,source_id);
@@ -28,10 +42,29 @@ CREATE TABLE IF NOT EXISTS public.context_index_progress (
 CREATE TABLE IF NOT EXISTS public.context_index_links (
   owner_id bigint NOT NULL, child_kind text NOT NULL, child_id bigint NOT NULL,
   parent_kind text NOT NULL, parent_id bigint NOT NULL,
-  CHECK ((child_kind='document' AND parent_kind IN ('document','task')) OR
-         (child_kind='task' AND parent_kind='memo')),
   PRIMARY KEY(owner_id,child_kind,child_id,parent_kind,parent_id)
 );
+ALTER TABLE public.context_index_links DROP CONSTRAINT IF EXISTS context_index_links_check;
+ALTER TABLE public.context_index_links ADD CONSTRAINT context_index_links_check CHECK (
+  (child_kind='document' AND parent_kind IN ('document','task','memo')) OR
+  (child_kind='task' AND parent_kind='memo'));
+-- No prompt, title or text. A completed draft retains its own links independently.
+CREATE TABLE IF NOT EXISTS public.context_request_sources (
+  request_id uuid NOT NULL,
+  owner_id bigint NOT NULL, parent_kind text NOT NULL CHECK(parent_kind IN ('document','memo','task')),
+  parent_id bigint NOT NULL, PRIMARY KEY(request_id,owner_id,parent_kind,parent_id)
+);
+-- Add the FK separately: the production CREATE TABLE event hook must see
+-- exactly one table command when it installs the default RLS policies.
+DO $fk$
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='public.context_request_sources'::regclass
+      AND conname='context_request_sources_request_id_fkey') THEN
+    ALTER TABLE public.context_request_sources ADD CONSTRAINT context_request_sources_request_id_fkey
+      FOREIGN KEY (request_id) REFERENCES public.bot_requests(id) ON DELETE CASCADE;
+  END IF;
+END $fk$;
+ALTER TABLE public.context_request_sources ENABLE ROW LEVEL SECURITY;
 CREATE INDEX IF NOT EXISTS context_index_children ON public.context_index_links(owner_id,parent_kind,parent_id);
 
 ALTER TABLE public.context_index_jobs ENABLE ROW LEVEL SECURITY;
@@ -43,7 +76,7 @@ ALTER TABLE public.context_index_links ENABLE ROW LEVEL SECURITY;
 DO $grants$
 DECLARE tbl text; r text; gate text; cols text;
 BEGIN
-  FOREACH tbl IN ARRAY ARRAY['context_index_jobs','context_index_progress','context_index_links'] LOOP
+  FOREACH tbl IN ARRAY ARRAY['context_index_jobs','context_index_progress','context_index_links','context_request_sources'] LOOP
     SELECT string_agg(quote_ident(attname),',') INTO cols FROM pg_attribute
       WHERE attrelid=('public.'||tbl)::regclass AND attnum>0 AND NOT attisdropped;
     EXECUTE format('REVOKE ALL ON public.%I FROM PUBLIC',tbl);
@@ -53,8 +86,12 @@ BEGIN
         EXECUTE format('REVOKE ALL ON public.%I FROM %I',tbl,r);
         EXECUTE format('REVOKE ALL (%s) ON public.%I FROM %I',cols,tbl,r);
         IF r IN ('renote_workers_writer','renote_prod_workers_writer') THEN
+          IF tbl='context_request_sources' THEN
+            EXECUTE format('GRANT INSERT(request_id,owner_id,parent_kind,parent_id) ON public.context_request_sources TO %I',r);
+            CONTINUE;
+          END IF;
           EXECUTE format('GRANT SELECT ON public.%I TO %I',tbl,r);
-          EXECUTE format('GRANT INSERT(owner_id,kind,source_id,action),UPDATE(action,state,lease,next_at,attempts,position,reserved,source_version,spans,failed_at),DELETE ON public.context_index_jobs TO %I',r);
+          EXECUTE format('GRANT INSERT(owner_id,kind,source_id,action),UPDATE(action,state,lease,next_at,attempts,position,reserved,source_version,spans,failed_at,uncertain,written,rechecking),DELETE ON public.context_index_jobs TO %I',r);
           EXECUTE format('GRANT UPDATE(last_id) ON public.context_index_progress TO %I',r);
         END IF;
       END IF;
@@ -63,6 +100,19 @@ BEGIN
     EXECUTE format('DROP POLICY IF EXISTS index_access ON public.%I',tbl);
     EXECUTE format('DROP POLICY IF EXISTS renote_workers_writer_all ON public.%I',tbl);
     EXECUTE format('DROP POLICY IF EXISTS renote_workers_reader_select ON public.%I',tbl);
+    IF tbl='context_request_sources' THEN
+      EXECUTE format('DROP POLICY IF EXISTS record_source ON public.%I',tbl);
+      EXECUTE format('CREATE POLICY record_source ON public.%I FOR INSERT WITH CHECK
+        ((SELECT current_setting(''renote.bot_request_actor'',true)) IN (''bot'',''browser''))',tbl);
+      EXECUTE format('DROP POLICY IF EXISTS request_guard ON public.%I',tbl);
+      EXECUTE format($policy$CREATE POLICY request_guard ON public.%I AS RESTRICTIVE FOR INSERT WITH CHECK (
+        EXISTS (SELECT FROM public.bot_requests r WHERE r.id=request_id AND r.user_id=owner_id
+          AND r.state='pending' AND r.expires_at>clock_timestamp() AND r.operation='create_document_draft'
+          AND r.supabase_subject::text=(SELECT current_setting('renote.bot_subject',true))
+          AND ((SELECT current_setting('renote.bot_request_actor',true))='browser' OR
+            r.connection_id::text=(SELECT current_setting('renote.bot_connection_id',true)))))$policy$,tbl);
+      CONTINUE;
+    END IF;
     -- Use the standard production policy name: a hardening pass replaces
     -- this permissive policy without adding a second one. The gates below remain.
     FOR r IN SELECT rolname FROM pg_roles WHERE rolname IN ('renote_workers_writer','renote_prod_workers_writer') LOOP
@@ -106,8 +156,59 @@ LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
     WHERE d.id IS NULL OR d.protection_enabled OR d.closed_at IS NOT NULL OR d.content_format<>'page'
       OR (d.source_task_id IS NOT NULL AND NOT public.context_task_visible(uid,d.source_task_id))
       OR EXISTS(SELECT 1 FROM public.context_index_links l WHERE l.owner_id=uid AND l.child_kind='document' AND l.child_id=a.id
-        AND l.parent_kind='task' AND NOT public.context_task_visible(uid,l.parent_id)))
+        AND ((l.parent_kind='task' AND NOT public.context_task_visible(uid,l.parent_id))
+          OR (l.parent_kind='memo' AND NOT EXISTS (SELECT FROM public.memos m
+            WHERE m.id=l.parent_id AND m.user_id=uid AND NOT m.protection_enabled)))))
 $$;
+
+-- These two owner-run reads bypass normal filters. Retain their existing
+-- grant and subject checks, and filter before the feedback LIMIT.
+CREATE OR REPLACE FUNCTION public.read_bot_style_feedback()
+RETURNS TABLE(decision text,note text,created_at timestamptz,result_title text)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $fn$
+DECLARE owner_id bigint;
+BEGIN
+  IF current_setting('renote.bot_request_actor',true) IS DISTINCT FROM 'bot' THEN RETURN; END IF;
+  SELECT u.id INTO owner_id FROM public.users u JOIN public.bot_connections c ON c.user_id=u.id AND c.supabase_subject=u.supabase_id
+    WHERE u.supabase_id::text=current_setting('renote.bot_subject',true)
+      AND c.id::text=current_setting('renote.bot_connection_id',true) AND c.revoked_at IS NULL
+      AND c.expires_at>clock_timestamp() AND c.scopes @> ARRAY['documents:read']::text[]
+      AND NOT EXISTS(SELECT 1 FROM public.withdrawn_users w WHERE w.supabase_id=u.supabase_id)
+      AND NOT EXISTS(SELECT 1 FROM public.withdrawal_storage_cleanups w WHERE w.supabase_id=u.supabase_id);
+  IF owner_id IS NULL OR (SELECT count(*) FROM pg_attribute WHERE attrelid=to_regclass('public.bot_requests')
+    AND attname IN ('owner_review','owner_review_note','owner_reviewed_at') AND NOT attisdropped)<>3 THEN RETURN; END IF;
+  RETURN QUERY EXECUTE $q$
+    SELECT r.owner_review,r.owner_review_note,r.created_at,left(d.title,200)::text
+    FROM public.bot_requests r LEFT JOIN public.documents d ON d.id=r.result_id AND d.user_id=r.user_id
+      AND (d.project_id IS NULL OR EXISTS(SELECT 1 FROM public.projects p WHERE p.id=d.project_id AND p.user_id=r.user_id))
+    WHERE r.user_id=$1 AND r.supabase_subject::text=$2 AND r.owner_review IN ('accepted','redo')
+      AND public.context_document_visible(r.user_id,d.id)
+    ORDER BY r.owner_reviewed_at DESC,r.id DESC LIMIT 20$q$
+    USING owner_id,current_setting('renote.bot_subject',true);
+END $fn$;
+-- Direct document_sheets RLS requires documents:append for a Bot. Do not broaden it.
+-- documents:read already reads sheet cells via get_document's Markdown excerpt up to 64KiB.
+-- This definer adds structured newest rows from the selected sheet, including sheets over that limit;
+-- the caller bounds the column/row payload to 16KiB. Never accept a supplied Document ID.
+CREATE OR REPLACE FUNCTION public.read_bot_style_metrics()
+RETURNS TABLE(id text,title text,data jsonb)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $fn$
+BEGIN
+  IF current_setting('renote.bot_request_actor',true) IS DISTINCT FROM 'bot' THEN RETURN; END IF;
+  RETURN QUERY SELECT d.id::text,left(d.title,200)::text,ds.data FROM public.bot_style_settings s
+    JOIN public.users u ON u.id=s.user_id
+    JOIN public.bot_connections c ON c.user_id=u.id AND c.supabase_subject=u.supabase_id
+    JOIN public.documents d ON d.id=s.metrics_sheet_id AND d.user_id=s.user_id AND d.content_format='sheet'
+      AND NOT d.protection_enabled AND d.closed_at IS NULL
+      AND (d.source_task_id IS NULL OR public.context_task_visible(d.user_id,d.source_task_id))
+    JOIN public.document_sheets ds ON ds.document_id=d.id AND ds.user_id=s.user_id
+    WHERE u.supabase_id::text=current_setting('renote.bot_subject',true)
+      AND c.id::text=current_setting('renote.bot_connection_id',true) AND c.revoked_at IS NULL
+      AND c.expires_at>clock_timestamp() AND c.scopes @> ARRAY['documents:read']::text[]
+      AND (d.project_id IS NULL OR EXISTS(SELECT 1 FROM public.projects p WHERE p.id=d.project_id AND p.user_id=s.user_id))
+      AND NOT EXISTS(SELECT 1 FROM public.withdrawn_users w WHERE w.supabase_id=u.supabase_id)
+      AND NOT EXISTS(SELECT 1 FROM public.withdrawal_storage_cleanups w WHERE w.supabase_id=u.supabase_id);
+END $fn$;
 
 -- Private helper. Called only by the trigger owner. Invalidate first so a stale
 -- message can never publish to the current revision, even after a rollback/retry.
@@ -116,6 +217,7 @@ RETURNS void LANGUAGE plpgsql SET search_path=pg_catalog AS $$
 BEGIN
   DELETE FROM public.context_index_jobs WHERE owner_id=uid AND kind=k AND source_id=sid AND reserved=0;
   UPDATE public.context_index_jobs SET action='delete', state='pending', queued_at=clock_timestamp(), lease=NULL, position=0,
+    uncertain=uncertain OR written>position,written=position,
     attempts=0, failed_at=NULL, next_at=clock_timestamp()
     WHERE owner_id=uid AND kind=k AND source_id=sid AND action='index';
   IF NOT remove_source OR NOT FOUND THEN
@@ -135,19 +237,37 @@ BEGIN
     ELSE SELECT id INTO uid FROM public.users WHERE supabase_id=NEW.supabase_id;
     END IF;
     DELETE FROM public.context_index_links WHERE owner_id=uid;
+    -- Deletion uses only revision:ordinal. When the account is finally
+    -- removed, sever all user/source identifiers even for later sweeps.
     UPDATE public.context_index_jobs SET action='delete',state='pending',queued_at=clock_timestamp(),position=0,lease=NULL,
+      owner_id=CASE WHEN TG_TABLE_NAME='users' THEN 0 ELSE owner_id END,
+      source_id=CASE WHEN TG_TABLE_NAME='users' THEN 0 ELSE source_id END,
+      spans='{}',source_version=NULL,
+      uncertain=uncertain OR (action='index' AND written>position),
+      written=CASE WHEN action='index' THEN position ELSE written END,
       attempts=0,failed_at=NULL,next_at=clock_timestamp() WHERE owner_id=uid;
     RETURN NULL;
   END IF;
   IF TG_TABLE_NAME='bot_requests' THEN
-    IF NEW.operation<>'create_document_draft' OR NEW.state<>'completed' OR NEW.result_id IS NULL THEN RETURN NULL; END IF;
+    IF NEW.operation<>'create_document_draft' THEN RETURN NULL; END IF;
+    IF NEW.reply_to_request_id IS NOT NULL THEN
+      INSERT INTO public.context_request_sources
+        SELECT NEW.id,NEW.user_id,'document',p.result_id FROM public.bot_requests p
+        WHERE p.id=NEW.reply_to_request_id AND p.user_id=NEW.user_id AND p.connection_id=NEW.connection_id
+          AND p.operation='create_document_draft' AND p.state='completed' AND p.result_id IS NOT NULL
+        ON CONFLICT DO NOTHING;
+    END IF;
+    IF NEW.state<>'completed' OR NEW.result_id IS NULL THEN RETURN NULL; END IF;
     IF TG_OP='UPDATE' AND OLD.state='completed' AND OLD.result_id=NEW.result_id THEN RETURN NULL; END IF;
     uid:=NEW.user_id; sid:=NEW.result_id; k:='document';
     INSERT INTO public.context_index_links
       SELECT uid,'document',sid,'task',NEW.source_task_id WHERE NEW.source_task_id IS NOT NULL
       UNION SELECT uid,'document',sid,'document',id FROM unnest(array_append(NEW.reference_document_ids,NEW.source_document_id)) id
         WHERE id IS NOT NULL AND id<>sid
+      UNION SELECT uid,'document',sid,s.parent_kind,s.parent_id FROM public.context_request_sources s
+        WHERE s.owner_id=uid AND s.request_id=NEW.id AND NOT (s.parent_kind='document' AND s.parent_id=sid)
       ON CONFLICT DO NOTHING;
+    DELETE FROM public.context_request_sources WHERE request_id=NEW.id;
     remove_source:=NOT public.context_document_visible(uid,sid);
   ELSE
     k:=TG_ARGV[0];
@@ -195,7 +315,7 @@ BEGIN
   IF k='memo' THEN
     SELECT coalesce(array_agg(id),'{}') INTO task_ids FROM (
       SELECT id FROM public.tasks WHERE user_id=uid AND source_memo_id=sid
-      UNION SELECT child_id FROM public.context_index_links WHERE owner_id=uid AND parent_kind='memo' AND parent_id=sid
+      UNION SELECT child_id FROM public.context_index_links WHERE owner_id=uid AND child_kind='task' AND parent_kind='memo' AND parent_id=sid
     ) children;
     FOREACH child IN ARRAY task_ids LOOP
       PERFORM public.context_index_change(uid,'task',child,NOT public.context_task_visible(uid,child));
@@ -204,6 +324,8 @@ BEGIN
   FOR child IN
     WITH RECURSIVE affected(id) AS (
       (SELECT sid WHERE k='document'
+       UNION SELECT child_id FROM public.context_index_links WHERE k='memo' AND owner_id=uid
+           AND child_kind='document' AND parent_kind='memo' AND parent_id=sid
        UNION SELECT id FROM public.documents WHERE user_id=uid AND source_task_id=ANY(task_ids)
        UNION SELECT child_id FROM public.context_index_links WHERE owner_id=uid AND parent_kind='task' AND parent_id=ANY(task_ids))
       UNION SELECT l.child_id FROM affected a JOIN public.context_index_links l
@@ -250,13 +372,32 @@ CREATE OR REPLACE TRIGGER context_index_user AFTER DELETE ON public.users
 
 -- Seed only provenance of retained requests here. Source content is never read
 -- by the migration. Initial job creation runs incrementally in the dispatcher.
+INSERT INTO public.context_request_sources
+  SELECT r.id,r.user_id,'document',p.result_id FROM public.bot_requests r
+  JOIN public.bot_requests p ON p.id=r.reply_to_request_id AND p.user_id=r.user_id AND p.connection_id=r.connection_id
+  WHERE r.state='pending' AND r.operation='create_document_draft' AND p.operation='create_document_draft'
+    AND p.state='completed' AND p.result_id IS NOT NULL ON CONFLICT DO NOTHING;
 INSERT INTO public.context_index_links
   SELECT r.user_id,'document',r.result_id,p.kind,p.id FROM public.bot_requests r
   CROSS JOIN LATERAL (
     SELECT 'task' AS kind,r.source_task_id AS id
+    UNION SELECT 'document',prev.result_id FROM public.bot_requests prev
+      WHERE prev.id=r.reply_to_request_id AND prev.user_id=r.user_id AND prev.connection_id=r.connection_id
+        AND prev.operation='create_document_draft' AND prev.state='completed' AND prev.result_id<>r.result_id
     UNION SELECT 'document',id FROM unnest(array_append(r.reference_document_ids,r.source_document_id)) id WHERE id<>r.result_id
   ) p WHERE r.operation='create_document_draft' AND r.state='completed' AND r.result_id IS NOT NULL AND p.id IS NOT NULL
   ON CONFLICT DO NOTHING;
+-- Retire already indexed results if installing a newly discovered parent
+-- makes them ineligible. This also catches descendants of existing revisions.
+DO $retire$
+DECLARE j record;
+BEGIN
+  FOR j IN SELECT owner_id,source_id FROM public.context_index_jobs
+    WHERE action='index' AND kind='document' AND NOT public.context_document_visible(owner_id,source_id)
+  LOOP
+    PERFORM public.context_index_change(j.owner_id,'document',j.source_id,true);
+  END LOOP;
+END $retire$;
 INSERT INTO public.context_index_progress(kind,until_id)
   VALUES ('task',coalesce((SELECT max(id) FROM public.tasks),0)),
          ('document',coalesce((SELECT max(id) FROM public.documents),0)),

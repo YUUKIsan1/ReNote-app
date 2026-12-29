@@ -168,6 +168,7 @@ test("ambiguous stored instructions are withheld together with the snapshot, wit
     id: crypto.randomUUID(), cursor_at:String(n), instruction, source_snapshot: n === 0 ? "旧資料の内容" : null,
   }));
   const db = { async query(sql, params) {
+    if (sql.includes("AS lineage")) return { rows: [{lineage:false}] };
     if (sql.includes("pg_attribute")) return {rows:[{}]};
     const start = rows.findIndex(r=>r.id===params[4])+1;
     return {rows:rows.slice(start, start + params[5])};
