@@ -372,11 +372,11 @@ test("semantic outbox is atomic, private, and retires derived drafts and withdra
   assert.equal((await jobs()).filter(j=>j.action==="index").length,0);
 });
 
-async function semanticFixture(t) {
+async function semanticFixture(t,{legacy=false}={}) {
   const f = await contextFixture(t,true), { c,owner,project } = f;
   const { dispatchContext, processContextTicket, backfillContext } = await import("../src/context-index.ts");
   await c.query(file("add-content-protection-production.sql"));
-  await c.query(file("add-context-index-production.sql"));
+  if(!legacy) await c.query(file("add-context-index-production.sql"));
   const tickets = [], vectors = new Map(), inputs = [], deleted = [];
   const env = {
     CONTEXT_SEMANTIC_ENABLED:"true", CONTEXT_QUEUE:{send:async work => tickets.push(work)},
@@ -617,7 +617,7 @@ const protectDoc=(c,id)=>c.query(`UPDATE documents SET protection_enabled=true,e
   protection_key_version=1,protected_at=now() WHERE id=$1`,[id,"private-fixture"]);
 
 for (const legacy of [false,true]) test("semantic redo retains previous draft through history deletion, legacy="+legacy, {skip:!READY},async t=>{
-  const f=await semanticFixture(t);
+  const f=await semanticFixture(t,{legacy});
   const req=await f.create(f.task,{});
   const first=await completeDraft(f,req.id,"初稿");
   const redo=await f.as(()=>reviewBrowserBotRequest(f.c,f.session,req.id,
@@ -626,8 +626,8 @@ for (const legacy of [false,true]) test("semantic redo retains previous draft th
   assert.equal(pack.previous_draft.id,first);
   const edit=await completeDraft(f,redo.reply.id,"旅費 改稿");
   if(legacy){
-    // Restore the pre-provenance situation, with only the original request history.
-    await f.c.query("DELETE FROM context_index_links WHERE child_id=$1",[edit]);
+    // Both requests predate the migration. The old schema cannot attest to delivery.
+    assert.equal((await f.c.query("SELECT to_regclass('public.context_index_links') AS links")).rows[0].links,null);
     await f.c.query(file("add-context-index-production.sql"));
   }
   await f.drain();
@@ -948,6 +948,7 @@ test("semantic hidden derived draft retains only the owner's receipt and never a
   const {readBrowserBotConversation,listBrowserBotRequests}=await import("../src/bot-requests.ts");
   const source=await seedDocument(f.c,f.owner.id,{projectId:f.project,title:"非公開資料"});
   const saved=await f.create(f.task,{reference_document_ids:[source]});
+  assert.ok((await f.received()).items[0].instruction.includes("/documents/"+source));
   const draft=await completeDraft(f,saved.id,"非公開の結果");
   const inbox=()=>f.as(()=>readBrowserBotInbox(f.c,f.session));
   const card=(await inbox()).items[0];
@@ -971,4 +972,48 @@ test("semantic hidden derived draft retains only the owner's receipt and never a
   },{overnight:false,canNotify:()=>false}));
   assert.equal(result.task_update,"skipped");
   assert.equal((await inbox()).count,0);
+});
+
+for(const pending of [false,true]) test("semantic untracked legacy attachments stay protected across backfill, pending="+pending,{skip:!READY},async t=>{
+  const f=await semanticFixture(t,{legacy:true});
+  const ref=await seedDocument(f.c,f.owner.id,{projectId:f.project,title:"旧添付"});
+  const saved=await f.create(f.task,{reference_document_ids:[ref]});
+  const migrate=()=>f.c.query(file("add-context-index-production.sql"));
+  if(pending) await migrate();
+  const draft=await completeDraft(f,saved.id,"以前の下書き");
+  await migrate();
+  await migrate();
+  const flag=await f.c.query("SELECT context_delivery_tracked FROM bot_requests WHERE id=$1",[saved.id]);
+  assert.equal(flag.rows[0].context_delivery_tracked,false);
+  await f.c.query("DELETE FROM bot_requests WHERE id=$1",[saved.id]);
+  await protectDoc(f.c,ref);
+  assert.equal((await f.c.query("SELECT context_document_visible($1,$2) AS visible",[f.owner.id,draft])).rows[0].visible,false);
+  await f.drain();
+  assert.doesNotMatch(JSON.stringify(f.inputs),/以前の下書き/);
+});
+
+test("semantic receipts combine the delivered page and pack without tracking a lookahead or duplicating sources",{skip:!READY},async t=>{
+  const f=await semanticFixture(t);
+  const one=await seedDocument(f.c,f.owner.id,{projectId:f.project,title:"出典1"});
+  const two=await seedDocument(f.c,f.owner.id,{projectId:f.project,title:"出典2"});
+  const extra=await seedMemo(f.c,f.owner.id,{projectId:f.project,text:"出張の計画 旅費の参考"});
+  const request=async id=>f.create(f.task,{request_mode:"overnight",overnight_note:"旅費",reference_document_ids:[id]});
+  const first=await request(one), second=await request(two);
+  const read=()=>f.as(()=>useBotConnection(f.c,f.token,["bot_requests:read"],(s,c)=>
+    queryBotRequests(c,s,{view:"pending",mode:"overnight",limit:1},null,{overnight:true,conversations:true})));
+  for(let i=0;i<2;i++){
+    const page=await read();
+    assert.equal(page.has_more,true);
+    assert.deepEqual(page.items.map(r=>r.id),[first.id]);
+    const pack=await f.read({bot_request_id:first.id},{});
+    assert.ok(pack.items.some(x=>x.kind==="memo" && x.id===extra));
+  }
+  const receipts=(await f.c.query("SELECT request_id,parent_kind,parent_id FROM context_request_sources WHERE owner_id=$1",[f.owner.id])).rows;
+  assert.ok(!receipts.some(r=>r.request_id===second.id));
+  assert.equal(receipts.filter(r=>r.parent_kind==="document"&&r.parent_id===one).length,1);
+  const draft=await completeDraft(f,first.id,"参照結果");
+  await f.c.query(file("add-context-index-production.sql"));
+  const links=(await f.c.query("SELECT parent_kind,parent_id FROM context_index_links WHERE owner_id=$1 AND child_kind='document' AND child_id=$2",[f.owner.id,draft])).rows;
+  assert.equal(links.filter(r=>r.parent_kind==="document"&&r.parent_id===one).length,1);
+  assert.equal(links.filter(r=>r.parent_kind==="memo"&&r.parent_id===extra).length,1);
 });

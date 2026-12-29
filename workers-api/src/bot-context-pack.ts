@@ -4,7 +4,7 @@ import type { PoolClient } from "pg";
 import { z } from "zod";
 import { findSimilar, type ContextBindings } from "./context-embeddings.ts";
 import { AuthenticationError } from "./auth.ts";
-import { BotRequestError, browser } from "./bot-requests.ts";
+import { BotRequestError, browser, recordDeliveredSources } from "./bot-requests.ts";
 import { documentSearchBody, memoSearchBody, searchPattern } from "./search.ts";
 import type { AuthenticatedSession, BotSession } from "./types.ts";
 
@@ -228,10 +228,10 @@ async function readPack(client: Client, owner: string, subject: string, connecti
     // Record only what survived both budgets. Both callers hold the account
     // transaction until this receipt commits, so a failed receipt yields no pack.
     const sources = [...pack.items, ...(pack.previous_draft ? [pack.previous_draft] : [])];
-    if (sources.length) await client.query(`INSERT INTO context_request_sources(request_id,owner_id,parent_kind,parent_id)
-      SELECT $1::uuid,$2::bigint,kind,id FROM unnest($3::text[],$4::bigint[]) AS hit(kind,id)
-      ON CONFLICT DO NOTHING`,[current.request_id,owner,
-      sources.map(s=>s.kind==="draft" || s.kind==="style_note" ? "document" : s.kind),sources.map(s=>s.id)]);
+    await recordDeliveredSources(client,owner,sources.map(s=>({
+      requestId:current.request_id, id:s.id,
+      kind:s.kind==="draft" || s.kind==="style_note" ? "document" : s.kind,
+    })));
   }
   return {
     ...pack,

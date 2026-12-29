@@ -11,6 +11,12 @@ WITH tables AS (
     ('bot_requests','context_index_result'),('withdrawn_users','context_index_withdraw'),('users','context_index_user')
 )
 SELECT
+  (EXISTS (SELECT FROM pg_attribute a JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+    WHERE a.attrelid='public.bot_requests'::regclass AND a.attname='context_delivery_tracked'
+      AND a.attnotnull AND pg_get_expr(d.adbin,d.adrelid)='false')
+   AND NOT EXISTS (SELECT FROM roles r WHERE
+      has_column_privilege(r.oid,'public.bot_requests','context_delivery_tracked','INSERT')<>writer
+      OR has_column_privilege(r.oid,'public.bot_requests','context_delivery_tracked','UPDATE'))) AS delivery_tracking_ready,
   (SELECT relrowsecurity AND EXISTS(SELECT FROM pg_policy WHERE polrelid=t.oid AND polname='request_guard' AND NOT polpermissive)
      AND NOT EXISTS (SELECT FROM roles r WHERE has_any_column_privilege(r.oid,t.oid,'SELECT,UPDATE,REFERENCES')
        OR has_table_privilege(r.oid,t.oid,'DELETE,TRUNCATE,TRIGGER')

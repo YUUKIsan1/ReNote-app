@@ -53,6 +53,9 @@ ALTER TABLE public.context_index_links DROP CONSTRAINT IF EXISTS context_index_l
 ALTER TABLE public.context_index_links ADD CONSTRAINT context_index_links_check CHECK (
   (child_kind='document' AND parent_kind IN ('document','task','memo')) OR
   (child_kind='task' AND parent_kind='memo'));
+-- Only a writer that records actual delivery opts in when creating a request.
+-- Existing rows and requests created by older Workers remain conservative.
+ALTER TABLE public.bot_requests ADD COLUMN IF NOT EXISTS context_delivery_tracked boolean NOT NULL DEFAULT false;
 -- No prompt, title or text. A completed draft retains its own links independently.
 CREATE TABLE IF NOT EXISTS public.context_request_sources (
   request_id uuid NOT NULL,
@@ -92,6 +95,7 @@ BEGIN
         EXECUTE format('REVOKE ALL (%s) ON public.%I FROM %I',cols,tbl,r);
         IF r IN ('renote_workers_writer','renote_prod_workers_writer') THEN
           IF tbl='context_request_sources' THEN
+            EXECUTE format('GRANT INSERT(context_delivery_tracked) ON public.bot_requests TO %I',r);
             EXECUTE format('GRANT INSERT(request_id,owner_id,parent_kind,parent_id) ON public.context_request_sources TO %I',r);
             CONTINUE;
           END IF;
@@ -270,7 +274,7 @@ BEGIN
   END IF;
   IF TG_TABLE_NAME='bot_requests' THEN
     IF NEW.operation<>'create_document_draft' THEN RETURN NULL; END IF;
-    IF NEW.reply_to_request_id IS NOT NULL THEN
+    IF NOT NEW.context_delivery_tracked AND NEW.reply_to_request_id IS NOT NULL THEN
       INSERT INTO public.context_request_sources
         SELECT NEW.id,NEW.user_id,'document',p.result_id FROM public.bot_requests p
         WHERE p.id=NEW.reply_to_request_id AND p.user_id=NEW.user_id AND p.connection_id=NEW.connection_id
@@ -282,7 +286,9 @@ BEGIN
     uid:=NEW.user_id; sid:=NEW.result_id; k:='document';
     INSERT INTO public.context_index_links
       SELECT uid,'document',sid,'task',NEW.source_task_id WHERE NEW.source_task_id IS NOT NULL
-      UNION SELECT uid,'document',sid,'document',id FROM unnest(array_append(NEW.reference_document_ids,NEW.source_document_id)) id
+      UNION SELECT uid,'document',sid,'document',id FROM unnest(
+        array_append(CASE WHEN NEW.context_delivery_tracked THEN '{}'::bigint[] ELSE NEW.reference_document_ids END,
+          NEW.source_document_id)) id
         WHERE id IS NOT NULL AND id<>sid
       UNION SELECT uid,'document',sid,s.parent_kind,s.parent_id FROM public.context_request_sources s
         WHERE s.owner_id=uid AND s.request_id=NEW.id AND NOT (s.parent_kind='document' AND s.parent_id=sid)
@@ -395,16 +401,18 @@ CREATE OR REPLACE TRIGGER context_index_user AFTER DELETE ON public.users
 INSERT INTO public.context_request_sources
   SELECT r.id,r.user_id,'document',p.result_id FROM public.bot_requests r
   JOIN public.bot_requests p ON p.id=r.reply_to_request_id AND p.user_id=r.user_id AND p.connection_id=r.connection_id
-  WHERE r.state='pending' AND r.operation='create_document_draft' AND p.operation='create_document_draft'
+  WHERE NOT r.context_delivery_tracked AND r.state='pending' AND r.operation='create_document_draft' AND p.operation='create_document_draft'
     AND p.state='completed' AND p.result_id IS NOT NULL ON CONFLICT DO NOTHING;
 INSERT INTO public.context_index_links
   SELECT r.user_id,'document',r.result_id,p.kind,p.id FROM public.bot_requests r
   CROSS JOIN LATERAL (
     SELECT 'task' AS kind,r.source_task_id AS id
     UNION SELECT 'document',prev.result_id FROM public.bot_requests prev
-      WHERE prev.id=r.reply_to_request_id AND prev.user_id=r.user_id AND prev.connection_id=r.connection_id
+      WHERE NOT r.context_delivery_tracked AND prev.id=r.reply_to_request_id AND prev.user_id=r.user_id AND prev.connection_id=r.connection_id
         AND prev.operation='create_document_draft' AND prev.state='completed' AND prev.result_id<>r.result_id
-    UNION SELECT 'document',id FROM unnest(array_append(r.reference_document_ids,r.source_document_id)) id WHERE id<>r.result_id
+    UNION SELECT 'document',id FROM unnest(
+      array_append(CASE WHEN r.context_delivery_tracked THEN '{}'::bigint[] ELSE r.reference_document_ids END,
+        r.source_document_id)) id WHERE id<>r.result_id
   ) p WHERE r.operation='create_document_draft' AND r.state='completed' AND r.result_id IS NOT NULL AND p.id IS NOT NULL
   ON CONFLICT DO NOTHING;
 -- Repair pending rows hidden before this migration. Completed requests

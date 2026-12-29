@@ -380,6 +380,10 @@ export async function saveOwnerBotRequest(client: Client, owner: { userId: strin
     const attach = references.length > 0;
     let extraColumns = conversations ? ",request_mode,due_at,conversation_id,reply_to_request_id" : "";
     let extraValues = conversations ? `,$${extraStart},$${extraStart + 1}::timestamptz,$${extraStart + 2}::uuid,$${extraStart + 3}::uuid` : "";
+    if (visible.tracked && input.operation === "create_document_draft") {
+      extraColumns += ",context_delivery_tracked";
+      extraValues += ",true";
+    }
     if (attach) {
       extraColumns += ",reference_document_ids";
       extraValues += `,$${extraStart + (conversations ? 4 : 0)}::bigint[]`;
@@ -767,7 +771,25 @@ function deliveredInstruction(instruction: string, references?: InstructionRefer
   return references?.length ? [prompt, ...references.map(referenceLine)].join("\n\n") : prompt;
 }
 
-/** Read-only. Caller owns the bot transaction. Does not claim, expire, or complete a request. */
+type DeliveredSource = { requestId: string; kind: "document" | "memo" | "task"; id: string };
+
+// Both the request page and the context pack run in the caller's transaction.
+// Serialize with completion before appending, so the completion trigger sees
+// every receipt. RLS additionally checks the subject and assigned connection.
+export async function recordDeliveredSources(client: Client, owner: string, sources: DeliveredSource[]) {
+  if (!sources.length) return;
+  const ids = [...new Set(sources.map(s => s.requestId))];
+  const locked = await client.query(`SELECT id FROM bot_requests WHERE user_id=$1::bigint
+    AND id=ANY($2::uuid[]) AND operation='create_document_draft' AND state='pending'
+    AND expires_at>clock_timestamp() ORDER BY id FOR SHARE`, [owner,ids]);
+  if (locked.rows.length !== ids.length) throw new BotRequestError("target_unavailable");
+  await client.query(`INSERT INTO context_request_sources(request_id,owner_id,parent_kind,parent_id)
+    SELECT request_id,$1::bigint,kind,id FROM unnest($2::uuid[],$3::text[],$4::bigint[]) AS hit(request_id,kind,id)
+    ORDER BY request_id,kind,id ON CONFLICT DO NOTHING`,
+    [owner,sources.map(s=>s.requestId),sources.map(s=>s.kind),sources.map(s=>s.id)]);
+}
+
+/** Record returned source IDs only. Never claim, expire, or complete a request on read. */
 export async function queryBotRequests(
   client: Client,
   session: { kind: "bot"; userId: string; connectionId: string; scopes?: readonly string[] },
@@ -820,6 +842,7 @@ export async function queryBotRequests(
     ? await withOptionalAssignee(client, () => select(assigneeFilter), () => select(""))
     : await select("");
   const items: BotRequestPageItem[] = [];
+  const delivered: DeliveredSource[] = [];
   // Count scanned rows independently so a held request cannot skip the next
   // readable one, repeat a page, or expose a partial instruction and snapshot.
   let scanned = 0;
@@ -843,15 +866,19 @@ export async function queryBotRequests(
       ...(conversations && !sent ? { reply_to_result_id: row.reply_to_result_id ?? null } : {}),
       ...(input.view === "completed" ? { result_id: row.result_id ?? null, result_status: row.result_status ?? null } : {}),
     };
-    if (!fits([...items, item], cursor)) {
-      if (items.length > 0) break;
-      items.push(shrinkSnapshot(item, cursor));
-      scanned++;
-      break;
+    const full = fits([...items, item], cursor);
+    if (!full && items.length) break;
+    items.push(full ? item : shrinkSnapshot(item, cursor));
+    if (visible.tracked && !sent && input.view === "pending" && item.operation === "create_document_draft") {
+      for (const ref of row.live_references ?? []) {
+        delivered.push({ requestId:item.id, kind:"document", id:ref.id });
+      }
+      if (item.reply_to_result_id) delivered.push({ requestId:item.id, kind:"document", id:item.reply_to_result_id });
     }
-    items.push(item);
     scanned++;
+    if (!full) break;
   }
+  await recordDeliveredSources(client,session.userId,delivered);
   const has_more = scanned < result.rows.length;
   const last = has_more || items.length ? result.rows[scanned - 1] : null;
   return { items, has_more, last: last ? { at: last.cursor_at, id: last.id } : null };
