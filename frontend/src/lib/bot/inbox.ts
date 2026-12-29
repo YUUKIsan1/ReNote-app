@@ -96,6 +96,8 @@ export function reviewResultMessage(response: BotReviewResponse["review"]): stri
 
 export function reviewErrorMessage(code: string | undefined): string {
   switch (code) {
+    case "reference_ambiguous": return "元の依頼の参照条件を確認できません。条件を明記して、新しく依頼してください。"
+    case "snapshot_too_large": return "元の依頼と修正指示の合計が上限を超えています。指示を短くするか、新しく依頼してください。"
     case "review_exists": return "この依頼はもう確認済みです。"
     case "pending_request_exists": return "この接続には未処理の依頼があるため、やり直しを保存できませんでした。"
     case "overnight_queue_full": return "今夜の依頼が上限のため、やり直しを保存できませんでした。"

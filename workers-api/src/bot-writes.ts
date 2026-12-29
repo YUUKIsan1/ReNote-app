@@ -1,3 +1,4 @@
+import { inspectReferenceLines } from "../../shared/bot-references.ts";
 import { recordDocumentRevision } from "./document-revisions.ts";
 import { z } from "zod";
 import type { PoolClient } from "pg";
@@ -226,7 +227,7 @@ export async function runBotWrite(
       const loadRequest = async (filter: string) => {
         const requestSql =
           `SELECT operation, source_kind, source_task_id::text, source_document_id::text, project_id::text, source_version, target_status,
-            write_request_id::text, state, expires_at > clock_timestamp() AS actionable
+            write_request_id::text, state, instruction, expires_at > clock_timestamp() AS actionable
            FROM bot_requests WHERE id=$1::uuid AND user_id=$2::bigint AND connection_id=$3::uuid${filter}`;
         // Update policies expose only pending rows, so a completed replay is not visible FOR UPDATE.
         const locked = await client.query(`${requestSql} FOR UPDATE`, [botRequestId, session.userId, session.connectionId]);
@@ -251,7 +252,8 @@ export async function runBotWrite(
         loaded = await loadRequest("");
       }
       const request = loaded.request;
-      if (!request || (request.state === "pending" && !loaded.pendingVisible)) throw new BotWriteError("request_unavailable");
+      if (!request || (request.state === "pending" && (!loaded.pendingVisible || inspectReferenceLines(request.instruction ?? "").needsEdit)))
+        throw new BotWriteError("request_unavailable");
       linkedRequest = request;
       if (request.write_request_id !== input.request_id) throw new LinkedRequestIdMismatch();
       if (request.operation !== tool)
@@ -492,11 +494,12 @@ export async function runBotAppend(
     }
     if (botRequestId) {
       const request = await client.query(
-        `SELECT state, expires_at > clock_timestamp() AS actionable FROM bot_requests
+        `SELECT state, instruction, expires_at > clock_timestamp() AS actionable FROM bot_requests
          WHERE id=$1::uuid AND user_id=$2::bigint AND connection_id=$3::uuid`,
         [botRequestId, session.userId, session.connectionId],
       );
-      if (!request.rows[0] || request.rows[0].state !== "pending") throw new BotWriteError("request_unavailable");
+      if (!request.rows[0] || request.rows[0].state !== "pending" || inspectReferenceLines(request.rows[0].instruction ?? "").needsEdit)
+        throw new BotWriteError("request_unavailable");
       if (!request.rows[0].actionable) throw new BotWriteError("request_expired");
     }
     const format = tool === "append_sheet_rows" ? "sheet" : "page";

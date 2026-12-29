@@ -257,6 +257,28 @@ test("conversation detail reuses the private request-list route without acceptin
  assert.deepEqual(await response.json(),page);
 });
 
+test("hidden task results keep the request without a link, title or excerpt in both browser views", async () => {
+  const headers = {authorization:`Bearer ${await jwt()}`};
+  const id = crypto.randomUUID();
+  const row = {id, source_kind:"task", source_id:"12", state:"completed", operation:"create_document_draft",
+    instruction:"元の依頼", created_at:new Date(0), expires_at:new Date(), result_id:null};
+  for (const thread of [false,true]) {
+    const url = thread ? `conversation_id=${id}` : "source_kind=task&source_id=12";
+    const page = {truncated:false, requests:[thread
+      ? {...row, result_id:"99", result_available:false, result_title:"移動先の題名", result_text:"移動先の本文", result_text_truncated:true}
+      : row]};
+    const response = await handleBotRequests(new Request(`https://api.example/api/v1/bot/requests?${url}`, {headers}),
+      {...enabled,BOT_REQUEST_CONVERSATIONS_ENABLED:"true"}, fetch, async () => page);
+    assert.equal(response.status, 200);
+    const [result] = (await response.json()).requests;
+    assert.equal(result.instruction, row.instruction);
+    assert.equal(result.result_href, null);
+    assert.equal(result.result_available, false);
+    assert.doesNotMatch(JSON.stringify(result), /移動先|documents\/99|result_id/);
+    if (thread) assert.equal(result.result_text_truncated, false);
+  }
+});
+
 test("conversation detail returns the same 404 as flag-off when storage is not ready", async()=>{
  const headers={authorization:`Bearer ${await jwt()}`},queries=[];
  const request=()=>new Request(`https://api.example/api/v1/bot/requests?conversation_id=${crypto.randomUUID()}`,{headers});

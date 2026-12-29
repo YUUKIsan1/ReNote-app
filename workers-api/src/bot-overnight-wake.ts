@@ -1,3 +1,4 @@
+import { inspectReferenceLines } from "../../shared/bot-references.ts";
 import { accountContext } from "./bot-connections.ts";
 import { withBotManagementDb } from "./bot-management-db.ts";
 import { botRequestOvernightEnabled } from "./bot-requests.ts";
@@ -17,8 +18,8 @@ export async function countOvernightRequests(client: Pick<PoolClient, "query">, 
       "SELECT set_config('renote.bot_request_actor','bot',true), set_config('renote.bot_connection_id',$1,true)",
       [connectionId],
     );
-    const result = await client.query<{ pending: number }>(
-      `SELECT count(*)::int AS pending
+    const result = await client.query<{ instruction: string }>(
+      `SELECT r.instruction
        FROM bot_requests r JOIN bot_connections c ON c.id=r.connection_id
          AND c.user_id=r.user_id AND c.supabase_subject=r.supabase_subject
        WHERE r.user_id=$1::bigint AND r.supabase_subject=$2::uuid AND r.connection_id=$3::uuid
@@ -28,7 +29,7 @@ export async function countOvernightRequests(client: Pick<PoolClient, "query">, 
       [userId, subject, connectionId],
     );
     await client.query("COMMIT");
-    return result.rows[0].pending;
+    return result.rows.filter(row => !inspectReferenceLines(row.instruction).needsEdit).length;
   } catch (error) {
     await client.query("ROLLBACK");
     throw error;

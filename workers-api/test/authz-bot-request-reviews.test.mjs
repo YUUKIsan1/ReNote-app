@@ -269,3 +269,19 @@ test("telemetry failure cannot undo a committed review, and a rolled-back approv
   assert.deepEqual((await f.admin("SELECT status FROM tasks WHERE id=$1", [f.tasks[1]])).rows[0], beforeTask);
   assert.equal((await f.admin("SELECT owner_review FROM bot_requests WHERE id=$1", [failed])).rows[0].owner_review, null);
 });
+
+test("the owner's inbox retains the review but hides a moved or closed result", {skip: !authzDbUrl()}, async t => {
+  const f = await fixture(t);
+  const id = await f.complete();
+  const card = async () => (await readBrowserBotInbox(f.client,f.session)).items.find(row=>row.id===id);
+  const draft = (await card()).result_id;
+  assert.ok(draft);
+  await f.admin("UPDATE documents SET project_id=NULL WHERE id=$1",[draft]);
+  assert.equal((await card()).result_id,null);
+  assert.equal((await card()).result_title,null);
+  await f.admin("UPDATE tasks SET project_id=NULL WHERE id=$1",[f.tasks[0]]);
+  assert.equal((await card()).result_id,draft);
+  await f.admin("UPDATE documents SET closed_at=now() WHERE id=$1",[draft]);
+  assert.equal((await card()).result_id,null);
+  assert.equal((await card()).result_title,null);
+});

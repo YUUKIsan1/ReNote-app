@@ -722,6 +722,39 @@ test("a follow-up does not switch Bots when the original connection is no longer
   } finally { await ui.close() }
 })
 
+test("reopening a conversation hides a moved, closed or protected draft while preserving the request", async t => {
+  setupConversation(t)
+  const turn = item("元の依頼", { conversation_id: requestId, state: "completed", result_available: true,
+    result_title: "元の題名", result_text: "元の本文", result_href: "/documents/99" })
+  const ui = await mount(dock(), { conversations: true, holdThreadA: true, threadRows: [turn] })
+  const open = async () => {
+    const card = [...ui.container.querySelectorAll("button")].find(b => b.textContent.includes("依頼・返信を見る"))!
+    await act(async () => card.click())
+  }
+  const hidden = () => {
+    assert.doesNotMatch(ui.container.textContent!, /元の題名|元の本文|別の本文|結果を開く/)
+    assert.equal(ui.container.querySelector('a[href="/documents/99"]'), null)
+  }
+  try {
+    await openDock(ui)
+    await ui.click("履歴一覧")
+    await open()
+    await ui.releaseA()
+    assert.match(ui.container.textContent!, /元の本文/)
+    assert.ok(ui.container.querySelector('a[href="/documents/99"]'))
+    for (const reason of ["下書きの移動", "タスクの移動", "閉鎖", "保護"]) {
+      await ui.click("履歴一覧に戻る")
+      Object.assign(turn, { instruction: reason, result_available: false, result_href: null, result_text: "別の本文" })
+      await open()
+      hidden()
+      await ui.releaseA()
+      assert.ok(ui.container.textContent!.includes(reason))
+      assert.match(ui.container.textContent!, /表示できません/)
+      hidden()
+    }
+  } finally { await ui.releaseA(); await ui.close() }
+})
+
 test("conversation retrieval errors offer a retry and never submit a request", async t => {
   setupConversation(t)
   const ui = await mount(dock(), { conversations: true, threadError: true })
@@ -1519,7 +1552,7 @@ test("global history groups all targets and opens one conversation without the r
   const other = "55555555-5555-4555-8555-555555555555"
   globalThis.__botOverview = {requests:[item("Taskの調査",{source_id:"1",conversation_id:requestId,state:"completed"}), item("資料の確認",{id:other,source_kind:"document",source_id:"2",source_href:"/documents/2",conversation_id:other})],truncated:true}
   t.after(()=>{delete globalThis.__botOverview})
-  const ui=await mount(dock(),{conversations:true,threadRows:[item("Taskの調査",{source_id:"1",conversation_id:requestId,state:"completed",result_text:"調査の返信"})]})
+  const ui=await mount(dock(),{conversations:true,threadRows:[item("Taskの調査",{source_id:"1",conversation_id:requestId,state:"completed",result_available:true,result_href:"/documents/99",result_text:"調査の返信"})]})
   try {
     await openDock(ui)
     await ui.click("履歴一覧")
@@ -1731,11 +1764,25 @@ test("ゲストのカレンダーは選択日の作成先をログイン後に�
   } finally { await ui.close() }
 })
 
-test("global history reissues overnight to the chosen connection without forwarding the old conversation", async t => {
+const originalNote = "短くまとめて\n参考資料：[前稿]のみ参照可。他の資料は使わない"
+const correction = "やり直し：短く。前稿以外は読まない"
+const clippedPrefix = correction + "\n\n"
+const clipped = clippedPrefix + "x".repeat(4093 - new TextEncoder().encode(clippedPrefix).length)
+for (const [scenario, stored, expected, missingMode] of [
+  ["overnight", "制作パック\n\n本人の一言：\n" + originalNote, originalNote],
+  ["redo of a regular request", correction + "\n\n" + originalNote, correction + "\n\n" + originalNote],
+  ["redo of an overnight request", correction + "\n\n【朝までの制作パック】定型文\n\n本人の一言：\n" + originalNote, correction + "\n\n" + originalNote],
+  ["legacy redo switched to overnight", correction + "\n\n" + originalNote, correction + "\n\n" + originalNote, true],
+  ["empty legacy instructions", "", null, true],
+  ["incomplete redo", correction, null],
+  ["clipped legacy redo", clipped, null],
+  ["unknown overnight format", "参照条件を忘れずに", null],
+] as const) test(`global history reissues ${scenario} to the chosen connection without forwarding the old conversation`, async t => {
   setupConversation(t)
   overnightFlag(t, "true")
-  const turn = item("制作パック\n\n本人の一言：\n短くまとめて\n参考資料：[前稿]のみ参照可。他の資料は使わない\n参考資料：[私有資料](/documents/1) ", {
-    conversation_id: requestId, connection_id: crypto.randomUUID(), connection_disconnected: true, request_mode: "overnight",
+  const turn = item(expected === null ? stored : stored + "\n参考資料：[私有資料](/documents/1) ", {
+    conversation_id: requestId, connection_id: crypto.randomUUID(), connection_disconnected: true,
+    ...(missingMode ? {} : { request_mode: "overnight" }),
   })
   globalThis.__botOverview = { requests: [turn], truncated: false }
   const overnight = queueOf(0)
@@ -1752,13 +1799,29 @@ test("global history reissues overnight to the chosen connection without forward
     await act(async () => { select.value = id; select.dispatchEvent(new win.Event("change", { bubbles: true })) })
     assert.equal(ui.calls.some(c => c.method !== "GET"), false)
     const save = [...ui.container.querySelectorAll("button")].filter(b => b.textContent === "この内容でBotに依頼する").at(-1)
+    const form = save.closest("form")!
+    if (missingMode) await selectMode({container: form}, "overnight")
+    const revised = "短く。前稿以外は読まない"
+    if (expected === null) {
+      assert.equal(form.querySelector("textarea").value, stored)
+      assert.equal(save.disabled, true)
+      assert.match(form.textContent, /修正指示/)
+      await act(async () => form.dispatchEvent(new win.Event("submit", {bubbles:true, cancelable:true})))
+      assert.ok(ui.calls.every(c => c.method === "GET"))
+      await enterInstruction(form, "")
+      assert.equal(save.disabled, true)
+      await enterInstruction(form, revised)
+    } else {
+      assert.equal(form.querySelector("textarea").value, expected)
+    }
+    assert.equal(save.disabled, false)
     await act(async () => save.click())
     const writes = ui.calls.filter(c => c.method !== "GET")
     assert.deepEqual(writes.map(c => c.path), ["/api/v1/bot/requests"])
     const body = JSON.parse(writes[0].body)
     assert.equal(body.connection_id, id)
     assert.equal(body.request_mode, "overnight")
-    assert.equal(body.overnight_note, "短くまとめて\n参考資料：[前稿]のみ参照可。他の資料は使わない")
+    assert.equal(body.overnight_note, expected ?? revised)
     assert.equal(body.reference_document_ids, undefined)
     assert.equal(body.instruction, undefined)
     assert.equal(body.reply_to_request_id, undefined)

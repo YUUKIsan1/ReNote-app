@@ -703,6 +703,45 @@ test("listing expires only that owner's past-due pending rows and keeps them",{s
   await assert.rejects(f.cancel(saved.id), is("request_not_pending"));
 });
 
+test("task history and conversations hide a moved, closed or protected result without dropping its request", {skip:!authzDbUrl()}, async t => {
+  const f = await fixture(t);
+  const root = await f.create();
+  await f.admin("UPDATE documents SET source_task_id=$1,title='題名',excerpt='本文' WHERE id=$2", [f.taskId,f.documentId]);
+  await f.admin(`UPDATE bot_requests SET state='completed',completed_at=clock_timestamp(),result_id=$2,
+    result_status='draft',result_version='1:stamp' WHERE id=$1`, [root.id,f.documentId]);
+  const destination = (await f.admin(`INSERT INTO projects(user_id,name,last_activity_at,created_at,updated_at)
+    VALUES ($1,'移動先',now(),now(),now()) RETURNING id::text`, [f.userId])).rows[0].id;
+  const check = async (visible, title = "題名", excerpt = "本文") => {
+    const source = {source_kind:"task", source_id:f.taskId};
+    const listing = await listBrowserBotRequests(f.client, f.session, source, true);
+    const conversation = await readBrowserBotConversation(f.client, f.session, root.id);
+    for (const page of [listing, await f.list(), conversation]) {
+      assert.deepEqual(page.requests.map(r => [r.id,r.result_id]), [[root.id,visible ? f.documentId : null]]);
+    }
+    const [reply] = conversation.requests;
+    assert.equal(reply.result_available, visible);
+    assert.equal(reply.result_title, visible ? title : null);
+    assert.equal(reply.result_text, visible ? excerpt : null);
+    assert.ok(!reply.result_text_truncated);
+  };
+  await check(true);
+  await f.admin("UPDATE documents SET project_id=$1,title='移動先の題名',excerpt='移動先の本文' WHERE id=$2", [destination,f.documentId]);
+  await check(false);
+  const moveTask = project => f.admin("UPDATE tasks SET project_id=$1 WHERE id=$2", [project,f.taskId]);
+  await moveTask(destination);
+  await check(true, "移動先の題名", "移動先の本文");
+  await moveTask(f.projectId);
+  await check(false);
+  await moveTask(null);
+  await check(false);
+  await f.admin("UPDATE documents SET project_id=NULL WHERE id=$1", [f.documentId]);
+  await check(true, "移動先の題名", "移動先の本文");
+  await f.admin("UPDATE documents SET closed_at=now() WHERE id=$1", [f.documentId]);
+  await check(false);
+  await f.admin("UPDATE documents SET closed_at=NULL,protection_enabled=true,excerpt='',excerpt_ciphertext='SECRET',protection_key_version=1,protected_at=now() WHERE id=$1", [f.documentId]);
+  await check(false);
+});
+
 test("latest task draft follows completion order beyond the first 50 requests and rechecks access", {skip:!authzDbUrl()}, async t => {
   const f = await fixture(t);
   const otherConnection = crypto.randomUUID();

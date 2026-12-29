@@ -49,7 +49,7 @@ export function BotRequestHistoryList({ owner, sourceReadiness, onBusyChange }: 
   </div>
   return <div aria-busy={!loaded} className="space-y-3">
     {!loaded && <p role="status" className="text-sm text-text-secondary">履歴一覧を更新しています…</p>}
-    <BotConversationHistory listDetail blocked={!loaded} owner={owner} rows={result.requests} truncated={result.truncated} error={notice} revision={revision} onRefresh={refresh} onBusyChange={onBusyChange} renderReply={(turn, done, busy, close) => {
+    <BotConversationHistory listDetail blocked={!loaded} resultsCurrent={loaded && !page.failure} owner={owner} rows={result.requests} truncated={result.truncated} error={notice} revision={revision} onRefresh={refresh} onBusyChange={onBusyChange} renderReply={(turn, done, busy, close) => {
     const id = turn.source_id
     const sourceState = sourceReadiness?.owner === owner && sourceReadiness.kind === turn.source_kind && sourceReadiness.id === id ? sourceReadiness : { blockedReason: null }
     return id && /^[1-9][0-9]{0,18}$/.test(id) && (turn.source_kind === "task" || turn.source_kind === "document")

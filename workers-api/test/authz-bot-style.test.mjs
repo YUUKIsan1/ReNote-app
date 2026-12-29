@@ -309,3 +309,24 @@ test("regular, overnight and redo packs find the owner's terms without matching 
   assert.equal(redo.reply.request_mode, "overnight");
   assert.deepEqual(await matches(redo.reply), [budget,expense,correction].sort());
 });
+
+test("ambiguous saved reference holds delivery, context and redo until the owner corrects the request", {skip:!READY}, async t => {
+  const f = await contextFixture(t);
+  const {c, owner, create, read, received} = f;
+  const task = await seedTask(c, owner.id);
+  const id = (await create(task, {include_source_text:true})).id;
+  const legacy = "要約して\n参考資料：[以前の題名](/documents/42)だけ使用";
+  await c.query("UPDATE bot_requests SET instruction=$2 WHERE id=$1",[id,legacy]);
+  assert.deepEqual((await received()).items,[]);
+  await assert.rejects(read({bot_request_id:id}),{code:"target_unavailable"});
+  const draft = await seedDocument(c,owner.id);
+  await c.query("UPDATE bot_requests SET state='completed',result_status='draft',result_id=$2,result_version='1:stamp',completed_at=clock_timestamp() WHERE id=$1",[id,draft]);
+  const redo = () => f.as(() => reviewBrowserBotRequest(c, f.session, id,
+    {decision:"redo",note:"短く",client_operation_id:crypto.randomUUID()}, {overnight:true,canNotify:()=>false}));
+  await assert.rejects(redo(),{code:"reference_ambiguous"});
+  assert.equal((await c.query("SELECT owner_review FROM bot_requests WHERE id=$1",[id])).rows[0].owner_review,null);
+  assert.deepEqual((await received()).items,[]);
+  const fixed = "要約して\n参考資料：[前稿]だけ使用";
+  await create(task,{instruction:fixed});
+  assert.deepEqual((await received()).items.map(item=>item.instruction),[fixed]);
+});

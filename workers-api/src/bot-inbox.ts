@@ -1,8 +1,8 @@
-import { stripReferenceLines } from "../../shared/bot-references.ts";
+import { inspectReferenceLines, stripReferenceLines } from "../../shared/bot-references.ts";
 import { z } from "zod";
 import type { PoolClient } from "pg";
 import {
-  ASSIGNEE_LABELS, ASSIGNEE_SLOTS, BotRequestError, browser, conversationStorageReady, overnightStorageReady,
+  ASSIGNEE_LABELS, ASSIGNEE_SLOTS, BotRequestError, HISTORY_DRAFT_JOIN, browser, conversationStorageReady, overnightStorageReady,
   saveOwnerBotRequest, type OwnerRequestInput,
 } from "./bot-requests.ts";
 import { botDeadlineWindow, type BotDeadlinePolicy } from "./bot-request-deadlines.ts";
@@ -78,7 +78,7 @@ export function readBrowserBotInbox(client: Client, session: AuthenticatedSessio
        FROM bot_requests r
        LEFT JOIN tasks st ON r.source_kind='task' AND st.id=r.source_task_id AND st.user_id=r.user_id
        LEFT JOIN documents sd ON r.source_kind='document' AND sd.id=r.source_document_id AND sd.user_id=r.user_id
-       LEFT JOIN documents d ON d.id=r.result_id AND d.user_id=r.user_id
+       ${HISTORY_DRAFT_JOIN}
        LEFT JOIN bot_connections c ON c.id=r.connection_id AND c.user_id=r.user_id
        WHERE ${UNREVIEWED}
          AND ($3::timestamptz IS NULL OR (r.completed_at,r.id)<($3::timestamptz,$4::uuid))
@@ -114,16 +114,12 @@ export type ReviewResult = {
 
 export function redoInstruction(note: string, parent: string): string {
   // Validate before adding the prefix, which would otherwise hide a first-line reference.
-  if (stripReferenceLines(note) !== note) throw new BotRequestError("reference_ambiguous");
-  const full = `やり直し：${note}\n\n${parent}`;
-  const encoder = new TextEncoder();
-  if (encoder.encode(full).length <= 4096) return full;
-  let out = "";
-  for (const ch of full) {
-    if (encoder.encode(out + ch).length > 4096) break;
-    out += ch;
-  }
-  return out.trimEnd();
+  const original = inspectReferenceLines(parent);
+  if (original.needsEdit || stripReferenceLines(note) !== note) throw new BotRequestError("reference_ambiguous");
+  const full = `やり直し：${note}\n\n${original.text}`;
+  // Truncation could remove the owner's restrictions at the end of the request.
+  if (new TextEncoder().encode(full).length > 4096) throw new BotRequestError("snapshot_too_large");
+  return full;
 }
 
 /**
@@ -232,7 +228,7 @@ async function saveRedoReply(client: Client, session: AuthenticatedSession, user
     source_id: row.source_id,
     expected_source_version: source.rows[0].version,
     operation: "create_document_draft",
-    instruction: redoInstruction(note, stripReferenceLines(row.instruction)),
+    instruction: redoInstruction(note, row.instruction),
     include_source_text: row.had_snapshot,
     ...(row.had_snapshot && row.source_kind === "task" ? { include_task_body: true } : {}),
     reply_to_request_id: row.id,

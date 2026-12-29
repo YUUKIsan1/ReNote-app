@@ -213,6 +213,7 @@ async function mount(element: unknown, { holdSave = false, holdCancel = false, h
     container,
     setPreviewStatus: (status: number) => { previewStatus = status },
     setHistoryStatus: (status: number) => { historyStatus = status },
+    holdA: (value: boolean) => { holdOwnerA = value },
     render: async (element: unknown) => { await act(async () => root.render(element)) },
     releaseSave: async () => { await act(async () => { for (const resolve of heldSaves.splice(0)) resolve() }) },
     releaseCancel: async () => { await act(async () => { for (const resolve of heldCancels.splice(0)) resolve() }) },
@@ -1442,27 +1443,92 @@ test("タスクの最新稿は依頼順と完了順が逆でも先頭50件から
   }
 })
 
+test("履歴の表示時は非表示中の最新稿を信用せず、再取得に失敗したら再試行できる", async () => {
+  const panel = (section: "request" | "history") => createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1", section })
+  globalThis.__botTaskHistoryPage = { requests: [item("依頼")], truncated: false, latest_draft_href: "/documents/99" }
+  const ui = await mount(panel("request"))
+  try {
+    ui.setHistoryStatus(404)
+    await ui.render(panel("history"))
+    assert.equal(ui.container.querySelectorAll('a[href^="/documents/"]').length, 0)
+    assert.match(visibleText(ui.container), /履歴を更新できませんでした/)
+    ui.setHistoryStatus(200)
+    globalThis.__botTaskHistoryPage.latest_draft_href = "/documents/50"
+    await ui.click("もう一度試す")
+    assert.equal(ui.container.querySelector('a[href^="/documents/"]')?.getAttribute("href"), "/documents/50")
+  } finally { await ui.close(); delete globalThis.__botTaskHistoryPage }
+})
+
 test("最新稿の移動後は同じプロジェクトの旧稿を開き、タスクの移動後に候補がなければリンクを隠す", async () => {
   const requests = [
     item("最新稿", { state: "completed", source_id: "1", result_href: "/documents/99" }),
     item("旧稿", { id: crypto.randomUUID(), state: "completed", source_id: "1", result_href: "/documents/50" }),
   ]
-  const panel = (key: string) => createElement(BotRequestPanel, { key, sourceKind: "task", sourceId: "1" })
   globalThis.__botTaskHistoryPage = { requests, truncated: false, latest_draft_href: "/documents/99" }
-  const ui = await mount(panel("before"))
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1" }))
   const link = () => [...ui.container.querySelectorAll("a")].find(a => a.textContent === "最新の下書きを開く")
   try {
     await ui.click("履歴一覧")
     assert.equal(link()?.getAttribute("href"), "/documents/99")
+    await ui.click("依頼の履歴")
+    await ui.click("依頼する")
+    requests[0] = item("最新稿", { state: "completed", result_available: false })
     globalThis.__botTaskHistoryPage = { requests, truncated: false, latest_draft_href: "/documents/50" }
-    await ui.render(panel("draft-moved"))
+    ui.holdA(true)
     await ui.click("履歴一覧")
+    assert.equal(ui.container.querySelectorAll('a[href^="/documents/"]').length, 0)
+    ui.holdA(false)
+    await ui.releaseA()
     assert.equal(link()?.getAttribute("href"), "/documents/50")
+    assert.equal(ui.container.querySelectorAll('a[href="/documents/99"]').length, 0)
+    assert.match(visibleText(ui.container), /表示できません/)
+    await ui.click("依頼する")
+    requests[1] = item("旧稿", { id: requests[1].id, state: "completed", result_available: false })
     globalThis.__botTaskHistoryPage = { requests, truncated: false, latest_draft_href: null }
-    await ui.render(panel("task-moved"))
     await ui.click("履歴一覧")
-    assert.equal(link(), undefined)
-  } finally { await ui.close(); delete globalThis.__botTaskHistoryPage }
+    assert.equal(ui.container.querySelectorAll('a[href^="/documents/"]').length, 0)
+  } finally { await ui.releaseA(); await ui.close(); delete globalThis.__botTaskHistoryPage }
+})
+
+for (const threaded of [false, true]) test(`履歴の再確認中と失敗後は古い結果を開けず、再試行できる (threaded=${threaded})`, async () => {
+  const result = item("依頼文", { state: "completed", result_href: "/documents/99", result_text: "移動前の本文",
+    ...(threaded ? { conversation_id: requestId } : {}) })
+  globalThis.__botTaskHistoryPage = { requests: [result], truncated: false, latest_draft_href: "/documents/99" }
+  globalThis.__botHistoryPatch = result
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1" }))
+  const refresh = threaded ? "履歴を再取得" : "状態を再確認"
+  const noResult = () => {
+    assert.equal(ui.container.querySelectorAll('a[href^="/documents/"]').length, 0)
+    assert.doesNotMatch(visibleText(ui.container), /移動前の本文/)
+  }
+  try {
+    await ui.click("履歴一覧")
+    if (threaded) await act(async () => ui.container.querySelector("li button").click())
+    else await ui.click("依頼の履歴")
+    assert.equal(ui.container.querySelectorAll('a[href="/documents/99"]').length, 2)
+    ui.holdA(true)
+    await ui.click(refresh)
+    noResult()
+    ui.setHistoryStatus(404)
+    await ui.click("依頼する")
+    await ui.click("履歴一覧")
+    await ui.releaseA()
+    noResult()
+    assert.match(visibleText(ui.container), /履歴を更新できませんでした/)
+    ui.holdA(false)
+    ui.setHistoryStatus(200)
+    await ui.click(threaded ? "もう一度試す" : refresh)
+    assert.equal(ui.container.querySelectorAll('a[href="/documents/99"]').length, 2)
+    ui.setHistoryStatus(404)
+    await ui.click(refresh)
+    noResult()
+    assert.match(visibleText(ui.container), /履歴を更新できませんでした/)
+  } finally {
+    await ui.releaseA()
+    await ui.close()
+    delete globalThis.__botTaskHistoryPage
+    delete globalThis.__botHistoryPatch
+  }
 })
 
 test("タスクの依頼欄で履歴を展開せず完了した下書きだけを開ける", async () => {
@@ -1513,4 +1579,24 @@ test("a reissue with an incomplete legacy attachment requires the owner to revis
     await ui.click("この内容でBotに依頼する")
     assert.equal(JSON.parse(ui.calls.find(c => c.method === "POST")!.body).instruction, prompt)
   } finally { await ui.close() }
+})
+
+for (const threaded of [false,true]) test(`ambiguous stored requests explain how to correct them without a wake retry (threaded=${threaded})`, async () => {
+  const result = item("要約して", { state: "pending", request_mode: "immediate", reference_needs_edit: true, wake_state: "rejected",
+    ...(threaded ? { conversation_id: requestId } : {}) })
+  globalThis.__botTaskHistoryPage = { requests: [result], truncated: false }
+  globalThis.__botHistoryPatch = result
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1" }))
+  try {
+    await ui.click("履歴一覧")
+    if (threaded) await act(async () => ui.container.querySelector("li button").click())
+    else await ui.click("依頼の履歴")
+    assert.match(visibleText(ui.container), /参照条件を確認できないため、依頼を保留/)
+    assert.match(visibleText(ui.container), /取り消す/)
+    assert.doesNotMatch(visibleText(ui.container), /返信を待って|通知を再送する|起動を再送する/)
+  } finally {
+    await ui.close()
+    delete globalThis.__botTaskHistoryPage
+    delete globalThis.__botHistoryPatch
+  }
 })

@@ -88,7 +88,12 @@ function publicRequest(row: {
     result_href: resultHref,
     wake_state: row.wake_state ?? null,
     ...(row.request_mode ? { request_mode: row.request_mode, due_at: row.due_at ? new Date(row.due_at).toISOString() : null, conversation_id: row.conversation_id, reply_to_request_id: row.reply_to_request_id ?? null } : {}),
-    ...(Object.hasOwn(row,"result_text") ? { result_available: row.result_available === true, result_title: row.result_title ?? null, result_text: row.result_text ?? null, result_text_truncated: row.result_text_truncated === true } : {}),
+    ...(Object.hasOwn(row,"result_text") ? {
+      result_available: Boolean(resultHref),
+      result_title: resultHref ? row.result_title ?? null : null,
+      result_text: resultHref ? row.result_text ?? null : null,
+      result_text_truncated: Boolean(resultHref && row.result_text_truncated),
+    } : row.state === "completed" && !resultHref ? { result_available: false } : {}),
     ...(typeof row.created_by_bot === "boolean" ? { created_by_bot: row.created_by_bot } : {}),
     ...(row.connection_disconnected === true ? { connection_disconnected: true } : {}),
     ...(typeof row.connection_id === "string" ? { connection_id: row.connection_id } : {}),

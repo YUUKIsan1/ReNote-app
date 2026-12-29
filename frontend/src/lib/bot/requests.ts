@@ -74,16 +74,18 @@ export function requestIsOpen(state: string, expiresAt?: string | null, now = Da
   return state === "pending" && !requestPastDue(expiresAt, now)
 }
 
-type HistoryState = { state: string; expires_at?: string; connection_disconnected?: boolean }
+type HistoryState = { state: string; reference_needs_edit?: boolean; expires_at?: string; connection_disconnected?: boolean }
 
 export function requestDisconnected(item: HistoryState): boolean {
   return item.connection_disconnected === true && requestIsOpen(item.state, item.expires_at)
 }
 
 export function historyStateLabel(item: HistoryState): string {
+  if (item.reference_needs_edit && requestIsOpen(item.state, item.expires_at)) return "要修正（参照条件）"
   return requestDisconnected(item) ? "接続切れ" : requestStateLabel(item.state, item.expires_at)
 }
 
+export const REFERENCE_HOLD_GUIDE = "参照条件を確認できないため、依頼を保留しています。この依頼を取り消し、条件を明記して新しく依頼してください。"
 export const DISCONNECTED_GUIDE = "この依頼の接続は切れています。新しい接続へ出し直してください。"
 export const REISSUED_NOTICE = "新しい依頼を保存しました。固定の担当は変わりません。元の依頼は取り消すか期限が切れるまで残ります。"
 

@@ -1,3 +1,5 @@
+import { readOvernightNote } from "../../../../shared/bot-overnight.ts"
+import { inspectReferenceLines } from "../../../../shared/bot-references.ts"
 import { botDeadlineErrorMessage } from "../../../../shared/bot-deadline.ts"
 export { formatBotDeadlineJst, botDeadlineErrorMessage } from "../../../../shared/bot-deadline.ts"
 
@@ -16,6 +18,32 @@ export type ConversationTurn = {
   operation: string; state: string; wake_state?: string | null; instruction?: string; created_at: string; expires_at?: string
   request_mode?: string; due_at?: string | null; result_href: string | null
   result_available?: boolean; result_title?: string | null; result_text?: string | null; result_text_truncated?: boolean
+}
+
+// Redos wrap the previous prompt, even when an ordinary request was rescheduled overnight.
+// Keep every correction and the original user text. Only drop the generated overnight template.
+export function reissueDraft(turn: ConversationTurn) {
+  const { text, needsEdit } = inspectReferenceLines(turn.instruction ?? "")
+  const prefix = "やり直し："
+  const heading = "【朝までの制作パック】"
+  const redo = text.startsWith(prefix)
+  let note = text
+  let incomplete = !text.trim()
+  if (redo) {
+    const separator = text.indexOf("\n\n")
+    // Older saves stopped just before a Unicode character would cross 4096 bytes.
+    incomplete = separator < 0 || !text.slice(prefix.length, separator).trim() || !text.slice(separator + 2).trim()
+      || new TextEncoder().encode(text).length > 4096 - 4
+    const template = text.indexOf("\n\n" + heading)
+    if (template >= 0) {
+      note = [text.slice(0, template), readOvernightNote(text.slice(template))].filter(Boolean).join("\n\n")
+    }
+  } else if (turn.request_mode === "overnight") {
+    const original = readOvernightNote(text)
+    if (original || text.startsWith(heading)) note = original
+    else incomplete = true
+  }
+  return { text, note, redo, incomplete, needsEdit: needsEdit || turn.reference_needs_edit }
 }
 
 export function conversationItems<T extends Pick<ConversationTurn, "id" | "conversation_id" | "created_at">>(rows: T[]): T[] {

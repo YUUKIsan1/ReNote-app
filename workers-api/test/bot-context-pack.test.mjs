@@ -4,7 +4,8 @@ import { SignJWT } from "jose";
 import { handleBotRequests } from "../src/bot-request-http.ts";
 import worker from "../src/index.ts";
 import { botRequestCreateSchema, mcpBotRequestCreateSchema, overnightBotRequestCreateSchema, queryBotRequests } from "../src/bot-requests.ts";
-import { runBotWrite } from "../src/bot-writes.ts";
+import { redoInstruction } from "../src/bot-inbox.ts";
+import { runBotAppend, runBotWrite } from "../src/bot-writes.ts";
 import { availableBotScopes, validBotScopes } from "../src/bot-auth.ts";
 import { contextPackSchema, buildContextPack, queryBotContextPack } from "../src/bot-context-pack.ts";
 
@@ -120,16 +121,16 @@ test("request delivery strips stale reference lines and uses only the current, v
   const session = { kind:"bot", userId:"12", connectionId:crypto.randomUUID(), scopes:["bot_requests:read"] };
   const read = async (references, instruction) => {
     const client = { query: async sql => ({rows:sql.includes("pg_attribute") ? [{ references_ready:true }] : [{ instruction, live_references:references }]}) };
-    return (await queryBotRequests(client, session, {view:"pending", limit:10}, null)).items[0].instruction;
+    return (await queryBotRequests(client, session, {view:"pending", limit:10}, null)).items[0]?.instruction;
   };
   const old = "予算を確認\n\n参考資料：[非公開](/documents/12) 　 \r\n参考資料：[以前の名前](/documents/13)";
   assert.equal(await read([],old), "予算を確認");
   assert.equal(await read([{id:"13",title:"更新後"}],old), "予算を確認\n\n参考資料：[更新後](/documents/13)");
-  assert.equal(await read([], "確認\n参考資料：[非公開](/docu"), "確認");
+  assert.equal(await read([], "確認\n参考資料：[非公開](/docu"), undefined);
   assert.equal(await read([], "確認\n通常の文章"), "確認\n通常の文章");
   const restricted = "要約して\n参考資料：[前稿]のみ参照可。他の資料は使わない";
   assert.equal(await read([], restricted + "\n参考資料：[旧稿](/documents/45)"), restricted);
-  assert.equal(await read([], restricted + "\n参考資料：[非公開"), restricted);
+  assert.equal(await read([], restricted + "\n参考資料：[非公開"), undefined);
 });
 
 test("draft task ID comes only from the validated request, never an unlinked or document request", async () => {
@@ -156,4 +157,62 @@ test("draft task ID comes only from the validated request, never an unlinked or 
       undefined, {botRequestsEnabled:true});
     assert.equal(inserted, source === "task" ? "71" : null);
   }
+});
+
+const held = "要約して\n参考資料：[旧資料名](/documents/99)だけ使用";
+const actor = { kind:"bot", userId:"12", connectionId:crypto.randomUUID(),
+  scopes:["bot_requests:read","context:read","documents:draft:create","documents:append"] };
+
+test("ambiguous stored instructions are withheld together with the snapshot, without losing the next request", async () => {
+  const rows = [held,"次の依頼","最後の依頼"].map((instruction, n) => ({
+    id: crypto.randomUUID(), cursor_at:String(n), instruction, source_snapshot: n === 0 ? "旧資料の内容" : null,
+  }));
+  const db = { async query(sql, params) {
+    if (sql.includes("pg_attribute")) return {rows:[{}]};
+    const start = rows.findIndex(r=>r.id===params[4])+1;
+    return {rows:rows.slice(start, start + params[5])};
+  } };
+  const first = await queryBotRequests(db,actor,{view:"pending",limit:2},null);
+  assert.deepEqual(first.items.map(i=>i.instruction),["次の依頼"]);
+  assert.doesNotMatch(JSON.stringify(first),/旧資料|要約して|documents\/99/);
+  assert.equal(first.has_more,true);
+  assert.equal(first.last.id,rows[1].id);
+  const next = await queryBotRequests(db,actor,{view:"pending",limit:2},first.last);
+  assert.deepEqual(next.items.map(i=>i.instruction),["最後の依頼"]);
+  assert.equal(next.has_more,false);
+});
+
+test("held requests cannot fetch a context pack, including with a known request ID", async () => {
+  let searches = 0;
+  const db = { async query(sql) {
+    if (sql.includes("AS match_rank")) searches++;
+    return {rows:[{title:"予算",instruction:held}]};
+  } };
+  await assert.rejects(queryBotContextPack(db,actor,contextPackSchema.parse({bot_request_id:crypto.randomUUID()}),false),{code:"target_unavailable"});
+  assert.equal(searches,0);
+});
+
+test("redo refuses an unclear parent or a correction that would truncate the original restrictions", () => {
+  assert.throws(()=>redoInstruction("短く",held),{code:"reference_ambiguous"});
+  assert.equal(redoInstruction("短く","要約して\n参考資料：[旧資料名](/documents/99)"),"やり直し：短く\n\n要約して");
+  const parent = "a".repeat(4060) + "他の資料は使わない";
+  assert.throws(()=>redoInstruction("短く",parent),{code:"snapshot_too_large"});
+});
+
+for (const append of [false,true]) test("held requests block known linked " + (append ? "append" : "write") + " IDs", async () => {
+  const request_id = crypto.randomUUID();
+  const db = { async query(sql) {
+    if (sql.includes("FROM bot_requests")) return {rows:[{state:"pending", actionable:true, instruction:held,
+      write_request_id:request_id, operation:"create_document_draft", source_kind:"task", source_task_id:"7"}]};
+    if (sql.includes("SELECT d.content_format")) return {rows:[{content_format:"page", publication_status:"draft"}]};
+    if (sql.includes("FROM bot_write_receipts")) return {rows:[]};
+    assert.doesNotMatch(sql,/INSERT INTO documents|UPDATE documents/);
+    return {rows:[{id:"7"}]};
+  }};
+  const ids = {request_id, bot_request_id:crypto.randomUUID(), body:"内容"};
+  const args = [crypto.randomUUID(),new AbortController().signal,undefined,{botRequestsEnabled:true}];
+  const write = append
+    ? runBotAppend(db, actor, "append_document_section", {...ids,document_id:"2",heading:"追記",expected_version:"1:2026-12-08T12:34:56.000000Z"}, ...args)
+    : runBotWrite(db, actor, "create_document_draft", {...ids,title:"案"}, ...args);
+  await assert.rejects(write,{code:"request_unavailable"});
 });

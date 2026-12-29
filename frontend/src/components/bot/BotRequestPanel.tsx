@@ -2,11 +2,10 @@
 
 import { ActionLabel, RetryLabel } from "@/components/common/ActionFeedback"
 import { useCallback, useContext, useEffect, useId, useRef, useState, type ComponentProps } from "react"
-import { readOvernightNote } from "../../../../shared/bot-overnight.ts"
 import Link from "./BotRequestLink"
 import { BotRequestSourceStateContext } from "./BotRequestSourceStateContext"
 import { BotConversationHistory } from "./BotConversationHistory"
-import { completionDeadline, localDeadlineValue, formatBotDeadlineJst, botDeadlineErrorMessage, OVERNIGHT_COPY, OVERNIGHT_NOTE_MAX_CHARS, overnightNoteLength, type BotRequestMode, type BotRequestPreferences, type ConversationTurn } from "@/lib/bot/conversations"
+import { completionDeadline, localDeadlineValue, formatBotDeadlineJst, botDeadlineErrorMessage, OVERNIGHT_COPY, OVERNIGHT_NOTE_MAX_CHARS, overnightNoteLength, reissueDraft, type BotRequestMode, type BotRequestPreferences, type ConversationTurn } from "@/lib/bot/conversations"
 import { Bot, Check, ChevronDown, FileText, Paperclip } from "lucide-react"
 import { TASK_STATUS_LABELS } from "@/lib/tasks/standard-statuses"
 import type { TaskStatus } from "@/types/task"
@@ -17,7 +16,7 @@ import { botConnectionDisplayCode } from "@/lib/bot/connection-labels"
 import { draftConnections, preferredBotChoice, rememberBotChoice } from "@/lib/bot/connection-selection"
 import { DeferredBotRequestUi } from "./DeferredBotRequestUi"
 import { isBotRequestAssigneesEnabled, isBotRequestOvernightEnabled, isBotRequestsUiEnabled } from "@/lib/launch-flags"
-import { assigneeDeliveryMessage, botRequestDeadlineOptions, canRetryWake, knownWake, requestIsOpen, requestStateLabel, requestDisconnected, historyStateLabel, DISCONNECTED_GUIDE, REISSUED_NOTICE, wakeMessage, type WakeCode, type BotRequestPreview as Preview } from "@/lib/bot/requests"
+import { assigneeDeliveryMessage, botRequestDeadlineOptions, canRetryWake, knownWake, requestIsOpen, requestStateLabel, requestDisconnected, historyStateLabel, DISCONNECTED_GUIDE, REFERENCE_HOLD_GUIDE, REISSUED_NOTICE, wakeMessage, type WakeCode, type BotRequestPreview as Preview } from "@/lib/bot/requests"
 
 import { BOT_INSTRUCTION_LIMIT } from "@/lib/bot/composer"
 import { inspectReferenceLines, REFERENCE_EDIT_MESSAGE, stripReferenceLines, type InstructionReference } from "../../../../shared/bot-references.ts"
@@ -168,7 +167,7 @@ export function BotRequestPanel({ sourceKind, sourceId, status, section: control
         )}
       </div>
       <div hidden={section !== "history"}>
-        {owner ? <BotRequestHistory key={`history:${formKey}`} owner={owner} sourceId={sourceId} sourceKind={sourceKind} revision={draft.key === formKey ? draft.revision : 0} /> : <p role="status" className="text-sm text-text-secondary">ログイン状態を確認しています…</p>}
+        {owner ? <BotRequestHistory key={`history:${formKey}`} active={section === "history"} owner={owner} sourceId={sourceId} sourceKind={sourceKind} revision={draft.key === formKey ? draft.revision : 0} /> : <p role="status" className="text-sm text-text-secondary">ログイン状態を確認しています…</p>}
       </div>
     </div>
   )
@@ -218,7 +217,8 @@ function BotRequestForm({ referenceSelection, active = true, agentPicker, histor
   const [saved, setSaved] = useState<Saved | null>(null)
   const [requestMode, setRequestMode] = useState<BotRequestMode>(initialPreferences?.mode ?? "deadline")
   const [deadline, setDeadline] = useState(initialPreferences?.deadline ?? "")
-  const [note, setNote] = useState(initialPreferences?.note ?? "")
+  const prior = reissue && reissueDraft(reissue)
+  const [note, setNote] = useState(prior?.note ?? initialPreferences?.note ?? "")
   const [deadlineError, setDeadlineError] = useState<string | null>(null)
   const { references } = referenceSelection
   const separateSettings = sourceKind === "task" || Boolean(instruction || note || references.length)
@@ -306,10 +306,10 @@ function BotRequestForm({ referenceSelection, active = true, agentPicker, histor
   const modeCount = 1 + (immediateAvailable ? 1 : 0) + (overnightAvailable ? 1 : 0)
   const prompt = mode === "overnight" ? note : instruction
   const { text: cleanedPrompt, needsEdit } = inspectReferenceLines(prompt)
-  const prior = reissue && inspectReferenceLines(reissue.instruction ?? "")
-  const priorNeedsEdit = prior && (reissue?.reference_needs_edit || prior.needsEdit) &&
-    prompt.trim() === (mode === "overnight" ? readOvernightNote(prior.text) : prior.text).trim()
-  const instructionBlocked = needsEdit || priorNeedsEdit || (mode !== "overnight" && !cleanedPrompt.trim())
+  const unchanged = prior && (!cleanedPrompt.trim() || cleanedPrompt.trim() === (mode === "overnight" ? prior.note : prior.text).trim())
+  const priorNeedsEdit = prior?.needsEdit && unchanged
+  const redoNeedsEdit = (prior?.incomplete && unchanged) || (prior?.redo && !cleanedPrompt.trim())
+  const instructionBlocked = needsEdit || priorNeedsEdit || redoNeedsEdit || (mode !== "overnight" && !cleanedPrompt.trim())
   const instructionTooLong = mode !== "overnight" && instruction.length > BOT_INSTRUCTION_LIMIT
   function changeInstruction(text: string) {
     if (pending || otherPending || text === instruction) return
@@ -507,6 +507,7 @@ function BotRequestForm({ referenceSelection, active = true, agentPicker, histor
               {oversized && <div role="alert" className="mt-3 space-y-2"><p className="text-sm leading-6 text-text-primary">対象の内容が上限を超えています。対象を短く保存してから、内容を再取得してください。長い本文を切り捨てて送ることはありません。</p><button className="action-secondary" disabled={pending || otherPending} onClick={() => void load()} type="button">対象の内容を再取得</button></div>}
             </div>
             {(needsEdit || priorNeedsEdit) ? <p role="alert" className="text-sm leading-6 text-status-failed">{REFERENCE_EDIT_MESSAGE}</p>
+              : redoNeedsEdit ? <p role="alert" className="text-sm leading-6 text-status-failed">修正指示と参照条件を確認し、もう一度入力してください。</p>
               : (reissue || cleanedPrompt !== prompt) && <p role="status" className="text-sm leading-6 text-text-secondary">以前の参考資料の行は送信されません。必要な資料を選び直してください。</p>}
             <BotReferencePicker owner={owner} {...referenceSelection} disabled={!active || pending || otherPending} sourceDocumentId={sourceKind === "document" ? sourceId : undefined} />
           </div>
@@ -565,8 +566,8 @@ function BotRequestForm({ referenceSelection, active = true, agentPicker, histor
   }
 }
 
-export function BotRequestHistory({ owner, sourceKind, sourceId, revision, onBusyChange, blocked = false, showGuide = true }: { showGuide?: boolean; owner: string; sourceKind: SourceKind; sourceId: string; revision: number; onBusyChange?: (busy: boolean) => void; blocked?: boolean }) {
-  const [history, setHistory] = useState<HistoryPage | null>(null)
+export function BotRequestHistory({ owner, sourceKind, sourceId, revision, onBusyChange, blocked = false, showGuide = true, active = true }: { active?: boolean; showGuide?: boolean; owner: string; sourceKind: SourceKind; sourceId: string; revision: number; onBusyChange?: (busy: boolean) => void; blocked?: boolean }) {
+  const [history, setHistory] = useState<(HistoryPage & { version: number }) | null>(null)
   const items = history?.requests ?? null
   const truncated = history?.truncated ?? false
   const [open, setOpen] = useState(false)
@@ -575,11 +576,22 @@ export function BotRequestHistory({ owner, sourceKind, sourceId, revision, onBus
   const [saving, setSaving] = useState(false)
   const [seenRevision, setSeenRevision] = useState(revision)
   const [refreshRevision, setRefreshRevision] = useState(0)
-  const [refreshing, setRefreshing] = useState(false)
+  const [wasActive, setWasActive] = useState(active)
+  const [settledVersion, setSettledVersion] = useState<number | null>(null)
   const [error, setError] = useState<RequestFailure | null>(null)
   const [pending, setPending] = useState<string | null>(null)
   const generation = useRef(0)
-  if (revision !== seenRevision) {
+  // Invalidate links before the first visible render. A pending cancellation must
+  // finish before another read can supersede its response.
+  const entering = active && !wasActive
+  const version = seenRevision + refreshRevision
+  const refreshing = entering || revision !== seenRevision || settledVersion !== version
+  const resultsCurrent = !refreshing && history?.version === version
+  if (active !== wasActive && (!active || !pending)) {
+    setWasActive(active)
+    if (active) setRefreshRevision(value => value + 1)
+  }
+  if (revision !== seenRevision && !pending) {
     setSeenRevision(revision)
     if (revision > 0) setOpen(true)
   }
@@ -587,34 +599,41 @@ export function BotRequestHistory({ owner, sourceKind, sourceId, revision, onBus
     const request = ++generation.current
     if (!isBotRequestsUiEnabled()) return
     const query = new URLSearchParams({ source_kind: sourceKind, source_id: sourceId })
-    void apiFetchForOwner<HistoryPage>(`/api/v1/bot/requests?${query}`, owner, { cache: "no-store" })
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 15_000)
+    void apiFetchForOwner<HistoryPage>(`/api/v1/bot/requests?${query}`, owner, { cache: "no-store", signal: controller.signal })
       .then(page => {
         if (generation.current !== request) return
-        setHistory(page)
+        setHistory({ ...page, version })
         setError(null)
       })
       .catch(cause => {
         if (generation.current === request) setError(botHistoryFailure(cause))
       })
-      .finally(() => { if (generation.current === request) setRefreshing(false) })
-    return () => { generation.current += 1 }
-  }, [owner, sourceKind, sourceId, revision, refreshRevision])
+      .finally(() => {
+        clearTimeout(timeout)
+        if (generation.current === request) setSettledVersion(version)
+      })
+    return () => { generation.current += 1; clearTimeout(timeout); controller.abort() }
+  }, [owner, sourceKind, sourceId, version])
   const changeSaving = useCallback((value: boolean) => {
     setSaving(value)
     onBusyChange?.(value)
   }, [onBusyChange])
   if (!isBotRequestsUiEnabled()) return null
-  const notice = error && <BotRequestNotice {...error} hasHistory={Boolean(items?.length)} busy={blocked || refreshing}
-    retry={!items?.length ? () => { setRefreshing(true); setRefreshRevision(value => value + 1) } : undefined} />
-  const latestDraft = history?.latest_draft_href
+  const refresh = () => setRefreshRevision(value => value + 1)
+  const threaded = items?.some(item => item.conversation_id)
+  const notice = refreshing ? <p role="status" className="text-sm text-text-secondary">履歴を確認しています…</p>
+    : error && <BotRequestNotice {...error} hasHistory={Boolean(items?.length)} busy={blocked || Boolean(pending) || saving} retry={!threaded && !open ? refresh : undefined} />
+  const latestDraft = resultsCurrent && history?.latest_draft_href
   const draftLink = sourceKind === "task" && typeof latestDraft === "string" && /^\/documents\/[1-9]\d*$/.test(latestDraft) && (
     <Link className="action-secondary" href={latestDraft}>最新の下書きを開く</Link>
   )
-  if (items?.some(item => item.conversation_id)) return <>{draftLink}<BotConversationHistory showGuide={showGuide} owner={owner} rows={items} truncated={truncated} error={notice} revision={revision + refreshRevision} blocked={blocked} onBusyChange={onBusyChange} onRefresh={() => setRefreshRevision(value => value + 1)} renderReply={(turn, done, busy, close) => <ConversationReply key={turn.id} owner={owner} sourceKind={sourceKind} sourceId={sourceId} turn={turn} onClose={close} onSaved={done} onBusyChange={busy} />} /></>
+  if (threaded && items) return <>{draftLink}<BotConversationHistory showGuide={showGuide} owner={owner} rows={items} truncated={truncated} error={notice} revision={version} resultsCurrent={resultsCurrent} blocked={blocked || refreshing} onBusyChange={onBusyChange} onRefresh={refresh} renderReply={(turn, done, busy, close) => <ConversationReply key={turn.id} owner={owner} sourceKind={sourceKind} sourceId={sourceId} turn={turn} onClose={close} onSaved={done} onBusyChange={busy} />} /></>
   const pendingItems = items?.filter(item => requestIsOpen(item.state, item.expires_at)) ?? []
-  const reachable = pendingItems.filter(item => !requestDisconnected(item))
+  const reachable = pendingItems.filter(item => !item.reference_needs_edit && !requestDisconnected(item))
   const locked = blocked || saving || Boolean(pending) || refreshing
-  const summary = !items ? null : items.length === 0 ? "この項目への依頼はまだありません" : pendingItems.some(requestDisconnected) ? "接続切れの依頼があります。履歴から出し直してください。" : reachable.length ? "未処理の依頼があります" : `最新の依頼: ${historyStateLabel(items[0])}`
+  const summary = !items ? null : items.length === 0 ? "この項目への依頼はまだありません" : pendingItems.some(item => item.reference_needs_edit) ? "参照条件の修正が必要な依頼があります。" : pendingItems.some(requestDisconnected) ? "接続切れの依頼があります。履歴から出し直してください。" : reachable.length ? "未処理の依頼があります" : `最新の依頼: ${historyStateLabel(items[0])}`
   return (
     <section aria-busy={refreshing} className="space-y-3">
       {notice}
@@ -628,11 +647,12 @@ export function BotRequestHistory({ owner, sourceKind, sourceId, revision, onBus
       )}
       {open && (
         <>
-        <button aria-busy={refreshing} className="action-secondary" disabled={locked} onClick={() => { if (pending || refreshing) return; setError(null); setRefreshing(true); setRefreshRevision(current => current + 1) }} type="button"><ActionLabel busy={refreshing} pendingText="確認中…">状態を再確認</ActionLabel></button>
+        <button aria-busy={refreshing} className="action-secondary" disabled={locked} onClick={refresh} type="button"><ActionLabel busy={refreshing} pendingText="確認中…">状態を再確認</ActionLabel></button>
         <ul className="space-y-3">
           {items?.map(item => {
             const disconnected = requestDisconnected(item)
-            const wake = disconnected ? null : knownWake(item.wake_state)
+            const held = item.reference_needs_edit && requestIsOpen(item.state, item.expires_at)
+            const wake = disconnected || held ? null : knownWake(item.wake_state)
             return (
               <li key={item.id} className="rounded-lg border border-border-default p-3">
                 <p className="text-sm font-medium text-text-primary">{historyStateLabel(item)}</p>
@@ -640,11 +660,13 @@ export function BotRequestHistory({ owner, sourceKind, sourceId, revision, onBus
                 {/* Unwrap to restore historical wake messages. */}
                 <DeferredBotRequestUi>{wake && <p className="mt-1 text-sm leading-6 text-text-secondary">{wakeMessage(wake)}</p>}</DeferredBotRequestUi>
                 {item.instruction && <p className="mt-1 line-clamp-3 text-sm leading-6 text-text-secondary">{item.instruction}</p>}
+                {held && !disconnected && <p className="mt-2 text-sm leading-6 text-text-primary">{REFERENCE_HOLD_GUIDE}</p>}
                 {disconnected && reissued !== item.id && <p className="mt-2 text-sm leading-6 text-text-secondary">{DISCONNECTED_GUIDE}</p>}
                 {disconnected && reissued === item.id && <p role="status" className="mt-2 text-sm text-text-primary">{REISSUED_NOTICE}</p>}
                 <div className="mt-3 flex flex-wrap gap-2">
                   {disconnected && reissuing !== item.id && reissued !== item.id && <button className="action-secondary" disabled={locked} type="button" onClick={() => setReissuing(item.id)}>出し直す</button>}
-                  {item.result_href && <Link className="action-secondary" href={item.result_href}>結果を開く</Link>}
+                  {resultsCurrent && item.result_available !== false && item.result_href && <Link className="action-secondary" href={item.result_href}>結果を開く</Link>}
+                  {resultsCurrent && item.state === "completed" && item.result_available === false && <p className="text-sm text-text-secondary">返信先のドキュメントは削除されたか、表示できません。</p>}
                   {requestIsOpen(item.state, item.expires_at) && (
                     <button aria-busy={pending === item.id} className="action-danger" disabled={locked} onClick={() => void cancel(item.id)} type="button">
                       <ActionLabel busy={pending === item.id} pendingText="取消中…">取り消す</ActionLabel>
@@ -657,7 +679,7 @@ export function BotRequestHistory({ owner, sourceKind, sourceId, revision, onBus
                 </div>
                 {disconnected && reissuing === item.id && <ConversationReply owner={owner} sourceKind={sourceKind} sourceId={sourceId}
                   turn={item} onClose={() => setReissuing(null)} onBusyChange={changeSaving}
-                  onSaved={() => { setReissuing(null); setReissued(item.id); setRefreshRevision(current => current + 1) }} />}
+                  onSaved={() => { setReissuing(null); setReissued(item.id); refresh() }} />}
               </li>
             )
           })}
@@ -720,7 +742,7 @@ export function ConversationReply({ owner, sourceKind, sourceId, turn, onSaved, 
   if (closed) return <p className="text-sm text-text-secondary">再依頼の入力を閉じました。履歴を閉じて開くと再入力できます。</p>
   const overnight = reissue && turn.request_mode === "overnight"
   const form = <BotRequestForm referenceSelection={{ references, onChange: setReferences }} owner={owner} sourceKind={sourceKind} sourceId={sourceId} instruction={instruction} initialOperationId={operationId}
-      initialPreferences={overnight ? { mode: "overnight", deadline: "", note: readOvernightNote(instruction) } : undefined}
+      initialPreferences={overnight ? { mode: "overnight", deadline: "" } : undefined}
       {...(reissue ? { reissue: turn } : { replyToRequestId: turn.id, replyConnectionId: turn.connection_id })}
       onInstructionChange={setInstruction} onBusyChange={onBusyChange} onClose={reissue ? onClose : () => setClosed(true)} onSaved={onSaved} />
   if (reissue) return form

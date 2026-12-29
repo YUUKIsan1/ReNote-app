@@ -1,5 +1,5 @@
 import { readOvernightNote } from "../../shared/bot-overnight.ts";
-import { stripReferenceLines } from "../../shared/bot-references.ts";
+import { inspectReferenceLines, stripReferenceLines } from "../../shared/bot-references.ts";
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import { AuthenticationError } from "./auth.ts";
@@ -176,7 +176,7 @@ async function readPack(client: Client, owner: string, subject: string, connecti
   const args = [owner, input.bot_request_id ?? null, subject, connection, input.scope?.task_id ?? null, input.scope?.project_id ?? null];
   const first = await client.query(`SELECT left(title,200) AS title,instruction,request_mode FROM (${anchor}) source`, args);
   const source = first.rows[0];
-  if (!source) throw new BotRequestError("target_unavailable");
+  if (!source || inspectReferenceLines(source.instruction ?? "").needsEdit) throw new BotRequestError("target_unavailable");
   const terms = input.query ? [input.query] : termsFor(source.title, source.instruction ?? "", source.request_mode);
   const { rows } = await client.query(search, [...args, style && input.include_style, terms.map(searchPattern), input.limit + 1, terms]);
   const current = rows[0];

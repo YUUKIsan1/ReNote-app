@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { MAX_REFERENCE_DOCUMENTS, inspectReferenceLines, referenceLine, stripReferenceLines, type InstructionReference } from "../../shared/bot-references.ts";
+import { MAX_REFERENCE_DOCUMENTS, inspectReferenceLines, referenceLine, type InstructionReference } from "../../shared/bot-references.ts";
 import { appendOvernightNote } from "../../shared/bot-overnight.ts";
 import type { PoolClient } from "pg";
 import { AuthenticationError } from "./auth.ts";
@@ -442,11 +442,17 @@ export async function saveOwnerBotRequest(client: Client, owner: { userId: strin
     }
 }
 
+// Keep the request even when its result no longer belongs in this task's history.
+// Older drafts may have no source_task_id, so resolve the current task from the request.
+export const HISTORY_DRAFT_JOIN = `LEFT JOIN documents d ON r.state='completed' AND r.operation='create_document_draft'
+  AND d.id=r.result_id AND d.user_id=r.user_id AND d.closed_at IS NULL AND NOT d.protection_enabled
+  AND (r.source_kind<>'task' OR EXISTS (
+    SELECT 1 FROM tasks t WHERE t.id=r.source_task_id AND t.user_id=r.user_id
+      AND d.project_id IS NOT DISTINCT FROM t.project_id
+  ))`;
+
 const HISTORY = `r.id::text,r.source_kind,coalesce(r.source_task_id,r.source_document_id)::text AS source_id,r.operation,r.state,r.target_status,r.created_at,r.expires_at,r.instruction,
-  CASE WHEN r.operation <> 'create_document_draft' OR EXISTS (
-    SELECT 1 FROM documents d WHERE d.id=r.result_id AND d.user_id=r.user_id AND d.closed_at IS NULL
-      AND NOT d.protection_enabled
-  ) THEN r.result_id::text END AS result_id,r.result_status,r.connection_id::text,
+  CASE WHEN r.operation='create_document_draft' THEN d.id ELSE r.result_id END::text AS result_id,r.result_status,r.connection_id::text,
   (r.state='pending' AND r.expires_at>clock_timestamp() AND EXISTS (
     SELECT 1 FROM bot_connections c
     WHERE c.id=r.connection_id AND c.user_id=r.user_id AND c.supabase_subject=r.supabase_subject
@@ -492,7 +498,7 @@ export async function listBrowserBotRequests(client: Client, session: Authentica
         `SELECT ${history}, ${provenance} AS created_by_bot,
            CASE WHEN w.state='reserved' AND w.updated_at <= clock_timestamp() - ${WAKE_STALE_AFTER_SQL}
              THEN 'unknown' ELSE w.state END AS wake_state
-         FROM bot_requests r
+         FROM bot_requests r ${HISTORY_DRAFT_JOIN}
          LEFT JOIN bot_request_wakeups w ON w.request_id=r.id
          WHERE r.user_id=$1::bigint${sourceSql} ORDER BY r.created_at DESC, r.id DESC LIMIT 51`,
         params,
@@ -504,7 +510,7 @@ export async function listBrowserBotRequests(client: Client, session: Authentica
       await client.query("ROLLBACK TO SAVEPOINT bot_request_list");
       await client.query("RELEASE SAVEPOINT bot_request_list");
       const result = await client.query(
-        `SELECT ${history}, ${provenance} AS created_by_bot, NULL::text AS wake_state FROM bot_requests r WHERE r.user_id=$1::bigint${sourceSql} ORDER BY r.created_at DESC, r.id DESC LIMIT 51`,
+        `SELECT ${history}, ${provenance} AS created_by_bot, NULL::text AS wake_state FROM bot_requests r ${HISTORY_DRAFT_JOIN} WHERE r.user_id=$1::bigint${sourceSql} ORDER BY r.created_at DESC, r.id DESC LIMIT 51`,
         params,
       );
       return pack(result.rows);
@@ -758,7 +764,8 @@ const liveReferences = `(SELECT json_agg(json_build_object('id',d.id::text,'titl
   FROM unnest(bot_requests.reference_document_ids) WITH ORDINALITY AS ref(id,ord)
   JOIN documents d ON d.id=ref.id WHERE ${visibleReference}) AS live_references,`;
 function deliveredInstruction(instruction: string, references?: InstructionReference[] | null) {
-  const prompt = stripReferenceLines(instruction);
+  const { text: prompt, needsEdit } = inspectReferenceLines(instruction);
+  if (needsEdit) return null;
   return references?.length ? [prompt, ...references.map(referenceLine)].join("\n\n") : prompt;
 }
 
@@ -813,13 +820,21 @@ export async function queryBotRequests(
     ? await withOptionalAssignee(client, () => select(assigneeFilter), () => select(""))
     : await select("");
   const items: BotRequestPageItem[] = [];
+  // Count scanned rows independently so a held request cannot skip the next
+  // readable one, repeat a page, or expose a partial instruction and snapshot.
+  let scanned = 0;
   for (const row of result.rows) {
-    if (items.length >= input.limit) break;
-    const cursor = items.length + 1 < result.rows.length ? CURSOR_RESERVE : null;
+    if (scanned >= input.limit) break;
+    const instruction = deliveredInstruction(row.instruction ?? "", row.live_references);
+    if (instruction === null) {
+      scanned++;
+      continue;
+    }
+    const cursor = scanned + 1 < result.rows.length ? CURSOR_RESERVE : null;
     const snapshot = row.source_snapshot ?? null;
     const item: BotRequestPageItem = {
       id: row.id, operation: row.operation, source_kind: row.source_kind, source_id: row.source_id,
-      source_href: row.source_href, source_version: row.source_version, instruction: deliveredInstruction(row.instruction ?? "", row.live_references),
+      source_href: row.source_href, source_version: row.source_version, instruction,
       source_snapshot: snapshot, source_snapshot_truncated: false,
       source_snapshot_bytes: snapshot ? new TextEncoder().encode(snapshot).length : 0,
       project_id: row.project_id ?? null, target_status: row.target_status,
@@ -831,12 +846,15 @@ export async function queryBotRequests(
     if (!fits([...items, item], cursor)) {
       if (items.length > 0) break;
       items.push(shrinkSnapshot(item, cursor));
+      scanned++;
       break;
     }
     items.push(item);
+    scanned++;
   }
-  const last = items.length ? result.rows[items.length - 1] : null;
-  return { items, has_more: items.length < result.rows.length, last: last ? { at: last.cursor_at, id: last.id } : null };
+  const has_more = scanned < result.rows.length;
+  const last = has_more || items.length ? result.rows[scanned - 1] : null;
+  return { items, has_more, last: last ? { at: last.cursor_at, id: last.id } : null };
 }
 
 
@@ -853,8 +871,7 @@ export function readBrowserBotConversation(client: Client, session: Authenticate
       (CASE WHEN r.operation='set_task_status' THEN t.id IS NOT NULL ELSE d.id IS NOT NULL END) AS result_available,
       left(coalesce(d.title,t.title),200) AS result_title,left(d.excerpt,2000) AS result_text,
       (char_length(d.excerpt)>2000) AS result_text_truncated
-      FROM bot_requests r LEFT JOIN documents d ON r.state='completed' AND r.operation='create_document_draft'
-        AND d.id=r.result_id AND d.user_id=r.user_id AND NOT d.protection_enabled
+      FROM bot_requests r ${HISTORY_DRAFT_JOIN}
       LEFT JOIN tasks t ON r.state='completed' AND r.operation='set_task_status'
         AND t.id=r.result_id AND t.user_id=r.user_id
       WHERE r.user_id=$1::bigint AND r.supabase_subject=$2::uuid AND coalesce(r.conversation_id,r.id)=$3::uuid
