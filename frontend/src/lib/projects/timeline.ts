@@ -36,6 +36,28 @@ export function projectSpan(tasks: Pick<DatedTask, "scheduled_at">[]): { start: 
   const days = tasks.map(scheduledDay).filter((key): key is string => key !== null).sort()
   return days.length ? { start: days[0], end: days[days.length - 1] } : null
 }
+// Cells are local days. A span may cross the window without any deadlines inside it.
+export function mobileProjectTrack(tasks: DatedTask[], days: string[]) {
+  const completedByDay = new Map<string, boolean>()
+  for (const task of tasks) {
+    const day = scheduledDay(task)
+    if (day) completedByDay.set(day, completedByDay.get(day) !== false && task.status === "approved")
+  }
+  const dates = [...completedByDay.keys()].sort()
+  const span = dates.length ? { start: dates[0], end: dates[dates.length - 1] } : null
+  const markers = days.flatMap((day, index) => {
+    const completed = completedByDay.get(day)
+    return completed === undefined ? [] : [{ index, completed }]
+  })
+  // The end index is exclusive so a single deadline still fills one cell.
+  const last = days.at(-1)
+  const bar = span && last && span.end >= days[0] && span.start <= last ? {
+    start: span.start < days[0] ? 0 : days.indexOf(span.start),
+    end: span.end > last ? days.length : days.indexOf(span.end) + 1,
+  } : null
+  return { span, bar, markers }
+}
+
 export function concentrationCounts(tasks: Pick<DatedTask, "status" | "scheduled_at">[]): Map<string, number> {
   const counts = new Map<string, number>()
   for (const task of tasks) {
