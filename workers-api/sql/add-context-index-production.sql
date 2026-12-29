@@ -41,10 +41,8 @@ ALTER TABLE public.context_index_links ENABLE ROW LEVEL SECURITY;
 -- The worker may lease and finish jobs, never change their owner, identity or provenance.
 -- Restrictive gates survive reapplication of the generic production RLS policies.
 DO $grants$
-DECLARE tbl text; r text; gate text; cols text; writers text;
+DECLARE tbl text; r text; gate text; cols text;
 BEGIN
-  SELECT string_agg(quote_ident(rolname),',' ORDER BY rolname) INTO writers FROM pg_roles
-    WHERE rolname IN ('renote_workers_writer','renote_prod_workers_writer');
   FOREACH tbl IN ARRAY ARRAY['context_index_jobs','context_index_progress','context_index_links'] LOOP
     SELECT string_agg(quote_ident(attname),',') INTO cols FROM pg_attribute
       WHERE attrelid=('public.'||tbl)::regclass AND attnum>0 AND NOT attisdropped;
@@ -61,19 +59,23 @@ BEGIN
         END IF;
       END IF;
     END LOOP;
-    gate := $expr$current_setting('renote.context_index_worker',true)='on'$expr$;
+    gate := $expr$(SELECT current_setting('renote.context_index_worker',true))='on'$expr$;
     EXECUTE format('DROP POLICY IF EXISTS index_access ON public.%I',tbl);
     EXECUTE format('DROP POLICY IF EXISTS renote_workers_writer_all ON public.%I',tbl);
     EXECUTE format('DROP POLICY IF EXISTS renote_workers_reader_select ON public.%I',tbl);
-    IF writers IS NOT NULL THEN
-      EXECUTE format($policy$CREATE POLICY index_access ON public.%I TO %s
-        USING (%s OR nullif(current_setting('renote.bot_subject',true),'') IS NOT NULL)
-        WITH CHECK (%s)$policy$,tbl,writers,gate,gate);
-    END IF;
+    -- Use the standard production policy name: a hardening pass replaces
+    -- this permissive policy without adding a second one. The gates below remain.
+    FOR r IN SELECT rolname FROM pg_roles WHERE rolname IN ('renote_workers_writer','renote_prod_workers_writer') LOOP
+      EXECUTE format($policy$CREATE POLICY %I ON public.%I TO %I
+        USING (%s OR nullif((SELECT current_setting('renote.bot_subject',true)),'') IS NOT NULL)
+        WITH CHECK (%s)$policy$,
+        CASE WHEN r='renote_prod_workers_writer' THEN 'renote_workers_writer_all' ELSE 'index_access' END,
+        tbl,r,gate,gate);
+    END LOOP;
     EXECUTE format('DROP POLICY IF EXISTS index_read ON public.%I',tbl);
     EXECUTE format('CREATE POLICY index_read ON public.%I AS RESTRICTIVE FOR SELECT USING (%s%s)',tbl,gate,
       CASE WHEN tbl='context_index_progress' THEN '' ELSE
-        $expr$ OR EXISTS(SELECT 1 FROM public.users u WHERE u.id=owner_id AND u.supabase_id::text=current_setting('renote.bot_subject',true))$expr$ END);
+        $expr$ OR EXISTS(SELECT 1 FROM public.users u WHERE u.id=owner_id AND u.supabase_id::text=(SELECT current_setting('renote.bot_subject',true)))$expr$ END);
     EXECUTE format('DROP POLICY IF EXISTS index_insert ON public.%I',tbl);
     EXECUTE format('CREATE POLICY index_insert ON public.%I AS RESTRICTIVE FOR INSERT WITH CHECK(%s)',tbl,gate);
     EXECUTE format('DROP POLICY IF EXISTS index_update ON public.%I',tbl);
