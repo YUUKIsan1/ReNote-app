@@ -30,16 +30,17 @@ function listedWords(value:string) {
 }
 
 const lengthSpec = /(?<!\d)(?:(\d{1,7})\s*[〜~-]\s*)?(\d{1,7})\s*文?字(?:数)?(以内|以下|以上|未満|程度|前後)?/gu;
-type When = { day?: string; time?: number };
+type When = { day?: string; time?: number; end?: number };
 
-// Keep the association between adjacent fields. Never combine dates and times
-// from different occurrences in the draft.
+// Keep a date, start and end together. A time on another day cannot
+// complete a range, even when it has the right numeric value.
 function schedule(text: string) {
   const entries: When[] = [];
   const source = text.replace(lengthSpec," ");
-  let invalid = /(?:時刻|時間)\s*:?\s*未定|[一二三四五六七八九十〇]時(?!間)|[xX?○〇]:\d/u.test(source);
-  let dateEnd = -1;
-  const pattern = /(?<!\d)(?:(?:(\d{4})[年/-])?(\d{1,2})(?:月(\d{1,2})日|[/-](\d{1,2})(?!\d))|(午前|午後)?(\d{1,3})(?::(\d*)|時(?!間)(?:(\d+)分|(半))?))/gu;
+  let invalid = /(?:日時|時刻|時間|午前|午後)\s*[:をは]?\s*(?:未定|不明)|[一二三四五六七八九十〇]時(?!間)|[xX?○〇]:\d/u.test(source);
+  let lastEnd = -1;
+  let previousPeriod = "";
+  const pattern = /(?<!\d)(?:(?:(\d{4})[年/-])?(\d{1,2})(?:月(\d{1,2})日|[/-](\d{1,2})(?!\d))|(?:(午前|午後)\s*)?(\d{1,3})(?::(\d*)|時(?!間)(?:(\d+)分|(半))?))/gu;
   for (const match of source.matchAll(pattern)) {
     const [raw,year,month,day,numericDay,period,hour,minute,minutes,half] = match;
     const end = match.index + raw.length;
@@ -47,49 +48,104 @@ function schedule(text: string) {
       const m = Number(month), d = Number(day ?? numericDay);
       if (!m || m>12 || !d || d>new Date(Date.UTC(Number(year??2000),m,0)).getUTCDate()) {
         invalid = true;
-        dateEnd = -1;
+        lastEnd = -1;
         continue;
       }
       entries.push({day:(year??"")+"/"+m+"/"+d});
-      dateEnd = end;
+      lastEnd = end;
+      previousPeriod = "";
       continue;
     }
+    const prior = entries.at(-1);
+    const separator = lastEnd<0 ? null : source.slice(lastEnd,match.index).trim();
+    const range = prior?.time!==undefined && separator!==null && /^(?:[〜~–-]|から)$/u.test(separator);
+    const meridiem = period || (range && previousPeriod);
     const h = Number(hour), min = half ? 30 : Number(minute??minutes??0);
-    const tail = source.slice(end,end+16);
-    if (h>23 || (period && h>12) || min>59 || hour.length>2 ||
+    const tail = source.slice(end,end+24);
+    if (h>23 || (meridiem && h>12) || min>59 || hour.length>2 ||
         (minute!==undefined && minute.length!==2) || (minutes?.length??0)>2 ||
-        /^(?:[:\d]|[xX?〇○]*分|[^、。\n]*未定)/u.test(tail)) {
+        /^(?:[:\d]|[xX?〇○]*分|[^、。\n]*未定)/u.test(tail) ||
+        /^[ \t]*[〜~–-](?!\s*(?:(?:午前|午後)\s*)?\d{1,2}[:時])/u.test(tail)) {
       invalid = true;
-      dateEnd = -1;
+      lastEnd = -1;
       continue;
     }
-    const time = (period ? (h%12)+(period==="午後"?12:0) : h)*60+min;
-    const separator = dateEnd<0 ? null : source.slice(dateEnd,match.index).trim();
-    if (separator!==null && /^(?:\([月火水木金土日](?:曜(?:日)?)?\)\s*)?(?:[のにT]|時刻\s*:)?$/u.test(separator)) {
-      entries[entries.length-1].time = time;
+    const time = (meridiem ? (h%12)+(meridiem==="午後"?12:0) : h)*60+min;
+    if (range) {
+      if (prior.end!==undefined || time<=prior.time!) invalid = true;
+      else prior.end = time;
+    } else if (prior && prior.time===undefined && separator!==null &&
+        /^(?:\([月火水木金土日](?:曜(?:日)?)?\)\s*)?(?:[のにT]|の?(?:時刻|時間|開始時刻)\s*[:をは])?$/u.test(separator)) {
+      prior.time = time;
     } else entries.push({time});
-    dateEnd = -1;
+    previousPeriod = period ?? "";
+    lastEnd = end;
   }
   return {entries,invalid};
 }
 
+function matchesDay(actual:string|undefined, day?:string) {
+  return !day || (day.startsWith("/") ? actual?.endsWith(day) : actual===day);
+}
+
+function matchesWhen(actual:When, expected:When) {
+  return matchesDay(actual.day,expected.day) &&
+    (expected.time===undefined || expected.time===actual.time) &&
+    (expected.end===undefined || expected.end===actual.end);
+}
+
+// Apply edits to a single identifiable appointment. Neither a partial
+// correction nor an ambiguous target should erase the other appointments.
+function reviseSchedule(expected:When[], clause:string) {
+  const change = /(?:変更|修正|移動|ずら|→)/u.test(clause);
+  const parts = change ? clause.split(/から|→|(?<=\d[日時分]|\d)を(?=\s*(?:\d|午[前後]))/u) : [clause];
+  const {entries,invalid} = schedule(parts.at(-1)!);
+  if (invalid || parts.length>2) return false;
+  if (!entries.length) return !(change && /日時|日程|日付|時刻|時間/u.test(clause));
+  if (!expected.length || /追加/u.test(clause)) {
+    expected.push(...entries);
+    return true;
+  }
+  let selector:When|undefined;
+  if (parts.length===2) {
+    const before = schedule(parts[0]);
+    if (before.invalid || before.entries.length!==1 || entries.length!==1) return false;
+    selector = before.entries[0];
+  }
+  const updated = new Set<When>();
+  for (const replacement of entries) {
+    const byDay = expected.length>1 || /日の(?:時刻|時間|開始時刻)/u.test(clause);
+    if (change && /時刻|時間/u.test(clause) && replacement.time===undefined) return false;
+    const targets = expected.filter(item=>selector ? matchesWhen(item,selector)
+      : !byDay || (replacement.day && matchesDay(item.day,replacement.day)));
+    if (targets.length!==1 || updated.has(targets[0])) return false;
+    const target = targets[0];
+    updated.add(target);
+    if (target.end!==undefined && replacement.time!==undefined && replacement.end===undefined &&
+        !/開始時刻/u.test(clause)) return false;
+    if (replacement.day?.startsWith("/") && target.day && !target.day.startsWith("/")) {
+      replacement.day = target.day.slice(0,4)+replacement.day;
+    }
+    Object.assign(target,replacement);
+    if (target.end!==undefined && target.time!>=target.end) return false;
+  }
+  return true;
+}
+
 function checkSchedule(layers:string[], body:string) {
-  let expected: When[] = [];
-  let uncertain = false;
-  for (const layer of layers) {
-    const {entries,invalid} = schedule(layer);
-    if (invalid || entries.length) uncertain = invalid;
-    if (!entries.length) continue;
-    // A single revised time retains the original day and vice versa.
-    if (entries.length===1 && expected.length===1) expected = [{...expected[0],...entries[0]}];
-    else expected = entries;
+  const {entries:expected,invalid} = schedule(layers[0]??"");
+  let uncertain = invalid;
+  for (const layer of layers.slice(1)) {
+    for (const clause of layer.split(/[。;\n]/u)) {
+      if (!reviseSchedule(expected,clause)) uncertain = true;
+      else if (uncertain && expected.length===1 && /日時/u.test(clause) &&
+          schedule(clause).entries.some(item=>item.day && item.time!==undefined)) uncertain = false;
+    }
   }
   if (uncertain) return "unchecked";
   if (!expected.length) return;
   const actual = schedule(body).entries;
-  return verdict(expected.every(({day,time})=>actual.some(item=>
-    (!day || (day.startsWith("/") ? item.day?.endsWith(day) : item.day===day)) &&
-    (time===undefined || item.time===time))));
+  return verdict(expected.every(entry=>actual.some(item=>matchesWhen(item,entry))));
 }
 
 // A quoted heading is literal text. Only a heading outside the quotation
@@ -132,7 +188,7 @@ function requestLayers(prompt: string) {
     const normalized = layer.normalize("NFKC").replace(/前回の参照条件を守り、[^。\n]+を見直してください。/gu,"");
     // Explicit "from ... to ..." edits name both values in the same correction.
     layers.unshift(boundary<0 ? normalized : normalized.replace(
-      /(文字数|日時|日付|時刻)(?:を|は|:)[^、。\n]{1,48}?から([^、。\n]{1,48}?)に(?:変更|修正)/gu,"$1:$2"
+      /(文字数)(?:を|は|:)[^、。\n]{1,48}?から([^、。\n]{1,48}?)に(?:変更|修正)/gu,"$1:$2"
     ));
     if (boundary<0) break;
     text = text.slice(boundary+2).trim();
@@ -145,27 +201,92 @@ export function checkRules(prompt: string, draft: string, previous?: string): As
   const layers = requestLayers(prompt).map(parseLayer);
   const rules: Assessments = {};
   const count = Array.from(draft).length;
-  for (const layer of layers) Object.assign(rules, checkLayer(layer,body,count,previous));
+  const words:WordSets = {required:new Set(),forbidden:new Set(),preserve:new Set()};
+  for (const layer of layers) {
+    collectWords(layer,words,rules);
+    Object.assign(rules,checkFormat(layer.text,body,count));
+  }
+  checkWords(words,rules,body,previous);
   const date = checkSchedule(layers.map(layer=>layer.text),body);
   if (date) rules.date = date;
   return rules;
 }
 
-function checkLayer({text,lists}:ReturnType<typeof parseLayer>, body:string, count:number, previous?:string): Assessments {
-  const rules: Assessments = {};
-  const words = {required: new Set<string>(), forbidden: new Set<string>(), preserve: new Set<string>()};
+type WordKind = "required" | "forbidden";
+type WordSets = Record<WordKind | "preserve", Set<string>>;
+
+const wordKind = (key:string):WordKind => /禁止|NG/.test(key) ? "forbidden" : "required";
+
+function oneWord(value:string) {
+  const list = listedWords(value.trim());
+  return list?.length===1 ? list[0] : undefined;
+}
+
+// Only an explicit replacement can remove a term. Unlabelled edits must
+// identify exactly one of the existing lists.
+function replaceWord(value:string, kind:WordKind|undefined, words:WordSets, rules:Assessments) {
+  const parts:string[] = [];
+  let start = 0, replacement = false;
+  const operators = /「[^」]*」?|『[^』]*』?|"[^"]*"?|から|を|→|(?:に|へ)(?:変更|置換|修正|差し替え|置き換え)(?!しない)/gu;
+  for (const token of value.matchAll(operators)) {
+    if (/^[「『"]/u.test(token[0])) continue;
+    parts.push(value.slice(start,token.index));
+    start = token.index+token[0].length;
+    if (token[0]==="→") replacement = true;
+    if (/^[にへ]/u.test(token[0])) {
+      replacement = true;
+      break;
+    }
+  }
+  if (!replacement) return false;
+  if (value.slice(0,start).endsWith("→")) parts.push(value.slice(start));
+  const next = oneWord(parts.pop()!);
+  const before = parts.length ? oneWord(parts[0]) : undefined;
+  const kinds = kind ? [kind] : (["required","forbidden"] as const).filter(key=>before && words[key].has(before));
+  if (kinds.length!==1) {
+    for (const key of ["required","forbidden"] as const) if (words[key].size) rules[key]="unchecked";
+    return true;
+  }
+  const key = kinds[0], set = words[key];
+  const target = !parts.length && set.size===1 ? [...set][0] : before;
+  if (parts.length>1 || !next || !target || !set.has(target)) rules[key]="unchecked";
+  else {
+    set.delete(target);
+    set.add(next);
+  }
+  return true;
+}
+
+function collectWords({text,lists}:ReturnType<typeof parseLayer>, words:WordSets, rules:Assessments) {
   for (const {key,value} of lists) {
-    const type = /禁止|NG/.test(key) ? "forbidden" : "required";
-    const listed = listedWords(value.trim());
+    const type = wordKind(key);
+    if (replaceWord(value,type,words,rules)) continue;
+    const listed = listedWords(value.replace(/(?:を)?追加$/u,"").trim());
     if (!listed) rules[type] = "unchecked";
     else for (const word of listed) words[type].add(word);
   }
-  for (const [,group,condition] of text.matchAll(/((?:[「『"][^「『」』"\n]*[」』"][ \t]*)+)(?:を|は)?\s*(?:必ず)?(含めない|使わない|入れない|禁止|不可|変更しない|そのまま|変えない|含め|入れ|必須|使う)/gu)) {
+  for (const clause of text.split(/[。;\n、]/u)) {
+    const typed = clause.trim().match(/^(必須語|キーワード|禁止語|禁止ワード|NGワード|禁止事項)(?:の|を|は|に)?\s*(.*)$/u);
+    if (typed) {
+      const type = wordKind(typed[1]);
+      if (replaceWord(typed[2],type,words,rules)) continue;
+      const add = typed[2].match(/^(.+?)(?:を)?追加/u);
+      if (add) {
+        const listed = listedWords(add[1].trim());
+        if (listed) for (const word of listed) words[type].add(word);
+        else rules[type]="unchecked";
+      }
+    } else if (/^[「『"]/u.test(clause.trim())) replaceWord(clause.trim(),undefined,words,rules);
+  }
+  for (const [,group,condition] of text.matchAll(/((?:[「『"][^「『」』"\n]*[」』"][ \t]*)+)(?:を|は|も)?\s*(?:必ず)?(含めない|使わない|入れない|禁止|不可|変更しない|そのまま|変えない|含め|入れ|必須|使う)/gu)) {
     const key = /変更|変え|そのまま/.test(condition) ? "preserve" : /ない|禁止|不可/.test(condition) ? "forbidden" : "required";
     const listed = listedWords(group);
     if (!listed) rules[key] = "unchecked";
     else for (const word of listed) words[key].add(word);
   }
+}
+
+function checkWords(words:WordSets, rules:Assessments, body:string, previous?:string) {
   if (words.required.size && !rules.required) rules.required = verdict([...words.required].every(s=>body.includes(s)));
   if (words.forbidden.size && !rules.forbidden) rules.forbidden = verdict([...words.forbidden].every(s=>!body.includes(s)));
   if (words.preserve.size && !rules.preserve) {
@@ -173,6 +294,10 @@ function checkLayer({text,lists}:ReturnType<typeof parseLayer>, body:string, cou
     rules.preserve = keep.every(s=>previous?.normalize("NFKC").includes(s))
       ? verdict(keep.every(s=>body.includes(s))) : "unchecked";
   }
+}
+
+function checkFormat(text:string, body:string, count:number):Assessments {
+  const rules:Assessments = {};
   for (const [key,word,pattern] of [
     ["heading","見出し",/^(?:#{1,6}\s+\S|【[^】]+】|<h[1-6]\b)/mi],
     ["list","箇条書き",/^\s*(?:[-*+]\s+|[・●▪]|[0-9]+[.)]\s*|<li\b)/mi],

@@ -1299,3 +1299,21 @@ test("quality paired dates reach all readers without inference",{skip:!READY},as
   for (const read of [f.inbox,f.history,f.thread,f.received]) assert.equal((await read()).items.date,"attention");
   assert.deepEqual(f.sent,[]);
 });
+
+for (const redo of ["inbox","task"]) for(const [example,body,expected] of [
+  ["missing","会場は極秘。1月2日 9:30、1月4日 8時〜10時", {required:"attention",forbidden:"attention",date:"attention"}],
+  ["wrong range","公開日と会場。1月2日 9:30、1月3日 10:30、1月4日 20時、1月5日 22時", {required:"ok",forbidden:"ok",date:"attention"}],
+  ["complete","公開日と会場。1月2日 9:30、1月3日 10:30、1月4日 20時〜22時", {required:"ok",forbidden:"ok",date:"ok"}],
+]) test("quality cumulative instructions across inbox, history, conversation and MCP "+redo+" "+example,{skip:!READY},async t=>{
+  const f=await qualityFixture(t,{redo,body,pack:false,
+    instruction:"禁止語：極秘。必須語：公開日。日時：1月2日 8:30、1月3日 10:30、1月4日 午後 8時～10時",
+    change:"追加で「内密」を禁止。追加で「会場」を必ず含める。1月2日の時刻を9:30に変更。他の日程は維持"});
+  assert.equal(f.draft.status,"draft");
+  await f.run({...f.env,AI:undefined});
+  for (const read of [f.inbox,f.history,f.thread,f.received]) {
+    assert.deepEqual(await read(),{state:"done",items:expected});
+  }
+  assert.deepEqual(f.sent,[]);
+  await protectDoc(f.c,f.previous);
+  for(const read of [f.inbox,f.history,f.thread,f.received]) assert.equal(await read(),undefined);
+});

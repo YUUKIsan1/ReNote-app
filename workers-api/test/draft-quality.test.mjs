@@ -108,3 +108,69 @@ test("redo replaces the revised check and keeps untouched constraints across bot
   assert.equal(checkRules(redoInstruction("日時を1月4日 8:xxに変更",parent),"1月4日").date,"unchecked");
   assert.equal(checkRules(redoInstruction("前回の参照条件を守り、見出しを見直してください。","見出しは不要"),"本文").heading,"ok");
 });
+
+const revise = (parent,note) => "やり直し："+note+"\n\n"+parent;
+
+test("redo adds each required and forbidden word without dropping earlier ones",()=>{
+  const first="禁止語：極秘。必須語：公開日";
+  const added=revise(revise(first,"追加で「内密」を禁止"),"追加で「会場」を必ず含める");
+  assert.equal(checkRules(added,"極秘の公開日").forbidden,"attention");
+  assert.equal(checkRules(added,"会場").required,"attention");
+  assert.equal(checkRules(added,"内密な会場と公開日").forbidden,"attention");
+  assert.equal(checkRules(added,"公開日").required,"attention");
+  assert.deepEqual(checkRules(added,"公開日と会場"),{forbidden:"ok",required:"ok"});
+  assert.deepEqual(checkRules(revise(first,"禁止語：内密。必須語：会場"),"極秘と会場"),
+    {forbidden:"attention",required:"attention"});
+});
+
+test("redo replaces only a uniquely identified word and leaves other terms in force",()=>{
+  const first="必須語：公開日、会場。禁止語：極秘、社外秘";
+  for (const note of ["必須語の「公開日」を「開催日」に変更。禁止語を「極秘」から「内密」に変更",
+                      "「公開日」を「開催日」に置換。禁止語：極秘→内密"]) {
+    const updated=revise(first,note);
+    assert.deepEqual(checkRules(updated,"極秘の開催日と会場"),{required:"ok",forbidden:"ok"});
+    assert.deepEqual(checkRules(updated,"内密の公開日と会場"),{required:"attention",forbidden:"attention"});
+    assert.deepEqual(checkRules(updated,"社外秘の開催日"),{required:"attention",forbidden:"attention"});
+  }
+  assert.equal(checkRules(revise(first,"必須語に「会期」を追加"),"公開日と会場").required,"attention");
+  assert.equal(checkRules(revise(first,"「会期」も必ず含める"),"公開日と会場").required,"attention");
+  assert.equal(checkRules(revise(first,"必須語を「会期」に変更"),"公開日と会場と会期").required,"unchecked");
+  assert.equal(checkRules(revise(first,"禁止語の「不明」を「機密」に変更"),"本文").forbidden,"unchecked");
+});
+
+test("an edit to one date keeps every other appointment and rejects an ambiguous target",()=>{
+  const first="日時：1月2日 8:30、1月3日 10:30";
+  const updated=revise(first,"1月2日の時刻を9:30に変更。他の日程は維持");
+  for(const draft of ["1月2日 9:30","1月2日 8:30、1月3日 10:30","1月2日 9:30、1月4日 10:30","1月2日 10:30、1月3日 9:30"]) {
+    assert.equal(checkRules(updated,draft).date,"attention",draft);
+  }
+  assert.equal(checkRules(updated,"1月3日 10:30、1月2日 9:30").date,"ok");
+  const moved=revise(updated,"日時を1月3日 10:30から1月5日 11:30に変更");
+  assert.equal(checkRules(moved,"1月5日 11:30").date,"attention");
+  assert.equal(checkRules(moved,"1月2日 9:30、1月5日 11:30").date,"ok");
+  const movedDay=revise(first,"1月2日を1月5日に変更");
+  assert.equal(checkRules(movedDay,"1月5日 8:30、1月3日 10:30").date,"ok");
+  assert.equal(checkRules(movedDay,"1月5日 9:30、1月3日 10:30").date,"attention");
+  assert.equal(checkRules(revise(first,"追加で1月4日 12:00"),"1月4日 12:00").date,"attention");
+  for (const note of ["時刻を9:30に変更","1月4日の時刻を9:30に変更","1月2日の時刻を未定に変更","日時を9:xxに変更"]) {
+    assert.equal(checkRules(revise(first,note),first+"、1月4日 9:30").date,"unchecked",note);
+  }
+  const multiple="1月2日 8時、1月2日 10時";
+  assert.equal(checkRules(revise(multiple,"1月2日の時刻を9時に変更"),multiple+"、1月2日 9時").date,"unchecked");
+});
+
+test("time ranges retain their date and spaced AM and PM markers",()=>{
+  for(const prompt of ["日時：1月2日 8時～10時","1月2日 08:00-10:00","1月2日 午前 8時から10時まで"]) {
+    assert.equal(checkRules(prompt,"1月2日 8時、1月3日 10時").date,"attention");
+    assert.equal(checkRules(prompt,"1月2日 8時").date,"attention");
+    assert.equal(checkRules(prompt,"1月2日 8時〜10時").date,"ok");
+  }
+  assert.equal(checkRules("1月2日 8時","1月2日 8時\n- 会場").date,"ok");
+  assert.equal(checkRules("1月2日 午後 8時","1月2日 8時").date,"attention");
+  assert.equal(checkRules("1月2日 午後　8時","1月2日 20:00").date,"ok");
+  assert.equal(checkRules("1月2日 午後 8時～10時","1月2日 20:00〜22:00").date,"ok");
+  assert.equal(checkRules("1月2日 午前 12時","1月2日 0時").date,"ok");
+  for(const note of ["1月2日 8時〜未定","1月2日 午後 25時","1月2日 8:30〜99:99","1月2日 午後 未定"]) {
+    assert.equal(checkRules(note,"1月2日 8:30").date,"unchecked",note);
+  }
+});
