@@ -2,7 +2,7 @@
 
 import Link from "next/link"
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
-import { CheckCircle2, ChevronDown, ChevronRight, Clock3, Diamond } from "lucide-react"
+import { CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Clock3, Diamond } from "lucide-react"
 import { ProjectListHeader } from "@/components/projects/ProjectListHeader"
 import { TaskStatusBadge } from "@/components/tasks/TaskStatusBadge"
 import { ApiException, readFreshBrowserSessionUserId } from "@/lib/api/client"
@@ -35,7 +35,6 @@ export function ProjectTimelineClient() {
   const [range, setRange] = useState<TimelineRange>("2w")
   const [anchor, setAnchor] = useState(() => new Date())
   const [today, setToday] = useState(() => new Date())
-  const [todayRequest, setTodayRequest] = useState(0)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [saveIssue, setSaveIssue] = useState<"offline" | "pending" | "unchecked" | "unavailable" | "failed" | null>(null)
@@ -202,16 +201,36 @@ export function ProjectTimelineClient() {
   return <div className="mx-auto w-full min-w-0 max-w-[1280px] px-4 py-4 [overflow-wrap:anywhere] md:px-8 md:py-6">
     <ProjectListHeader count={projects.length} view="timeline" />
     <p className="mt-4 text-sm leading-6 text-text-secondary">プロジェクトをまたぐ締切を見渡して、期限を調整できます。</p>
-    <div aria-label="プロジェクトの状態で絞り込み" className="mt-4 flex flex-wrap gap-2" role="group">
-      {FILTERS.map(({ id, label }) => <button aria-label={`${label} ${counts[id]}件`} aria-pressed={filter === id} className={`${CONTROL} ${filter === id ? "border-brand/40 bg-sidebar-active text-brand" : ""}`} key={id} onClick={() => setFilter(id)} type="button">{label}<span aria-hidden className="text-xs tabular-nums">{counts[id]}</span></button>)}
-    </div>
-    <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-      <div aria-label="タイムラインの表示範囲" className="flex gap-1" role="group">{RANGES.map(({ id, label }) => <button aria-pressed={range === id} className={`${CONTROL} ${range === id ? "border-brand/40 bg-sidebar-active text-brand" : ""}`} key={id} onClick={() => setRange(id)} type="button">{label}</button>)}</div>
+    <div className="mt-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+      <div aria-label="プロジェクトの状態で絞り込み" className="flex flex-wrap gap-2" role="group">
+        {FILTERS.map(({ id, label }) => <button aria-label={`${label} ${counts[id]}件`} aria-pressed={filter === id} className={`${CONTROL} ${filter === id ? "border-brand/40 bg-sidebar-active text-brand" : ""}`} key={id} onClick={() => setFilter(id)} type="button">{label}<span aria-hidden className="text-xs tabular-nums">{counts[id]}</span></button>)}
+      </div>
       <label className="flex min-h-11 cursor-pointer items-center gap-2 text-sm text-text-secondary"><input checked={showCompleted} className="h-5 w-5 accent-brand" onChange={event => setShowCompleted(event.target.checked)} type="checkbox" />完了したタスクを表示</label>
     </div>
-    <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-      <p aria-live="polite" className="text-sm tabular-nums text-text-secondary">{formatOverviewDate(period.start.toISOString())}〜{formatOverviewDate(period.days.at(-1)!.toISOString())}</p>
-      <div className="flex gap-1"><button className={CONTROL} onClick={() => setAnchor(shiftTimeline(period.start, range, -1))} type="button">前へ</button><button className={CONTROL} onClick={() => { const now = new Date(); setAnchor(now); setToday(now); setTodayRequest(n => n + 1) }} type="button">今日</button><button className={CONTROL} onClick={() => setAnchor(shiftTimeline(period.start, range, 1))} type="button">次へ</button></div>
+    <div className="mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+      <p aria-live="polite" className="text-sm font-medium tabular-nums text-text-primary">{formatOverviewDate(period.start.toISOString())}〜{formatOverviewDate(period.days.at(-1)!.toISOString())}</p>
+      <div className="flex w-full flex-wrap items-center justify-between gap-2 sm:w-auto sm:gap-3">
+        <div className="flex gap-1">
+          <button className={CONTROL} onClick={() => setAnchor(shiftTimeline(period.start, range, -1))} type="button">
+            <ChevronLeft aria-hidden className="size-4" /><span className="sr-only">前へ</span>
+          </button>
+          <button className={CONTROL} onClick={() => { const now = new Date(); setAnchor(now); setToday(now) }} type="button">今日</button>
+          <button className={CONTROL} onClick={() => setAnchor(shiftTimeline(period.start, range, 1))} type="button">
+            <ChevronRight aria-hidden className="size-4" /><span className="sr-only">次へ</span>
+          </button>
+        </div>
+        <div className="relative shrink-0">
+          <select
+            aria-label="タイムラインの表示範囲"
+            className="h-11 w-28 cursor-pointer appearance-none rounded-lg border border-border-default bg-card pl-3 pr-9 text-base font-medium text-text-primary hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand md:text-sm"
+            onChange={event => setRange(event.currentTarget.value as TimelineRange)}
+            value={range}
+          >
+            {RANGES.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+          </select>
+          <ChevronDown aria-hidden className="pointer-events-none absolute right-3 top-1/2 size-4 -translate-y-1/2 text-text-secondary" />
+        </div>
+      </div>
     </div>
     {listAlert && <p role="alert" aria-live="assertive" className="mt-4 rounded-lg border border-status-failed/30 bg-status-failed/10 p-4 text-sm text-status-failed">{listAlert}</p>}
     {loading && <p className="mt-4 rounded-lg border border-border-default bg-card p-4 text-sm text-text-secondary" role="status">タイムラインを読み込んでいます…</p>}
@@ -226,7 +245,7 @@ export function ProjectTimelineClient() {
           {(!data.truncated || unscheduled.length > 0) && "期限未設定のタスクから期限を設定できます。"}
         </p>}
         {visible.length > 0 && <>
-          <TimelineDesktop truncated={data.truncated} todayRequest={todayRequest} projects={visible} tasks={dated} window={period} today={today} concentrations={concentrations} onSelect={select} />
+          <TimelineDesktop truncated={data.truncated} anchor={anchor} projects={visible} tasks={dated} window={period} today={today} concentrations={concentrations} onSelect={select} />
           <div aria-label="週ごとのタイムライン" className="mt-4 space-y-5 md:hidden">{mobileTimelineGroups(dated, period, today).map(group => <section aria-label={group.label} key={group.label}><h2 className={`mb-2 text-sm font-semibold ${group.label === "期限切れ" ? "text-status-failed" : "text-text-primary"}`}>{group.label}<span className="ml-2 text-xs tabular-nums text-text-muted">{group.tasks.length}件</span></h2><ul className="space-y-2">{group.tasks.map((task,index) => <li key={task.id}>{(index === 0 || scheduledDay(group.tasks[index-1]) !== scheduledDay(task)) && <Concentration count={concentrations.get(scheduledDay(task)!)} day={scheduledDay(task)!} />}<TimelineTaskButton task={task} project={visible.find(project => project.id === task.project_id)!} today={today} onSelect={select} /></li>)}</ul></section>)}</div>
         </>}
         <details className="mt-5 rounded-lg border border-border-default bg-card"><summary className="min-h-11 cursor-pointer rounded-lg px-4 py-3 text-sm font-medium text-text-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand">期限未設定（{data.truncated && "取得した範囲で"}{unscheduled.length}件）</summary><div className="space-y-4 px-3 pb-3">{!unscheduled.length && <p className="py-2 text-sm text-text-muted">{data.truncated ? "取得した範囲では、表示対象の期限未設定のタスクはありません。" : "期限未設定のタスクはありません。"}</p>}{visible.map(project => { const items = unscheduled.filter(task => task.project_id === project.id); return items.length ? <section key={project.id}><Link className="inline-flex min-h-11 items-center text-sm font-medium text-text-primary underline focus-visible:ring-2 focus-visible:ring-brand" href={projectPath(project.id)}>{project.name}</Link><ul className="space-y-2">{items.map(task => <li key={task.id}><TimelineTaskButton task={task} project={project} today={today} onSelect={select} /></li>)}</ul></section> : null })}</div></details>
@@ -250,25 +269,24 @@ function TimelineTaskButton({ task, project, today, onSelect }: { task: ProjectT
   return <button className="w-full min-w-0 rounded-lg border border-border-default bg-card p-3 text-left hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand" data-task-id={task.id} onClick={() => onSelect(task)} type="button"><span className="flex items-start gap-2"><span className="mt-1"><TaskIcon task={task} today={today} /></span><span className="min-w-0 flex-1"><span className={`block break-words text-sm font-medium ${task.status === "approved" ? "text-text-muted line-through" : "text-text-primary"}`}>{task.title}</span><span className="mt-2 flex flex-wrap items-center gap-2"><span className="max-w-full break-words rounded-md bg-secondary px-2 py-1 text-xs text-text-secondary">{project.name}</span><span className={`text-xs ${taskTone(task,today)}`}>{isOverdue(task,today) && "期限切れ · "}{task.scheduled_at ? formatOverviewDate(task.scheduled_at) : "期限未設定"}</span><TaskStatusBadge option={task.status_option} status={task.status} /></span></span></span></button>
 }
 
-type DesktopProps = { truncated: boolean; todayRequest: number; projects: ProjectTimelineProject[]; tasks: ProjectTimelineTask[]; window: ReturnType<typeof timelineWindow>; today: Date; concentrations: Map<string, number>; onSelect: (task: ProjectTimelineTask) => void }
+type DesktopProps = { truncated: boolean; anchor: Date; projects: ProjectTimelineProject[]; tasks: ProjectTimelineTask[]; window: ReturnType<typeof timelineWindow>; today: Date; concentrations: Map<string, number>; onSelect: (task: ProjectTimelineTask) => void }
 const DAY_WIDTH = 44
 const LEFT_WIDTH = 224
-function TimelineDesktop({ truncated, todayRequest, projects, tasks, window, today, concentrations, onSelect }: DesktopProps) {
+function TimelineDesktop({ truncated, anchor, projects, tasks, window, today, concentrations, onSelect }: DesktopProps) {
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
   const width = window.days.length * DAY_WIDTH
   const startKey = dayKey(window.start), endKey = dayKey(window.end)
   const positions = new Map(window.days.map((date,index) => [dayKey(date),index * DAY_WIDTH]))
   const todayX = positions.get(dayKey(today))
+  const anchorX = positions.get(dayKey(anchor))
   const grid = useRef<HTMLDivElement>(null)
-  const handledTodayRequest = useRef(0)
   useLayoutEffect(() => {
     const region = grid.current
-    if (!region || todayRequest === handledTodayRequest.current || todayX === undefined) return
-    handledTodayRequest.current = todayRequest
+    if (!region || anchorX === undefined) return
     // Only the date columns scroll. The sticky project column covers the left edge.
     const visibleWidth = region.clientWidth - LEFT_WIDTH
-    if (visibleWidth > 0) region.scrollLeft = Math.max(0, todayX + (DAY_WIDTH - visibleWidth) / 2)
-  }, [todayRequest, todayX])
+    if (visibleWidth > 0) region.scrollLeft = Math.max(0, anchorX + (DAY_WIDTH - visibleWidth) / 2)
+  }, [anchor, anchorX, width])
   const inRange = (task: ProjectTimelineTask) => { const key = scheduledDay(task)!; return key >= startKey && key < endKey }
   return <div ref={grid} aria-label="横軸タイムライン" className="mt-4 hidden max-h-[65vh] min-w-0 overflow-auto overscroll-contain rounded-lg border border-border-default focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand md:block" role="region" tabIndex={0}>
     <div style={{ minWidth: width + LEFT_WIDTH, width: "100%" }}>

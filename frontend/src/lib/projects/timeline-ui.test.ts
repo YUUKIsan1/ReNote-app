@@ -750,23 +750,65 @@ for (const timing of ["before", "after"]) {
   })
 }
 
-test("Today repositions the three-month grid even when the period is unchanged", async t => {
+const rangeSelect = f => f.container.querySelector('select[aria-label="タイムラインの表示範囲"]')
+async function selectRange(f, value) {
+  const select = rangeSelect(f)
+  assert.ok(select)
+  await act(async () => {
+    select.value = value
+    select.dispatchEvent(new win.Event("change", { bubbles: true }))
+  })
+}
+
+test("range dropdown changes the displayed days without resetting filters or fetching again", async t => {
+  const f = await fixture(t)
+  const select = rangeSelect(f)
+  assert.ok(select)
+  assert.equal(select.value, "2w")
+  assert.deepEqual([...select.options].map(option => [option.value, option.textContent]), [
+    ["2w", "2週間"], ["1m", "1か月"], ["3m", "3か月"],
+  ])
+  await f.click('button[aria-label="すべて 3件"]')
+  await f.click('input[type="checkbox"]')
+  const calls = f.state.calls.length
+  for (const [value, min, max] of [["1m", 28, 31], ["3m", 89, 92], ["2w", 14, 14]]) {
+    await selectRange(f, value)
+    const days = f.container.querySelector('[aria-current="date"]').parentElement.children.length
+    assert.ok(days >= min && days <= max, `${value}: ${days} days`)
+    assert.equal(pressed(f).getAttribute("aria-label"), "すべて 3件")
+    assert.equal(f.container.querySelector('input[type="checkbox"]').checked, true)
+    assert.equal(f.state.calls.length, calls)
+  }
+})
+
+test("changing range and returning to Today bring the anchor into view without resetting manual scroll on filtering", async t => {
   const f = await fixture(t)
   const clickText = async text => {
     const button = [...f.container.querySelectorAll("button")].find(el => el.textContent === text)
     await act(async () => button.click())
   }
-  await clickText("3か月")
   const grid = f.container.querySelector('[aria-label="横軸タイムライン"]')
   Object.defineProperty(grid, "clientWidth", { value: 1000, configurable: true })
-  for (const changePeriod of [false, true, false]) {
-    if (changePeriod) await clickText("次へ")
-    grid.scrollLeft = 2900
-    await clickText("今日")
+  const assertTodayVisible = () => {
     const column = grid.querySelector('[aria-current="date"]')
     assert.ok(column)
     const index = [...column.parentElement.children].indexOf(column)
     const left = 224 + index * 44 - grid.scrollLeft
     assert.ok(left >= 224 && left + 44 <= grid.clientWidth)
+  }
+  grid.scrollLeft = 600
+  await selectRange(f, "3m")
+  assertTodayVisible()
+  grid.scrollLeft = 2900
+  await f.click('input[type="checkbox"]')
+  assert.equal(grid.scrollLeft, 2900)
+  await clickText("次へ")
+  assert.equal(grid.scrollLeft, 0)
+  assert.equal(grid.querySelector('[aria-current="date"]'), null)
+  for (let i = 0; i < 2; i++) {
+    grid.scrollLeft = 2900
+    await clickText("今日")
+    assertTodayVisible()
+    assert.equal(rangeSelect(f).value, "3m")
   }
 })
