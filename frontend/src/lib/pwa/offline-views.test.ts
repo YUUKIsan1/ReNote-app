@@ -320,7 +320,9 @@ test("memo POST search updates protection without replacing or extending existin
   assert.deepEqual(await listOutbox(owner), [])
 })
 
-test("a concurrent page preserves the protected label, and a later unlocked read is owner-scoped", async () => {
+test("a concurrent page preserves the protected label, and a later unlocked read is owner-scoped", async t => {
+  let now = Date.now()
+  t.mock.method(Date, "now", () => now)
   const path = "/api/v1/memos?scope=quick"
   const old = { id: "7", memo_text: "old private text", status: "stored" }
   await remember(owner, path, { memos: [old] })
@@ -332,7 +334,13 @@ test("a concurrent page preserves the protected label, and a later unlocked read
   assert.deepEqual(late, [])
   assert.equal((await readViews(owner, "memos")).results[0]?.protection_label, "label")
   assert.equal((await readViews(other, "memos")).results[0]?.memo_text, "old private text")
-  await remember(owner, path, { memos: [{ ...old, memo_text: "confirmed" }] }, "GET", Date.now() + 1)
+  // A read in the same millisecond as protection is still ambiguous.
+  const unlocked = { memos: [{ ...old, memo_text: "confirmed" }] }
+  assert.deepEqual(await remember(owner, path, unlocked), [])
+  assert.equal((await readViews(owner, "memos")).results[0]?.protection_label, "label")
+  // Advance both the request start and the cache write past the guard.
+  now += 1
+  await remember(owner, path, unlocked)
   assert.equal((await readViews(owner, "memos")).results[0]?.memo_text, "confirmed")
   await clearOutboxForUser(owner)
   assert.doesNotMatch(await rawCache(), /fixture-a/)
