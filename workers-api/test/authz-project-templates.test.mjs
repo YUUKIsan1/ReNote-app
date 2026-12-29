@@ -217,9 +217,15 @@ test("project templates enforce ownership, anonymous projection and atomic cloni
   await call(null,"GET",path,200);
   const orphan = "/project-templates/"+saved.public_slug;
   assert.equal((await call(owner,"GET","/project-templates",200))[0].public_slug,saved.public_slug);
+  assert.deepEqual(await call(other,"GET","/project-templates",200), []);
+  await call(member,"PATCH",orphan,404,{is_published:false});
   await call(other,"DELETE",orphan,404);
+  await call(null,"GET",path,200);
   await call(owner,"PATCH",orphan,200,{is_published:false});
+  await call(null,"GET",path,404);
+  await call(member,"POST",clone,404);
   await call(owner,"DELETE",orphan,200);
+  assert.deepEqual(await call(owner,"GET","/project-templates",200), []);
   await call(null,"GET",path,404);
   assert.equal((await query("SELECT id FROM projects WHERE id=$1",[id])).length,1);
   const another = await call(owner,"PUT",`/projects/${second}/template`,200,{title:"account",publish:true,ai_prompts:input.ai_prompts});

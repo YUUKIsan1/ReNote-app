@@ -610,7 +610,10 @@ export class PostgresProjectReader implements ProjectReader {
   }
 
   async timeline() {
-    const projects = await this.client.query(`SELECT p.id, p.name, p.completed_at AT TIME ZONE 'UTC' AS completed_at,
+    // A missing completion column uses the list's legacy task counts. An explicit NULL means active.
+    const projects = await this.client.query(`SELECT p.id, p.name,
+      to_jsonb(p) ? 'completed_at' AS has_completed_at,
+      (to_jsonb(p)->>'completed_at')::timestamp AT TIME ZONE 'UTC' AS completed_at,
       CASE WHEN p.user_id = $1 THEN 'owner' ELSE 'editor' END AS role,
       count(t.id) AS total_task_count,
       count(t.id) FILTER (WHERE t.status = 'approved') AS completed_task_count,
@@ -633,7 +636,8 @@ export class PostgresProjectReader implements ProjectReader {
       ) ORDER BY t.scheduled_at ASC NULLS LAST, t.id ASC LIMIT $2`, [this.userId, limit + 1]);
     return {
       projects: projects.rows.map(row => ({
-        id: String(row.id), name: row.name, role: row.role, completed_at: iso(row.completed_at),
+        id: String(row.id), name: row.name, role: row.role,
+        ...(row.has_completed_at ? { completed_at: iso(row.completed_at) } : {}),
         total_task_count: Number(row.total_task_count), completed_task_count: Number(row.completed_task_count),
       })),
       tasks: tasks.rows.slice(0, limit).map(row => ({

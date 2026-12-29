@@ -35,7 +35,7 @@ export type ManagedTemplate = TemplateContent & {
   is_listed: boolean
   clone_count: number
 }
-export type DetachedTemplate = Pick<ManagedTemplate, "title" | "public_slug" | "is_published" | "is_listed" | "clone_count">
+export type TemplateSummary = Pick<ManagedTemplate, "title" | "public_slug" | "is_published" | "is_listed" | "clone_count">
 export type Candidates = {
   tasks: { id: string; title: string; description: string; selected?: boolean }[]
   documents: {
@@ -71,8 +71,8 @@ export function publishTemplate(id: string, selection: Selection, version: strin
   })
 }
 
-export function fetchDetachedTemplates() {
-  return apiFetch<DetachedTemplate[]>("/api/v1/project-templates", { cache: "no-store" })
+export function fetchDetachedTemplates(owner: string, signal: AbortSignal) {
+  return apiFetchForOwner<TemplateSummary[]>("/api/v1/project-templates", owner, { cache: "no-store", signal })
 }
 
 export function unlistTemplate(id: string) {
@@ -81,17 +81,19 @@ export function unlistTemplate(id: string) {
   })
 }
 
-export function changeVisibility(id: string | null, slug: string, publish: boolean) {
+type TemplateTarget = { projectId: string } | { owner: string; slug: string }
+
+export function changeVisibility(target: TemplateTarget, publish: boolean) {
   const body = JSON.stringify({ is_published: publish })
-  return id
-    ? apiFetch<ManagedTemplate>(`/api/v1/projects/${id}/template`, { method: "PATCH", body, cache: "no-store" })
-    : apiFetch<ManagedTemplate>(`/api/v1/project-templates/${slug}`, { method: "PATCH", body, cache: "no-store" })
+  return "projectId" in target
+    ? apiFetch<ManagedTemplate>(`/api/v1/projects/${target.projectId}/template`, { method: "PATCH", body, cache: "no-store" })
+    : apiFetchForOwner<ManagedTemplate>(`/api/v1/project-templates/${target.slug}`, target.owner, { method: "PATCH", body, cache: "no-store" })
 }
 
-export function deleteTemplate(id: string | null, slug: string) {
-  return id
-    ? apiFetch(`/api/v1/projects/${id}/template`, { method: "DELETE" })
-    : apiFetch(`/api/v1/project-templates/${slug}`, { method: "DELETE" })
+export function deleteTemplate(target: TemplateTarget) {
+  return "projectId" in target
+    ? apiFetch(`/api/v1/projects/${target.projectId}/template`, { method: "DELETE" })
+    : apiFetchForOwner(`/api/v1/project-templates/${target.slug}`, target.owner, { method: "DELETE" })
 }
 
 export function cloneTemplate(slug: string, owner: string, key: string) {

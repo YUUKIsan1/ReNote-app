@@ -15,7 +15,10 @@ const dir = mkdtempSync(join(tmpdir(), "project-delete-navigation-"))
 const mocks: Record<string, string> = {
   "@heroui/react/button": `import React from 'react';export const Button=({onPress,isDisabled,children,...props})=>React.createElement('button',{...props,disabled:isDisabled,onClick:onPress},children);`,
   "@heroui/react/modal": `export const Modal=()=>null;`,
-  "@/components/common/ConfirmDialogProvider": `export const useConfirmDialog=()=>async()=>globalThis.__projectDelete.confirm;`,
+  "@/components/common/ConfirmDialogProvider": `export const useConfirmDialog=()=>async({description})=>{
+    globalThis.__projectDelete.description=description
+    return globalThis.__projectDelete.confirm
+  }`,
   "@/lib/api/client": `export class ApiException extends Error{constructor(status,error){super(error.message);this.status=status;this.error=error}};export const apiFetch=(path,init)=>globalThis.__projectDelete.api(path,init);export const apiFetchForOwner=(path,owner,init)=>{if(owner!==globalThis.__projectDelete.owner)throw new ApiException(0,{code:"session_mismatch",message:"account changed"});return apiFetch(path,init)};export const readFreshBrowserSessionUserId=async()=>globalThis.__projectDelete.owner;export const readPersistedBrowserSessionUserId=readFreshBrowserSessionUserId;export const isSessionMismatchError=e=>e?.error?.code==="session_mismatch";export const userFacingApiError=e=>e.message;`,
   "@/lib/api/projects": `export const updateProject=()=>{};export const deleteProject=()=>globalThis.__projectDelete.remove();`,
 }
@@ -38,7 +41,7 @@ after(() => { stop(); win.happyDOM.close(); rmSync(dir, { recursive: true, force
 
 for (const status of [204, 404, 403, 503]) {
   test(`Project DELETE ${status}: ${status === 204 || status === 404 ? "fresh list navigation" : "retain detail and show error"}`, async () => {
-    const state = { confirm: true, calls: 0, paths: [] as string[], remove: async () => {
+    const state = { confirm: true, description: "", calls: 0, paths: [] as string[], remove: async () => {
       state.calls++
       if (status !== 204) throw new ApiException(status, { code: "test_error", message: "削除できませんでした" })
     } }
@@ -54,6 +57,7 @@ for (const status of [204, 404, 403, 503]) {
       state.confirm = false
       await act(async () => button.click())
       assert.equal(state.calls, 0, "cancel must not send DELETE")
+      assert.match(state.description, /テンプレート.*削除後も.*設定.*アカウント.*公開を停止/)
       state.confirm = true
       await act(async () => button.click())
       assert.equal(state.calls, 1)

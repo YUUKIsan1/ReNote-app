@@ -1,7 +1,6 @@
 "use client"
 
 import Link from "next/link"
-import { useSearchParams } from "next/navigation"
 import { useState } from "react"
 import { CalendarDays, CheckCircle2, ChevronRight } from "lucide-react"
 import { formatOverviewDate, projectOverviewProgress, projectOverviewStatusLabel } from "@/lib/projects/overview-summary"
@@ -13,16 +12,14 @@ const CONTROL = "inline-flex min-h-11 min-w-11 items-center justify-center gap-2
 const FILTERS = [{ id: "all", label: "すべて" }, { id: "active", label: "進行中" }, { id: "complete", label: "完了" }] as const
 
 export function ProjectListClient({ initialProjects }: { initialProjects: ProjectListItem[] }) {
-  const params = useSearchParams()
-  const board = params.get("view") === "board"
   const [filter, setFilter] = useState<(typeof FILTERS)[number]["id"]>("all")
   const active: ProjectListItem[] = []
   const complete: ProjectListItem[] = []
-  const unavailable: ProjectListItem[] = []
+  let hasUnavailable = false
   for (const project of initialProjects) {
     const progress = projectListTaskProgress(project)
     const status = projectOverviewStatusLabel(progress, project.completed_at)
-    if (!status) unavailable.push(project)
+    if (!status) hasUnavailable = true
     else if (status === "完了") complete.push(project)
     else active.push(project)
   }
@@ -30,31 +27,18 @@ export function ProjectListClient({ initialProjects }: { initialProjects: Projec
   const visible = filter === "all" ? initialProjects : filter === "active" ? active : complete
 
   return <div className="mx-auto w-full min-w-0 max-w-[1120px] px-4 py-4 [overflow-wrap:anywhere] md:px-8 md:py-6">
-    <ProjectListHeader count={initialProjects.length} view={board ? "board" : "list"} />
+    <ProjectListHeader count={initialProjects.length} view="list" />
     <div aria-label="プロジェクトの状態で絞り込み" className="mt-4 flex flex-wrap gap-2" role="group">
       {FILTERS.map(({ id, label }) => <button aria-label={`${label} ${counts[id]}件`} aria-pressed={filter === id} className={`${CONTROL} gap-1.5 border ${filter === id ? "border-brand/40 bg-sidebar-active text-brand" : "border-border-default text-text-secondary hover:bg-hover"}`} key={id} onClick={() => setFilter(id)} type="button">{label}<span aria-hidden className="text-xs tabular-nums">{counts[id]}</span></button>)}
     </div>
-    {filter === "all" && unavailable.length > 0 && <div className="mt-4 space-y-3">
-      <p className="text-sm text-text-secondary">進捗情報を表示できないプロジェクトがあります。名前から開けます。「進行中」「完了」の件数には含めていません。</p>
-      {board && <ProjectCards projects={unavailable} label="進捗情報のないプロジェクト" />}
-    </div>}
-    {board ? (
-      <div aria-label="プロジェクトボード" className="mt-4 flex gap-4 overflow-x-auto overscroll-x-contain rounded-lg pb-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand" role="region" tabIndex={0}>
-        {["進行中", "完了"].map((status) => {
-          const projects = status === "完了" ? (filter === "active" ? [] : complete) : (filter === "complete" ? [] : active)
-          return <section aria-label={status} className="w-72 shrink-0 md:min-w-0 md:flex-1" key={status}>
-            <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-text-primary">{status}<span className="text-xs tabular-nums text-text-secondary">{projects.length}</span></h2>
-            <ProjectCards projects={projects} label={`${status}のプロジェクト`} />
-          </section>
-        })}
-      </div>
-    ) : initialProjects.length === 0 ? <p className="mt-6 rounded-lg border border-border-default bg-card p-4 text-sm leading-6 text-text-secondary">プロジェクトはまだありません。「新規作成」から、タスクとドキュメントをまとめる場所を作れます。</p> : <div className="mt-4"><ProjectCards projects={visible} label="プロジェクト一覧" /></div>}
+    {filter === "all" && hasUnavailable && <p className="mt-4 text-sm text-text-secondary">進捗情報を表示できないプロジェクトがあります。名前から開けます。「進行中」「完了」の件数には含めていません。</p>}
+    {initialProjects.length === 0 ? <p className="mt-6 rounded-lg border border-border-default bg-card p-4 text-sm leading-6 text-text-secondary">プロジェクトはまだありません。「新規作成」から、タスクとドキュメントをまとめる場所を作れます。</p> : <div className="mt-4"><ProjectCards projects={visible} /></div>}
   </div>
 }
 
-function ProjectCards({ projects, label }: { projects: ProjectListItem[]; label: string }) {
+function ProjectCards({ projects }: { projects: ProjectListItem[] }) {
   if (!projects.length) return <p className="rounded-lg border border-border-default p-4 text-sm text-text-muted">該当するプロジェクトはありません。</p>
-  return <ul aria-label={label} className="space-y-3">{projects.map((project) => <li key={project.id}><ProjectCard project={project} /></li>)}</ul>
+  return <ul aria-label="プロジェクト一覧" className="space-y-3">{projects.map((project) => <li key={project.id}><ProjectCard project={project} /></li>)}</ul>
 }
 function ProjectCard({ project }: { project: ProjectListItem }) {
   const tasks = projectListTaskProgress(project)

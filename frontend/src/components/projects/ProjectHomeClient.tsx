@@ -5,7 +5,6 @@ import { useSearchParams } from "next/navigation"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { ProjectTimelineClient } from "@/components/projects/ProjectTimelineClient"
 import { ProjectListClient } from "@/components/projects/ProjectListClient"
-import { DetachedTemplates } from "@/components/templates/TemplateControls"
 import { ProjectEmptyState } from "@/components/projects/ProjectEmptyState"
 import { fetchProjects } from "@/lib/api/projects"
 import { PROJECTS_CHANGED_EVENT } from "@/lib/projects/events"
@@ -110,8 +109,5 @@ export function ProjectHomeClient() {
     )
   }
 
-  return <>
-    <ProjectListClient initialProjects={projects} />
-    <DetachedTemplates />
-  </>
+  return <ProjectListClient initialProjects={projects} />
 }

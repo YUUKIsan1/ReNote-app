@@ -67,16 +67,19 @@ const sampleTask=(id,status="pending",scheduled_at=new Date(2026,11,28,16,45).to
 const pressed=f=>f.container.querySelector('[aria-label="プロジェクトの状態で絞り込み"] [aria-pressed="true"]')
 const panel=f=>f.container.querySelector('[role="dialog"]')
 
-test("timeline link and direct view use active default without changing list/board defaults", async t=>{
-  const f=await fixture(t)
+test("timeline link and direct view show active projects with deadlines even without completed_at", async t=>{
+  const f=await fixture(t,s=>{s.tasks=[sampleTask("1")]})
+  assert.deepEqual([...f.container.querySelectorAll('nav a')].map(a=>a.textContent),["リスト","タイムライン"])
   assert.equal(f.container.querySelector('nav a[aria-current="page"]').textContent,"タイムライン")
   assert.equal(pressed(f).getAttribute("aria-label"),"進行中 2件")
   assert.equal(f.state.calls[0].path,"/api/v1/projects/timeline")
   await f.navigate("/projects?view=list")
   assert.equal(pressed(f).getAttribute("aria-label"),"すべて 3件")
   assert.ok(f.container.querySelector('nav a[href="/projects?view=timeline"]'))
-  await f.navigate("/projects?view=board")
-  assert.ok(f.container.querySelector('[aria-label="プロジェクトボード"]'))
+  await f.click('nav a[href="/projects?view=timeline"]')
+  assert.equal(f.state.calls.at(-1).path,"/api/v1/projects/timeline")
+  assert.ok(f.container.querySelector('[data-task-id="1"]'))
+  assert.equal(f.container.querySelector('nav a[href="/projects?view=board"]'),null)
 })
 
 test("completed toggle, concentration, unscheduled Tasks and unavailable Project names", async t=>{
