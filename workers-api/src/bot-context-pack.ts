@@ -1,3 +1,4 @@
+import { stripReferenceLines } from "../../shared/bot-references.ts";
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import { AuthenticationError } from "./auth.ts";
@@ -25,7 +26,7 @@ type Hit = {
 
 function termsFor(text: string): string[] {
   // Keep Japanese compounds even when there are no spaces around particles.
-  const parts = text.replace(/^参考資料：.*$/gm, "").match(/[\p{Script=Han}々]+|[\p{Script=Katakana}ー]+|[\p{Script=Hiragana}]{3,}|[\p{Script=Latin}\p{N}%_\\]+/gu) ?? [];
+  const parts = stripReferenceLines(text).match(/[\p{Script=Han}々]+|[\p{Script=Katakana}ー]+|[\p{Script=Hiragana}]{3,}|[\p{Script=Latin}\p{N}%_\\]+/gu) ?? [];
   return [...new Set(parts.filter(s => s.length <= 100 && !/^(ください|してください|について|します)$/.test(s)))].slice(0, 8);
 }
 
@@ -69,7 +70,7 @@ export function buildContextPack(rows: Hit[], terms: string[], input: Input) {
 // Re-evaluate the complete boundary in the same snapshot as the excerpts.
 // Caller IDs can narrow a task lookup, never extend a stored request.
 const anchor = `
-  SELECT r.id AS request_id, r.operation, r.instruction, r.context_document_ids,
+  SELECT r.id AS request_id, r.operation, r.instruction, r.reference_document_ids,
     t.id AS task_id, t.source_memo_id, d.id AS document_id, coalesce(t.title,d.title) AS title,
     coalesce(t.project_id,d.project_id) AS project_id, parent.result_id AS previous_id
   FROM (SELECT $1::bigint AS owner_id) actor
@@ -95,11 +96,13 @@ const anchor = `
     AND (coalesce(t.project_id,d.project_id) IS NULL OR EXISTS (
       SELECT 1 FROM projects p WHERE p.id=coalesce(t.project_id,d.project_id) AND p.user_id=actor.owner_id))`;
 
-// Before direct task links, the only record of a returned draft was the completed request.
+// A pre-link draft is eligible only at the exact version written by the request.
+// Unlinking updates the row even if the user has not edited the text yet.
 const linkedDraft = `(d.source_task_id=a.task_id OR (d.source_task_id IS NULL AND EXISTS (
   SELECT 1 FROM bot_requests old WHERE old.user_id=d.user_id AND old.source_task_id=a.task_id
     AND old.project_id IS NOT DISTINCT FROM a.project_id AND old.operation='create_document_draft'
-    AND old.state='completed' AND old.result_id=d.id)))`;
+    AND old.state='completed' AND old.result_id=d.id
+    AND old.result_version=d.xmin::text||':'||to_char(d.updated_at,'YYYY-MM-DD"T"HH24:MI:SS.US')||'Z')))`;
 
 // Equality intentionally does not group every unassigned record into a single space.
 const materials = `
@@ -114,16 +117,18 @@ const materials = `
       WHEN style THEN 'スタイルノート' WHEN linked THEN '同じタスク' ELSE '文字の一致' END
   FROM (
     SELECT d.id,d.updated_at,d.title,d.publication_status,${documentSearchBody("d.")} AS body,
-      d.id=a.document_id AS source, ${linkedDraft} AS linked,
-      d.id=ANY(a.context_document_ids) AS attached,
-      d.id=a.previous_id AND d.project_id IS NOT DISTINCT FROM a.project_id AS previous,
+      d.id=a.document_id AS source, rel.linked,
+      d.id=ANY(a.reference_document_ids) AS attached,
+      d.id=a.previous_id AND d.project_id IS NOT DISTINCT FROM a.project_id
+        AND (a.task_id IS NULL OR rel.linked) AS previous,
       d.id=s.style_document_id AS style
     FROM documents d LEFT JOIN bot_style_settings s ON s.user_id=d.user_id
+    CROSS JOIN LATERAL (SELECT ${linkedDraft} AS linked) rel
     WHERE d.user_id=$1 AND d.closed_at IS NULL AND NOT d.protection_enabled AND d.content_format='page'
       AND (d.project_id IS NULL OR EXISTS (SELECT 1 FROM projects p WHERE p.id=d.project_id AND p.user_id=$1))
-      AND (d.project_id=a.project_id OR d.id=ANY(a.context_document_ids)
+      AND (d.project_id=a.project_id OR d.id=ANY(a.reference_document_ids)
         OR (d.project_id IS NULL AND a.project_id IS NULL AND
-          (d.id=a.document_id OR ${linkedDraft} OR d.id=a.previous_id)))
+          (d.id=a.document_id OR rel.linked OR (a.task_id IS NULL AND d.id=a.previous_id))))
       AND ($7::boolean OR d.id IS DISTINCT FROM s.style_document_id)
   ) pages
   UNION ALL

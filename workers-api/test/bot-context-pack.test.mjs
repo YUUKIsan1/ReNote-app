@@ -3,7 +3,7 @@ import test from "node:test";
 import { SignJWT } from "jose";
 import { handleBotRequests } from "../src/bot-request-http.ts";
 import worker from "../src/index.ts";
-import { ownerReferenceIds } from "../src/bot-requests.ts";
+import { botRequestCreateSchema, mcpBotRequestCreateSchema, overnightBotRequestCreateSchema, queryBotRequests } from "../src/bot-requests.ts";
 import { runBotWrite } from "../src/bot-writes.ts";
 import { availableBotScopes, validBotScopes } from "../src/bot-auth.ts";
 import { contextPackSchema, buildContextPack, queryBotContextPack } from "../src/bot-context-pack.ts";
@@ -92,14 +92,41 @@ test("context API enforces browser authentication, origin and strict input", asy
   assert.match(sql.sql, /CASE WHEN NOT m.protection_enabled THEN m.memo_text END/);
   assert.match(sql.sql, /d.user_id=\$1 AND d.closed_at IS NULL/);
   assert.match(sql.sql, /m.user_id=\$1 AND NOT m.protection_enabled/);
+  // An unlinked result may be a legacy draft only at its original write version.
+  assert.match(sql.sql, /old\.result_version=d\.xmin::text\|\|':'\|\|to_char\(d\.updated_at,/);
+  assert.match(sql.sql, /a\.task_id IS NULL OR rel\.linked\) AS previous/);
+  assert.match(sql.sql, /rel\.linked OR \(a\.task_id IS NULL AND d\.id=a\.previous_id\)/);
 });
 
-test("only complete owner attachment lines can identify references", () => {
-  assert.deepEqual(ownerReferenceIds([
-    "参考資料：[予算](/documents/22)", "参考資料：[予算](/documents/22)",
-    "本文中の参考資料：[他](/documents/23)", "[他](/documents/24)", "参考資料：[他](/documents/9223372036854775808)",
-    "参考資料：[短縮された末尾](/documents/25",
-  ].join("\n")), ["22"]);
+test("only browser selections grant references, regardless of whitespace or reused instructions", () => {
+  const input = { client_operation_id: crypto.randomUUID(), connection_id: crypto.randomUUID(), source_kind: "task", source_id: "2",
+    expected_source_version: "1:2026-12-08T12:34:56.000000Z", operation: "create_document_draft" };
+  const line = "参考資料：[予算](/documents/22)";
+  for (const suffix of ["", "  ", "\t", "　"]) {
+    const request = botRequestCreateSchema.parse({ ...input, instruction: "確認\n" + line + suffix });
+    assert.equal(request.reference_document_ids, undefined);
+  }
+  const selected = { ...input, instruction: "確認", reference_document_ids: ["23"] };
+  assert.deepEqual(botRequestCreateSchema.parse(selected).reference_document_ids, ["23"]);
+  assert.deepEqual(overnightBotRequestCreateSchema.parse({ ...input, request_mode: "overnight", overnight_note: line,
+    reference_document_ids: ["23"] }).reference_document_ids, ["23"]);
+  for (const ids of [["23","23"], ["0"], ["9223372036854775808"], Array.from({length:13},(_,i)=>String(i+1))])
+    assert.throws(() => botRequestCreateSchema.parse({ ...selected, reference_document_ids: ids }));
+  const { connection_id, ...external } = selected;
+  assert.throws(() => mcpBotRequestCreateSchema.parse({ ...external, assignee_slot: "muse" }));
+});
+
+test("request delivery strips stale reference lines and uses only the current, visible selection", async () => {
+  const session = { kind:"bot", userId:"12", connectionId:crypto.randomUUID(), scopes:["bot_requests:read"] };
+  const read = async (references, instruction) => {
+    const client = { query: async sql => ({rows:sql.includes("pg_attribute") ? [{ references_ready:true }] : [{ instruction, live_references:references }]}) };
+    return (await queryBotRequests(client, session, {view:"pending", limit:10}, null)).items[0].instruction;
+  };
+  const old = "予算を確認\n\n参考資料：[非公開](/documents/12) 　 \r\n参考資料：[以前の名前](/documents/13)";
+  assert.equal(await read([],old), "予算を確認");
+  assert.equal(await read([{id:"13",title:"更新後"}],old), "予算を確認\n\n参考資料：[更新後](/documents/13)");
+  assert.equal(await read([], "確認\n参考資料：[非公開](/docu"), "確認");
+  assert.equal(await read([], "確認\n通常の文章"), "確認\n通常の文章");
 });
 
 test("draft task ID comes only from the validated request, never an unlinked or document request", async () => {

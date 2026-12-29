@@ -1,8 +1,9 @@
+import { stripReferenceLines } from "../../shared/bot-references.ts";
 import { z } from "zod";
 import type { PoolClient } from "pg";
 import {
   ASSIGNEE_LABELS, ASSIGNEE_SLOTS, BotRequestError, browser, conversationStorageReady, overnightStorageReady,
-  ownerReferenceIds, saveOwnerBotRequest, type OwnerRequestInput,
+  saveOwnerBotRequest, type OwnerRequestInput,
 } from "./bot-requests.ts";
 import { botDeadlineWindow, type BotDeadlinePolicy } from "./bot-request-deadlines.ts";
 import type { AuthenticatedSession } from "./types.ts";
@@ -128,7 +129,7 @@ export function redoInstruction(note: string, parent: string): string {
  * (same target, connection and assignee). Any failure rolls back both. Undo is client-side (delayed send).
  */
 export async function reviewBrowserBotRequest(client: Client, session: AuthenticatedSession, rawId: string, raw: unknown,
-  options: { context?: boolean; overnight: boolean; canNotify: (connectionId: string) => boolean; deadlinePolicy?: BotDeadlinePolicy }): Promise<ReviewResult> {
+  options: { overnight: boolean; canNotify: (connectionId: string) => boolean; deadlinePolicy?: BotDeadlinePolicy }): Promise<ReviewResult> {
   const requestId = z.uuid().parse(rawId).toLowerCase();
   const input = botReviewSchema.parse(raw);
   const completion: { value: { userId: string; taskId: string; projectId: string | null } | null } = { value: null };
@@ -137,7 +138,6 @@ export async function reviewBrowserBotRequest(client: Client, session: Authentic
     if (!storage.ready) throw new BotInboxUnavailableError();
     const found = await client.query(
       `SELECT r.id::text,r.state,r.operation,r.source_kind,coalesce(r.source_task_id,r.source_document_id)::text AS source_id,
-         ${options.context ? "r.context_document_ids," : ""}
          r.project_id::text,r.connection_id::text,r.instruction,(r.source_snapshot IS NOT NULL) AS had_snapshot,
          ${storage.assignee ? "r.assignee_slot" : "NULL::text AS assignee_slot"},
          (r.completed_at>clock_timestamp()-interval '${INBOX_DAYS} days') AS recent,
@@ -215,9 +215,9 @@ async function approveSourceTask(client: Client, userId: string, row: { source_i
 }
 
 async function saveRedoReply(client: Client, session: AuthenticatedSession, userId: string,
-  row: { id: string; source_kind: "task" | "document"; source_id: string; connection_id: string; instruction: string; context_document_ids?: string[]; had_snapshot: boolean; assignee_slot: string | null },
+  row: { id: string; source_kind: "task" | "document"; source_id: string; connection_id: string; instruction: string; had_snapshot: boolean; assignee_slot: string | null },
   note: string, operationId: string, assigneeStored: boolean,
-  options: { context?: boolean; overnight: boolean; canNotify: (connectionId: string) => boolean; deadlinePolicy?: BotDeadlinePolicy }) {
+  options: { overnight: boolean; canNotify: (connectionId: string) => boolean; deadlinePolicy?: BotDeadlinePolicy }) {
   const table = row.source_kind === "task" ? "tasks" : "documents";
   const source = await client.query(`SELECT ${VERSION("s")} AS version FROM ${table} s WHERE s.id=$1::bigint AND s.user_id=$2::bigint`, [row.source_id, userId]);
   if (!source.rows[0]) throw new BotRequestError("target_unavailable");
@@ -230,7 +230,7 @@ async function saveRedoReply(client: Client, session: AuthenticatedSession, user
     source_id: row.source_id,
     expected_source_version: source.rows[0].version,
     operation: "create_document_draft",
-    instruction: redoInstruction(note, row.instruction),
+    instruction: redoInstruction(note, stripReferenceLines(row.instruction)),
     include_source_text: row.had_snapshot,
     ...(row.had_snapshot && row.source_kind === "task" ? { include_task_body: true } : {}),
     reply_to_request_id: row.id,
@@ -238,8 +238,7 @@ async function saveRedoReply(client: Client, session: AuthenticatedSession, user
   };
   const slot = assigneeStored && row.assignee_slot && (ASSIGNEE_SLOTS as readonly string[]).includes(row.assignee_slot)
     ? row.assignee_slot as (typeof ASSIGNEE_SLOTS)[number] : null;
-  // A redo can truncate the copied instructions. Never promote untrusted links in the quoted text.
-  const references = ownerReferenceIds(input.instruction).filter(id => row.context_document_ids?.includes(id));
-  const saved = await saveOwnerBotRequest(client, { userId, subject: session.subject }, input, slot, null, true, canNotify, options.deadlinePolicy, references);
+  // A redo reuses the prompt, never the previous request's attachment permissions.
+  const saved = await saveOwnerBotRequest(client, { userId, subject: session.subject }, input, slot, null, true, canNotify, options.deadlinePolicy);
   return { id: saved.id, request_mode: saved.request_mode ?? (overnight ? "overnight" : "deadline"), due_at: saved.due_at ?? null };
 }

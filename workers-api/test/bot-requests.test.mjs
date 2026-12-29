@@ -148,7 +148,9 @@ test("received completed requests expose results, pending keeps its original sha
         { operation: "create_document_draft", result_id: null, result_status: "draft" },
       ];
       const client = { async query(sql, params) {
+        if (sql.includes("FROM pg_attribute")) return { rows: [{ ready:false, references_ready:true }] };
         assert.match(sql, /user_id=\$1::bigint AND connection_id=\$2::uuid/);
+        assert.match(sql, /NOT d.protection_enabled AND d.closed_at IS NULL/);
         assert.deepEqual(params.slice(0, 3), ["7", session.connectionId, view]);
         return { rows };
       } };

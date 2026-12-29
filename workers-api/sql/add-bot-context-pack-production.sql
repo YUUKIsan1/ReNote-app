@@ -9,21 +9,22 @@ ALTER TABLE public.bot_connections ADD CONSTRAINT bot_connections_scopes_check C
   AND scopes <@ ARRAY['tasks:read','resume:read','documents:draft:create','tasks:status:update','bot_requests:read',
     'documents:read','bot_requests:create','documents:append','context:read']::text[]);
 
--- Never infer owner approval from historical text. The requester FK may be cleared on deletion.
-ALTER TABLE public.bot_requests ADD COLUMN IF NOT EXISTS context_document_ids bigint[] NOT NULL DEFAULT '{}';
+-- Store explicit selections separately from older inferred IDs. Never import IDs from text.
+-- Apply before rolling out the request composer, including when context packs are off.
+ALTER TABLE public.bot_requests ADD COLUMN IF NOT EXISTS reference_document_ids bigint[] NOT NULL DEFAULT '{}';
 ALTER TABLE public.bot_requests DROP CONSTRAINT IF EXISTS bot_requests_context_documents_check;
 ALTER TABLE public.bot_requests ADD CONSTRAINT bot_requests_context_documents_check CHECK (
-  cardinality(context_document_ids) <= 128 AND array_position(context_document_ids,NULL) IS NULL
-  AND (requester_connection_id IS NULL OR cardinality(context_document_ids)=0));
+  cardinality(reference_document_ids) <= 12 AND array_position(reference_document_ids,NULL) IS NULL
+  AND (requester_connection_id IS NULL OR cardinality(reference_document_ids)=0));
 DROP POLICY IF EXISTS context_attachments_guard ON public.bot_requests;
 CREATE POLICY context_attachments_guard ON public.bot_requests AS RESTRICTIVE FOR INSERT
-  WITH CHECK (cardinality(context_document_ids)=0 OR current_setting('renote.bot_request_actor',true)='browser');
+  WITH CHECK (cardinality(reference_document_ids)=0 OR current_setting('renote.bot_request_actor',true)='browser');
 DO $grants$
 DECLARE r text;
 BEGIN
   FOREACH r IN ARRAY ARRAY['renote_workers_writer','renote_prod_workers_writer'] LOOP
     IF to_regrole(r) IS NOT NULL THEN
-      EXECUTE format('GRANT INSERT(context_document_ids) ON public.bot_requests TO %I',r);
+      EXECUTE format('GRANT INSERT(reference_document_ids) ON public.bot_requests TO %I',r);
     END IF;
   END LOOP;
 END $grants$;

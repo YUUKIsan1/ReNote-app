@@ -703,6 +703,49 @@ test("listing expires only that owner's past-due pending rows and keeps them",{s
   await assert.rejects(f.cancel(saved.id), is("request_not_pending"));
 });
 
+test("latest task draft follows completion order beyond the first 50 requests and rechecks access", {skip:!authzDbUrl()}, async t => {
+  const f = await fixture(t);
+  const otherConnection = crypto.randomUUID();
+  await f.admin(`INSERT INTO bot_connections(id,user_id,supabase_subject,client_id,provider_grant_id,scopes,expires_at)
+    VALUES($1,$2,$3,'second',$4,$5::text[],clock_timestamp()+interval '1 hour')`,
+    [otherConnection, f.userId, f.subject, crypto.randomUUID(), ALL]);
+  const first = await f.create();
+  const second = await f.create(await f.input({ connection_id: otherConnection }));
+  await f.admin("UPDATE documents SET source_task_id=$1 WHERE id=$2", [f.taskId, f.documentId]);
+  const earlier = (await f.admin(`INSERT INTO documents(user_id,project_id,source_task_id,title,document_type,generated_at,created_at,updated_at)
+    VALUES($1,$2,$3,'早く完了した稿','draft',now(),now(),now()) RETURNING id::text`, [f.userId, f.projectId, f.taskId])).rows[0].id;
+  await f.admin(`UPDATE bot_requests SET state='completed', result_status='draft', result_version='1:stamp',
+      created_at=now()-CASE WHEN id=$1 THEN interval '5 minutes' ELSE interval '4 minutes' END,
+      completed_at=now()-CASE WHEN id=$1 THEN interval '2 minutes' ELSE interval '3 minutes' END,
+      result_id=CASE WHEN id=$1 THEN $3::bigint ELSE $4::bigint END WHERE id IN ($1,$2)`,
+    [first.id, second.id, f.documentId, earlier]);
+  const source = { source_kind: "task", source_id: f.taskId };
+  const history = () => listBrowserBotRequests(f.client, f.session, source, true);
+  const page = await history();
+  assert.deepEqual(page.requests.map(row => row.id), [second.id, first.id]);
+  assert.equal(page.latest_draft_id, f.documentId);
+  await f.admin(`INSERT INTO bot_requests(id,user_id,supabase_subject,connection_id,client_operation_id,fingerprint,source_kind,source_task_id,
+      project_id,source_version,operation,instruction,write_request_id,state,created_at,cancelled_at)
+    SELECT gen_random_uuid(),$1,$2,$3,gen_random_uuid(),repeat('a',64),'task',$4,$5,'1:stamp','create_document_draft','取消',
+      gen_random_uuid(),'cancelled',now()-interval '1 minute',now() FROM generate_series(1,50)`,
+    [f.userId, f.subject, f.connectionId, f.taskId, f.projectId]);
+  const full = await history();
+  assert.equal(full.truncated, true);
+  assert.equal(full.requests.length, 50);
+  assert.ok(full.requests.every(row => row.state === "cancelled"));
+  assert.equal(full.latest_draft_id, f.documentId);
+  const other = await f.user("draft_neighbor");
+  assert.equal((await listBrowserBotRequests(f.client, { ...f.session, subject: other.subject }, source)).latest_draft_id, null);
+  await f.admin("UPDATE documents SET protection_enabled=true,excerpt='',excerpt_ciphertext='SECRET',protection_key_version=1,protected_at=now() WHERE id=$1", [f.documentId]);
+  assert.equal((await history()).latest_draft_id, earlier);
+  await f.admin("UPDATE documents SET closed_at=now() WHERE id=$1", [earlier]);
+  assert.equal((await history()).latest_draft_id, null);
+  await f.admin("UPDATE documents SET closed_at=NULL,publication_status='published',published_at=now() WHERE id=$1", [earlier]);
+  assert.equal((await history()).latest_draft_id, null);
+  await f.admin("UPDATE documents SET publication_status='draft',published_at=NULL,source_task_id=NULL WHERE id=$1", [earlier]);
+  assert.equal((await history()).latest_draft_id, null);
+});
+
 test("source history returns only that owner's rows for the requested item",{skip:!authzDbUrl()},async t=>{
   const f = await fixture(t);
   const saved = await f.create(await f.input());
@@ -1314,8 +1357,8 @@ test("enabled conversations preserve standard create/history/MCP when the legacy
  const f=await fixture(t),statements=[];
  const legacy={async query(sql,params){
   const text=String(sql);statements.push(text);
-  if(text.includes("count(*)=4 AS ready FROM pg_attribute"))return {rows:[{ready:false}]};
-  assert.doesNotMatch(text,/\b(request_mode|due_at|conversation_id|reply_to_request_id)\b/);
+  if(text.includes("AS references_ready"))return {rows:[{ready:false}]};
+  assert.doesNotMatch(text,/\b(request_mode|due_at|conversation_id|reply_to_request_id|reference_document_ids)\b/);
   return f.client.query(sql,params);
  }};
  const saved=await createBrowserBotRequest(legacy,f.session,await f.input(),{conversations:true});
@@ -1326,7 +1369,7 @@ test("enabled conversations preserve standard create/history/MCP when the legacy
  const page=await useBotConnection(f.client,token,["bot_requests:read"],actor=>queryBotRequests(legacy,actor,{view:"pending",limit:10},null,{conversations:true}));
  assert.equal(page.items[0].id,saved.id);assert.equal(Object.hasOwn(page.items[0],"request_mode"),false);
  assert.equal(await readBrowserBotConversation(legacy,f.session,saved.id),null);
- assert.equal(statements.filter(sql=>sql.includes("count(*)=4 AS ready FROM pg_attribute")).length,4);
+ assert.equal(statements.filter(sql=>sql.includes("AS references_ready")).length,4);
  await assert.rejects(createBrowserBotRequest(legacy,f.session,await f.input({request_mode:"immediate"}),{conversations:true}),e=>e.name==="ZodError");
 });
 

@@ -6,7 +6,8 @@ import {authzSchemaSql} from '../scripts/schema-source.mjs';
 import {authzDbUrl,authzInitOnce,makeAuthzDb,seedUser,seedProject,seedDocument} from './helpers/authz-db.mjs';
 import {deleteAccount} from '../src/account-writes.ts';
 import {seedMemo, seedTask} from "./helpers/authz-db.mjs";
-import {createBrowserBotRequest} from "../src/bot-requests.ts";
+import {reviewBrowserBotRequest} from "../src/bot-inbox.ts";
+import {createBrowserBotRequest, queryBotRequests} from "../src/bot-requests.ts";
 import {contextPackSchema, queryBotContextPack, queryBrowserContextPack} from "../src/bot-context-pack.ts";
 import {useBotConnection} from '../src/bot-connections.ts';
 import {readBrowserStyleSettings,saveBrowserStyleSettings,queryBotStyleNote,BotStyleTargetError,BotStyleUnavailableError} from '../src/bot-style.ts';
@@ -150,12 +151,31 @@ test('invalid stored metrics keeps the valid style and feedback on the real gran
  const result=await f.bot();assert.equal(result.metrics,null);assert.equal(result.style_note.id,f.page);assert.equal(result.recent_feedback.length,1);
 });
 
-test("context packs exclude protected, foreign and out-of-scope data under a live grant", {skip:!READY}, async t => {
+async function contextFixture(t) {
   const f = await fixture(t);
-  const { c, owner, other, project } = f;
+  const { c, owner } = f;
   await c.query(file("add-bot-context-pack-production.sql"));
   await c.query(file("add-bot-context-pack-production.sql"));
   await c.query("GRANT SELECT ON memos TO renote_prod_workers_writer; GRANT UPDATE(title) ON tasks TO renote_prod_workers_writer; GRANT UPDATE(name) ON projects TO renote_prod_workers_writer");
+  const scopes = ["context:read", "bot_requests:read", "documents:draft:create"];
+  const token = await f.connection(owner, scopes);
+  const read = (args, grant = token) => f.as(() => useBotConnection(c, grant, ["context:read"],
+    (session, client) => queryBotContextPack(client, session, contextPackSchema.parse(args), true)));
+  const received = () => f.as(() => useBotConnection(c, token, ["bot_requests:read"],
+    (session, client) => queryBotRequests(client, session, {view:"pending", limit:20}, null)));
+  const create = async (task, fields) => {
+    const version = (await c.query(`SELECT xmin::text||':'||to_char(updated_at,'YYYY-MM-DD"T"HH24:MI:SS.US')||'Z' AS version FROM tasks WHERE id=$1`, [task])).rows[0].version;
+    return f.as(() => createBrowserBotRequest(c, f.session, {
+      client_operation_id: crypto.randomUUID(), connection_id: token.connectionId, operation: "create_document_draft",
+      source_kind: "task", source_id: task, expected_source_version: version, ...(fields.request_mode === "overnight" ? {} : {instruction:"予算の確認"}), ...fields,
+    }, {conversations:true,overnight:true}));
+  };
+  return {...f, scopes, read, received, create};
+}
+
+test("context packs exclude protected, foreign and out-of-scope data under a live grant", {skip:!READY}, async t => {
+  const f = await contextFixture(t);
+  const { c, owner, other, project, scopes, received, create } = f;
   const task = await seedTask(c, owner.id, { projectId: project, title: "予算" });
   const otherTask = await seedTask(c, other.id, { title: "予算" });
   const separate = await seedProject(c, owner.id, "別のスペース");
@@ -169,17 +189,18 @@ test("context packs exclude protected, foreign and out-of-scope data under a liv
   const note = await seedMemo(c, owner.id, { projectId: project, text: "予算の条件" });
   await seedMemo(c, other.id, { projectId: project, text: "予算 SHARED", sharedWith: [owner.id] });
   await f.save({style_document_id:f.page});
-  const scopes = ["context:read", "bot_requests:read", "documents:draft:create"];
-  const token = await f.connection(owner, scopes);
-  const version = (await c.query(`SELECT xmin::text||':'||to_char(updated_at,'YYYY-MM-DD"T"HH24:MI:SS.US')||'Z' AS version FROM tasks WHERE id=$1`, [task])).rows[0].version;
-  const saved = await f.as(() => createBrowserBotRequest(c, f.session, {
-    client_operation_id: crypto.randomUUID(), connection_id: token.connectionId, operation: "create_document_draft",
-    source_kind: "task", source_id: task, expected_source_version: version,
-    instruction: `予算の確認\n参考資料：[資料](/documents/${ref})\n参考資料：[別人](/documents/${f.foreign})\n[単なるリンク](/documents/${outside})`,
-  }, {context:true}));
+  for (const invalid of [f.foreign, closed, f.sheet, "9223372036854775807"]) {
+    await assert.rejects(create(task, {reference_document_ids:[ref,invalid]}), {code:"reference_unavailable"});
+  }
+  const operation = crypto.randomUUID();
+  const request = { client_operation_id:operation, reference_document_ids:[ref],
+    instruction:`予算の確認\n参考資料：[予算 OUTSIDE](/documents/${outside})  ` };
+  const saved = await create(task, request);
+  assert.equal((await create(task, request)).replayed, true);
+  await assert.rejects(create(task, {...request, reference_document_ids:[outside]}), {code:"request_id_conflict"});
+  assert.equal((await received()).items[0].instruction, `予算の確認\n\n参考資料：[添付した資料](/documents/${ref})`);
   const input = { bot_request_id: saved.id };
-  const read = (args = input, grant = token) => f.as(() => useBotConnection(c, grant, ["context:read"],
-    (session, client) => queryBotContextPack(client, session, contextPackSchema.parse(args), true)));
+  const read = (args = input, grant) => f.read(args, grant);
   const pack = await read();
   assert.deepEqual(pack.items.map(x => x.kind).sort(), ["document", "draft", "memo", "style_note", "task"]);
   assert.ok(pack.items.some(x => x.id === ref && x.kind === "document"));
@@ -195,6 +216,11 @@ test("context packs exclude protected, foreign and out-of-scope data under a liv
     WHERE id=ANY($1::bigint[])`, [[ref, draft, f.page]]);
   await c.query(`UPDATE memos SET protection_enabled=true,protection_label='保護',memo_text='',memo_text_ciphertext='SECRET',
     protection_key_version=1,protected_at=now() WHERE id=$1`, [note]);
+  assert.equal((await received()).items[0].instruction, "予算の確認");
+  // Simulate a pending legacy request that still contains the title saved before protection.
+  await c.query("UPDATE bot_requests SET instruction=$1 WHERE id=$2", [`予算の確認\n参考資料：[添付した資料](/documents/${ref})  `,saved.id]);
+  assert.equal((await received()).items[0].instruction, "予算の確認");
+  await assert.rejects(create(task, { reference_document_ids:[ref] }), {code:"reference_unavailable"});
   const safe = await read();
   assert.deepEqual(safe.items.map(x => x.kind), ["task"]);
   assert.doesNotMatch(JSON.stringify(safe), /原稿|予算の条件|SECRET|添付した資料|😀/);
@@ -208,4 +234,52 @@ test("context packs exclude protected, foreign and out-of-scope data under a liv
   await assert.rejects(read({scope:{task_id:unassigned}}), {code:"target_unavailable"});
   await c.query("UPDATE tasks SET project_id=$2 WHERE id=$1", [task, separate]);
   await assert.rejects(read(), {code:"target_unavailable"});
+});
+
+test("an instruction copied into an overnight request cannot attach a document, even after trimming", {skip:!READY}, async t => {
+  const {c, owner, create, read, received} = await contextFixture(t);
+  const task = await seedTask(c, owner.id);
+  const other = await seedDocument(c, owner.id, {title:"OTHER"});
+  const selected = await seedDocument(c, owner.id, {title:"SELECTED"});
+  const saved = await create(task, { request_mode:"overnight",
+    overnight_note:`確認\n参考資料：[OTHER](/documents/${other})  `, reference_document_ids:[selected] });
+  const pack = await read({bot_request_id:saved.id});
+  assert.deepEqual(pack.items.filter(x => x.kind === "document").map(x=>x.id), [selected]);
+  const instruction = (await received()).items[0].instruction;
+  assert.match(instruction, /SELECTED/);
+  assert.doesNotMatch(instruction, /OTHER/);
+});
+
+test("a redo never inherits reference lines or revives a detached draft, including after editing", {skip:!READY}, async t => {
+  const f = await contextFixture(t);
+  const {c, owner, create, read, received} = f;
+  const task = await seedTask(c, owner.id);
+  const ref = await seedDocument(c, owner.id, {title:"参考資料の題名"});
+  const parent = await create(task, {reference_document_ids:[ref]});
+  const draft = await seedDocument(c, owner.id, {title:"初稿"});
+  // Before the task link was introduced, only the request held the original result version.
+  await c.query("UPDATE documents SET excerpt='初稿の内容' WHERE id=$1", [draft]);
+  await c.query(`UPDATE bot_requests r SET state='completed',result_status='draft',result_id=d.id,completed_at=clock_timestamp(),
+    result_version=d.xmin::text||':'||to_char(d.updated_at,'YYYY-MM-DD"T"HH24:MI:SS.US')||'Z',
+    instruction=$3 FROM documents d WHERE r.id=$1 AND d.id=$2`,
+    [parent.id,draft,`確認\n参考資料：[以前の題名](/documents/${ref})  `]);
+  const redo = await f.as(() => reviewBrowserBotRequest(c, f.session, parent.id,
+    { decision:"redo", note:"短く", client_operation_id:crypto.randomUUID() }, {overnight:false, canNotify:()=>false}));
+  const input = {bot_request_id:redo.reply.id};
+  const direct = {scope:{task_id:task}};
+  assert.equal((await read(input)).previous_draft.id, draft);
+  assert.deepEqual((await read(input)).items.map(x => x.kind), ["task"]);
+  assert.doesNotMatch((await received()).items[0].instruction, /参考資料|以前の題名|documents\//);
+  assert.ok((await read(direct)).items.some(x => x.kind==="draft" && x.id===draft));
+  await c.query("UPDATE documents SET source_task_id=$1,updated_at=now() WHERE id=$2", [task,draft]);
+  assert.equal((await read(input)).previous_draft.id, draft);
+  await c.query("UPDATE documents SET source_task_id=NULL, updated_at=now() WHERE id=$1", [draft]);
+  assert.equal((await read(input)).previous_draft, null);
+  await c.query("UPDATE documents SET excerpt='EDITED',updated_at=now() WHERE id=$1", [draft]);
+  for (const args of [input,direct]) {
+    const pack = await read(args);
+    assert.equal(pack.previous_draft,null);
+    assert.deepEqual(pack.items.map(x=>x.kind),["task"]);
+    assert.doesNotMatch(JSON.stringify(pack),/EDITED|初稿/);
+  }
 });

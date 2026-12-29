@@ -168,7 +168,7 @@ async function mount(element: unknown, { holdSave = false, holdCancel = false, h
       const sourceKind = parsed.searchParams.get("source_kind")
       if (historyStatus === 404) return Response.json({ error: { code: "not_found", message: "見つかりません。" } }, { status: 404 })
       const matches = (sourceKind === "task" || sourceKind === "document" && revealHistoryOnSave) && ["1", "2"].includes(parsed.searchParams.get("source_id") ?? "") && !(revealHistoryOnSave && !globalThis.__botHistoryReady)
-      const body = { requests: matches ? [item(instruction, { source_kind: sourceKind, source_href: `/${sourceKind}s/${parsed.searchParams.get("source_id")}`, ...globalThis.__botHistoryPatch ?? {} })] : [], truncated: false }
+      const body = globalThis.__botTaskHistoryPage ?? { requests: matches ? [item(instruction, { source_kind: sourceKind, source_href: `/${sourceKind}s/${parsed.searchParams.get("source_id")}`, ...globalThis.__botHistoryPatch ?? {} })] : [], truncated: false }
       if (!auth.includes("token-b") && holdOwnerA) return new Promise(resolve => held.push(() => resolve(json(body))))
       return json(body)
     }
@@ -1351,7 +1351,7 @@ for (const sourceKind of ["task", "document"]) for (const threaded of [false, tr
   test(`${sourceKind} disconnected history requires an explicit fresh destination (threaded=${threaded})`, async t => {
     assigneeEntry(t, { connection_id: null, connection_stale: true })
     globalThis.__botHistoryReady = true
-    const patch = { connection_disconnected: true, source_kind: sourceKind, source_id: "1", ...(threaded ? { conversation_id: requestId } : {}) }
+    const patch = { instruction: "Aの依頼文\n参考資料：[旧資料](/documents/42) ", created_by_bot: threaded, connection_disconnected: true, source_kind: sourceKind, source_id: "1", ...(threaded ? { conversation_id: requestId } : {}) }
     globalThis.__botHistoryPatch = patch
 
     const chosen = crypto.randomUUID()
@@ -1370,6 +1370,9 @@ for (const sourceKind of ["task", "document"]) for (const threaded of [false, tr
       await ui.click("出し直す")
       assert.match(visibleText(ui.container), /今回の依頼先/)
       assert.match(visibleText(ui.container), /固定の担当は変わりません/)
+      assert.match(visibleText(ui.container), /資料を選び直して/)
+      assert.equal(ui.container.querySelector("textarea")!.value, "Aの依頼文")
+      assert.equal(ui.container.querySelectorAll('[aria-label^="資料「"]').length, 0)
       const select = ui.container.querySelector('select[name="task_bot"]')
       assert.equal(select.value, "")
       assert.equal(ui.container.querySelector('button[type="submit"]').disabled, true)
@@ -1382,6 +1385,7 @@ for (const sourceKind of ["task", "document"]) for (const threaded of [false, tr
       assert.equal(saved.connection_id, chosen)
       assert.equal(saved.source_kind, sourceKind)
       assert.equal(saved.instruction, "Aの依頼文")
+      assert.equal(saved.reference_document_ids, undefined)
       assert.ok(saved.client_operation_id && saved.client_operation_id !== requestId)
       assert.equal(saved.reply_to_request_id, undefined)
       assert.equal(saved.assignee_slot, undefined)
@@ -1420,20 +1424,39 @@ for (const canStatus of [false, true]) test(`status reissue requires a capable d
   } finally { await ui.close() }
 })
 
+test("タスクの最新稿は依頼順と完了順が逆でも先頭50件から外れても履歴APIのリンクを使う", async () => {
+  const first = item("後から依頼し先に完了", { state: "completed", source_id: "1", result_href: "/documents/50" })
+  const last = item("先に依頼し最後に完了", { id: crypto.randomUUID(), state: "completed", source_id: "1", result_href: "/documents/99" })
+  for (const truncated of [false, true]) {
+    const requests = truncated
+      ? [first, ...Array.from({ length: 49 }, () => item("別の依頼", { id: crypto.randomUUID(), state: "cancelled" }))]
+      : [first, last]
+    globalThis.__botTaskHistoryPage = { requests, truncated, latest_draft_href: "/documents/99" }
+    const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1" }))
+    try {
+      await ui.click("履歴一覧")
+      const link = [...ui.container.querySelectorAll("a")].find(a => a.textContent === "最新の下書きを開く")
+      assert.equal(link?.getAttribute("href"), "/documents/99")
+    } finally { await ui.close(); delete globalThis.__botTaskHistoryPage }
+  }
+})
+
 test("タスクの依頼欄で履歴を展開せず完了した下書きだけを開ける", async () => {
-  for (const [state, operation, result_href, expected] of [
+  for (const [state, operation, result_href, expected, latest = result_href] of [
     ["completed", "create_document_draft", "/documents/99", "/documents/99"],
+    ["completed", "create_document_draft", "/documents/50", undefined, null],
     ["completed", "set_task_status", "/tasks/1", undefined],
     ["pending", "create_document_draft", "/documents/99", undefined],
     ["completed", "create_document_draft", null, undefined],
     ["completed", "create_document_draft", "https://example.com", undefined],
   ]) {
-    globalThis.__botHistoryPatch = { state, operation, result_href, source_id: "1" }
+    globalThis.__botTaskHistoryPage = { requests: [item("依頼", { state, operation, result_href, source_id: "1" })], truncated: false,
+      latest_draft_href: state === "completed" && operation === "create_document_draft" ? latest : null }
     const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1", status: "pending" }))
     try {
       await ui.click("履歴一覧")
       const link = [...ui.container.querySelectorAll("a")].find(a => a.textContent === "最新の下書きを開く")
       assert.equal(link?.getAttribute("href"), expected)
-    } finally { await ui.close(); delete globalThis.__botHistoryPatch }
+    } finally { await ui.close(); delete globalThis.__botTaskHistoryPage }
   }
 })

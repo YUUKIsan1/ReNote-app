@@ -1,19 +1,16 @@
-export type InstructionReference = { id: string; title: string }
+export const MAX_REFERENCE_DOCUMENTS = 12
 
-export const referencePattern = /^参考資料：\[((?:\\.|[^\\\]])*)\]\(\/documents\/([1-9]\d*)\)$/u
+// Old clients embedded links in the prompt. Never copy their saved labels into a new request,
+// including a final line cut short by the reply byte limit.
+export function stripReferenceLines(instruction: string): string {
+  if (!instruction.includes("参考資料：[")) return instruction
+  return instruction.split(/\r\n?|\n/).filter(line => !line.trimStart().startsWith("参考資料：[")).join("\n").trim()
+}
+
+export type InstructionReference = { id: string; title: string }
 
 export function referenceLine(reference: InstructionReference): string {
   if (!/^[1-9]\d*$/.test(reference.id)) throw new Error("Invalid document reference")
   const title = (reference.title || "無題").replace(/[\r\n]+/g, " ").replace(/[\\[\]]/g, "\\$&")
   return `参考資料：[${title}](/documents/${reference.id})`
-}
-
-/** The visible instruction is the source of truth, including after close, undo or manual edits. */
-export function instructionReferences(instruction: string): InstructionReference[] {
-  const references = new Map<string, InstructionReference>()
-  for (const line of instruction.split("\n")) {
-    const match = referencePattern.exec(line)
-    if (match) references.set(match[2], { id: match[2], title: match[1].replace(/\\([\\[\]])/g, "$1") })
-  }
-  return [...references.values()]
 }

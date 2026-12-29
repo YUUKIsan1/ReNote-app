@@ -99,6 +99,31 @@ test("a pending request response points only at the owner's own item", async () 
   assert.equal((await external.json()).error.details, undefined);
 });
 
+test("task history publishes only the latest available draft path even when that request is outside the page", async () => {
+  const headers = { authorization: `Bearer ${await jwt()}` };
+  for (const truncated of [false, true]) {
+    const client = { async query(sql) {
+      if (sql.includes("FROM users")) return { rows: [{ id: "42" }] };
+      if (!sql.includes("FROM bot_requests r")) return { rows: [] };
+      const rows = Array.from({ length: truncated ? 51 : 2 }, (_, i) => ({
+        id: crypto.randomUUID(), source_kind: "task", source_id: "12", operation: "create_document_draft",
+        state: "completed", result_id: !truncated && i === 1 ? "99" : "50", latest_draft_id: "99",
+        created_at: "2026-11-14T00:00:00Z", expires_at: "2099-01-01T00:00:00Z",
+      }));
+      return { rows };
+    }};
+    const response = await handleBotRequests(new Request("https://api.example/api/v1/bot/requests?source_kind=task&source_id=12", { headers }),
+      enabled, fetch, async (_env, run) => run(client));
+    assert.equal(response.status, 200);
+    const page = await response.json();
+    assert.equal(page.latest_draft_href, "/documents/99");
+    assert.equal(page.truncated, truncated);
+    assert.equal(page.requests.length, truncated ? 50 : 2);
+    assert.equal(page.requests[0].result_href, "/documents/50");
+    assert.equal(Object.hasOwn(page.requests[0], "latest_draft_id"), false);
+  }
+});
+
 test("listing keeps a past-due request and expires only the signed-in user's pending rows", async () => {
   const updates = [];
   const queries = [];
@@ -235,7 +260,7 @@ test("conversation detail returns the same 404 as flag-off when storage is not r
   if(sql==="BEGIN")inTransaction=true;
   if(sql==="COMMIT"||sql==="ROLLBACK")inTransaction=false;
   if(sql.includes("FROM users"))return {rows:[{id:"42"}]};
-  if(sql.includes("count(*)=4 AS ready FROM pg_attribute")){assert.equal(inTransaction,true);return {rows:[{ready:false}]};}
+  if(sql.includes("AS references_ready")){assert.equal(inTransaction,true);return {rows:[{ready:false}]};}
   if(sql.includes("FROM bot_requests"))throw Object.assign(Error("private database detail"),{code:"42703"});
   return {rows:[]};
  }};
