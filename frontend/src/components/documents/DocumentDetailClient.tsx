@@ -1,12 +1,11 @@
 "use client"
 
-import { useReducer } from "react"
+import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react"
 import { ContentProtection, useProtectionExpiry } from "@/components/security/ContentProtection"
 
 import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { useEffect, useRef, useState } from "react"
 import type { ReactNode } from "react"
 import { DocumentSheetClient } from "@/components/sheets/DocumentSheetClient"
 import { SheetOwner as PrivateOwner } from "@/components/sheets/SheetOwner"
@@ -102,6 +101,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup, refresh }: D
   const [showRevisions, setShowRevisions] = useState(false)
   const [showReviewShare, setShowReviewShare] = useState(false)
   const [botSection, setBotSection] = useState<"request" | "history">("request")
+  const requestDialogHeight = useRef(0)
   const [markdownExport, setMarkdownExport] = useState<DocumentMarkdownExport | null>(null)
   const [loading, setLoading] = useState(true)
   const [markdownLoading, setMarkdownLoading] = useState(false)
@@ -200,6 +200,24 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup, refresh }: D
   }, [documentId])
 
   const editing = popup?.editing ?? false
+  function changeBotSection(next: "request" | "history") {
+    if (next === botSection) return
+    if (popup && next === "history") {
+      requestDialogHeight.current = headingRef.current?.closest<HTMLElement>('[role="dialog"]')?.offsetHeight ?? 0
+    }
+    setBotSection(next)
+  }
+
+  // Measure before hiding the document. Long histories still scroll inside the dialog.
+  useLayoutEffect(() => {
+    if (botSection !== "history" || editing || showRevisions || !requestDialogHeight.current) return
+    const dialog = headingRef.current?.closest<HTMLElement>('[role="dialog"]')
+    if (!dialog) return
+    const previousHeight = dialog.style.height
+    dialog.style.height = `${requestDialogHeight.current}px`
+    return () => { dialog.style.height = previousHeight }
+  }, [botSection, editing, showRevisions])
+
   useEffect(() => {
     if (editing) { leftEditor.current = true; return }
     if (!leftEditor.current) return
@@ -632,7 +650,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup, refresh }: D
           </header>
           {document.publication_status !== "published" && <ContentProtection kind="document" id={document.id}
             owner={owner} menuAction={protectionAction} enabled={document.protection_enabled} refresh={refresh} />}
-          {!document.protection_enabled && <BotRequestPanel sourceId={document.id} sourceKind="document" section={botSection} onSectionChange={setBotSection} />}
+          {!document.protection_enabled && <BotRequestPanel sourceId={document.id} sourceKind="document" section={botSection} onSectionChange={changeBotSection} />}
 
           <div hidden={botSection === "history"}>
           {document.slide_url && (

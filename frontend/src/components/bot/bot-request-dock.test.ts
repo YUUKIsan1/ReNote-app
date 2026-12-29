@@ -171,7 +171,7 @@ async function mount(element: unknown, { referenceDocuments = undefined as Recor
     }
     if (path === "/api/v1/bot/requests" && method === "GET") {
       if (!parsed.searchParams.has("source_kind")) {
-        if (overviewStatus !== 200) return new Response(JSON.stringify({ error: { code: "unavailable", message: "fixture error" } }), { status: overviewStatus, headers: { "content-type": "application/json" } })
+        if (overviewStatus !== 200) return Response.json({ error: { code: overviewStatus === 404 ? "not_found" : "unavailable", message: "fixture error" } }, { status: overviewStatus })
         const page = globalThis.__botOverview ?? { requests: [], truncated: false }
         if (!auth.includes("token-b") && holdOwnerA) return new Promise(resolve => held.push(() => resolve(json(page))))
         return json(page)
@@ -1481,6 +1481,26 @@ test("global follow-up uses the history Document, independently of the visible T
   }finally{await ui.close()}
 })
 
+test("unavailable Bot history in the dock links to settings and keeps the Task editor open", async t => {
+  assigneeEntry(t)
+  const ui = await mount(dock("owner-a", true), { overviewStatus: 404 })
+  try {
+    await openDock(ui)
+    await ui.click("履歴一覧")
+    assert.match(ui.container.textContent, /まだ表示できる履歴はありません/)
+    assert.doesNotMatch(ui.container.textContent, /取得できませんでした|HTTP 404|見つかりません/)
+    assert.equal(ui.container.querySelector('[role="alert"]'), null)
+    const link = ui.container.querySelector('a[href="/settings/bots"]')
+    assert.ok(link)
+    assert.equal(link.target, "_blank")
+    assert.match(link.rel, /noopener noreferrer/)
+    await act(async () => link.click())
+    assert.ok(ui.container.querySelector('[aria-label="タスク詳細"]'))
+    assert.equal(ui.container.querySelector('[aria-label="Botに依頼"][role="dialog"]'), null)
+    assert.ok(ui.calls.every(c => c.method === "GET"))
+  } finally { await ui.close() }
+})
+
 test("global history failure can be retried without submitting anything",async t=>{
   assigneeEntry(t)
   const ui=await mount(dock(),{overviewStatus:503})
@@ -1488,6 +1508,7 @@ test("global history failure can be retried without submitting anything",async t
     await openDock(ui)
     await ui.click("履歴一覧")
     assert.match(ui.container.textContent??"",/履歴一覧を取得できませんでした/)
+    assert.equal(ui.container.querySelector('a[href="/settings/bots"]'), null)
     const before=ui.calls.filter(c=>c.path==="/api/v1/bot/requests"&&!c.search).length
     await ui.click("もう一度試す")
     assert.equal(ui.calls.filter(c=>c.path==="/api/v1/bot/requests"&&!c.search).length,before+1)
