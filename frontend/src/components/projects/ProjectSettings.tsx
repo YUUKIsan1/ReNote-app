@@ -80,7 +80,7 @@ export function ProjectSettings({
   async function requestDelete() {
     const confirmed = await confirmDelete({
       title: "プロジェクトを削除しますか？",
-      description: `「${savedName}」を削除します。タスク・メモ・ドキュメントは削除されず、所属だけが解除されます。`,
+      description: `「${savedName}」を削除します。タスク・メモ・ドキュメントは残ります。公開中のテンプレートは削除後もリンクから閲覧・複製できます。「設定」→「アカウント」で公開を停止できます。`,
     })
     if (confirmed) await removeProject()
   }

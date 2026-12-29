@@ -30,6 +30,12 @@ Object.assign(globalThis, { window: win, IS_REACT_ACT_ENVIRONMENT: true })
 
 const req = createRequire(import.meta.url)
 const mocks = {
+  "next/link": "export default function Link({children}) { return children }",
+  "@/lib/auth/guest-gate": "export const useGuestGate = () => ({ sessionUserId: window.owner })",
+  "@/lib/api/me": "export const fetchMeProfile = async () => ({id: 'db-id'})",
+  "@/components/settings/QuickMemoShortcutSettings": "export const QuickMemoShortcutSettings = () => null",
+  "@/components/settings/AccountWithdrawalSection": "export const AccountWithdrawalSection = () => null",
+  "@/components/auth/UpdatePasswordForm": "export const UpdatePasswordForm = () => null",
   "next/navigation": "export const useRouter = () => ({ replace: url => window.destination = url })",
   "@/lib/supabase/client": `export const createSupabaseBrowserClient = () => ({ auth: {
     onAuthStateChange(callback) {
@@ -39,7 +45,8 @@ const mocks = {
     }
   } })`,
   "@/lib/api/client": `export class ApiException extends Error {}
-    export const apiFetchForOwner = (...args) => window.copy(...args)
+    export const apiFetchForOwner = (...args) => window.ownerRequest(...args)
+    export const readFreshBrowserSessionUserId = async () => window.owner
     export const apiFetch = (...args) => window.api(...args)`,
 }
 await build({
@@ -49,6 +56,7 @@ await build({
     export { createRoot } from "react-dom/client"
     export { TemplateEditor } from "./src/components/templates/TemplateEditor"
     export { PublicTemplatePage } from "./src/components/templates/PublicTemplatePage"
+    export { AccountSettingsPanel } from "./src/components/settings/AccountSettingsPanel"
   ` },
   plugins: [{ name: "template-fixture", setup(b) {
     b.onResolve({ filter: /^(?:react|react-dom)(?:\/.*)?$/ }, a => ({ path: req.resolve(a.path), external: true }))
@@ -56,7 +64,7 @@ await build({
     b.onLoad({ filter: /.*/, namespace: "mock" }, a => ({ contents: mocks[a.path], loader: "tsx", resolveDir: frontend }))
   } }],
 })
-const { act, createElement, createRoot, TemplateEditor, PublicTemplatePage } = req(outfile)
+const { act, createElement, createRoot, TemplateEditor, PublicTemplatePage, AccountSettingsPanel } = req(outfile)
 const template = {
   title: "公開パック", description: "紹介文", tags: ["動画"], author: { display_name: "作成者", username: "author" },
   clone_count: 3, snapshot: {
@@ -78,7 +86,7 @@ test("the share link is public, shellless, free of update prompts and redacted i
 test("guests return to the same preview and signing in never clones without a tap", async () => {
   const root = createRoot(document.body)
   const copies = []
-  win.copy = async (...args) => { copies.push(args); return { project_id: "99" } }
+  win.ownerRequest = async (...args) => { copies.push(args); return { project_id: "99" } }
   await act(async () => root.render(createElement(PublicTemplatePage, { template, slug, returning: true })))
   const link = document.querySelector("footer a")
   assert.equal(new URL(link.href).searchParams.get("next"), path + "?auto_clone=1")
@@ -166,6 +174,79 @@ test("existing projects can still stop sharing and delete a template by project 
   ])
   assert.ok(!document.body.textContent.includes(path))
   await act(async () => root.unmount())
+})
+
+const detached = { title: "公開中の手順", public_slug: slug, is_published: true, clone_count: 2 }
+const collection = "/api/v1/project-templates"
+
+function settings(t, request) {
+  const root = createRoot(document.body)
+  win.ownerRequest = request
+  t.after(async () => { await act(() => root.unmount()) })
+  return async owner => {
+    win.owner = owner
+    await act(async () => root.render(createElement(AccountSettingsPanel)))
+  }
+}
+
+test("account settings retry, stop sharing and confirm deletion without requiring a project", async t => {
+  const calls = []
+  const render = settings(t, async (url, owner, init) => {
+    calls.push([url, owner, init.method ?? "GET", init.body && JSON.parse(init.body)])
+    if (calls.length === 1) throw Error("private failure")
+    if (init.method === "PATCH") return { ...detached, is_published: false }
+    if (init.method === "DELETE") return { deleted: true }
+    return [detached, { ...detached, title: "別の手順", public_slug: "b".repeat(24), is_published: false }]
+  })
+  const click = async label => {
+    const button = [...document.querySelectorAll("button")].find(el => el.textContent === label)
+    assert.ok(button, label)
+    await act(async () => button.click())
+  }
+  await render("user-a")
+  assert.match(document.querySelector('[role="alert"]')?.textContent ?? "", /テンプレート/)
+  assert.doesNotMatch(document.body.textContent, /private failure/)
+  await click("もう一度試す")
+  assert.match(document.body.textContent, /公開中の手順/)
+  assert.equal(document.querySelector('[role="alert"]'), null)
+  await click("公開を停止")
+  assert.equal([...document.querySelectorAll("span")].filter(el => el.textContent === "停止中").length, 2)
+  assert.doesNotMatch(document.body.textContent, /公開を停止|公開を再開|リンクをコピー/)
+  await click("テンプレートを削除")
+  await click("キャンセル")
+  await click("テンプレートを削除")
+  assert.equal(calls.length, 3)
+  await click("削除する")
+  assert.doesNotMatch(document.body.textContent, /公開中の手順/)
+  assert.match(document.body.textContent, /別の手順/)
+  assert.deepEqual(calls, [
+    [collection, "user-a", "GET", undefined],
+    [collection, "user-a", "GET", undefined],
+    [collection + "/" + slug, "user-a", "PATCH", { is_published: false }],
+    [collection + "/" + slug, "user-a", "DELETE", undefined],
+  ])
+  await click("テンプレートを削除")
+  await click("削除する")
+  assert.deepEqual(calls.at(-1), [collection + "/" + "b".repeat(24), "user-a", "DELETE", undefined])
+  assert.doesNotMatch(document.body.textContent, /テンプレート|別の手順/)
+})
+
+test("account settings hide empty results and discard the previous owner's late response", async t => {
+  const owners = []
+  let finish
+  const pending = new Promise(resolve => { finish = resolve })
+  const render = settings(t, async (_url, owner) => {
+    owners.push(owner)
+    return owner === "user-a" ? pending : []
+  })
+  await render(null)
+  assert.deepEqual(owners, [])
+  await render("user-a")
+  await render("user-b")
+  await act(async () => finish([detached]))
+  assert.deepEqual(owners, ["user-a", "user-b"])
+  assert.doesNotMatch(document.body.textContent, /テンプレート|公開中の手順/)
+  assert.ok(!document.body.textContent.includes(slug))
 })
 
 test("republication restores only previously selected candidates in saved document order", async () => {
