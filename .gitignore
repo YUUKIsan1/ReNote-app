@@ -17,3 +17,4 @@ next-env.d.ts
 *.p12
 .DS_Store
 .pnpm-store/
+.steering/
