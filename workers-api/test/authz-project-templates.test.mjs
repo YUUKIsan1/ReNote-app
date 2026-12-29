@@ -38,13 +38,19 @@ test("project templates enforce ownership, anonymous projection and atomic cloni
       .setExpirationTime("5m").sign(new TextEncoder().encode(env.SUPABASE_JWT_SECRET)));
   }
   const worker = createWorker(async (_env, session) => new PostgresProjectReader(client, subjects.get(session.subject)));
+  // Exercise the normal reader's error mapping as well as the route itself.
+  const galleryWorker = createWorker();
+  const gallery = "/template-gallery";
   async function call(user, method, path, status, data, key) {
     const headers = { "content-type":"application/json" };
     if (user) headers.authorization = "Bearer " + tokens.get(user);
     if (key) headers["Idempotency-Key"] = key;
-    const response = await worker.fetch(new Request("https://worker.example/api/v1" + path, {
+    const request = new Request("https://worker.example/api/v1" + path, {
       method, headers, body: JSON.stringify(data),
-    }), env);
+    });
+    const response = path.startsWith(gallery)
+      ? await galleryWorker.fetch(request, { ...env, HYPERDRIVE: { connectionString: authzDbUrl() } })
+      : await worker.fetch(request, env);
     const body = await response.json();
     assert.equal(response.status,status,`${method} ${path}: ${JSON.stringify(body).slice(0,300)}`);
     if (!user && method === "GET" && status === 200) {
@@ -91,6 +97,15 @@ test("project templates enforce ownership, anonymous projection and atomic cloni
   await query("UPDATE tasks SET description=repeat('x',1000000) WHERE id=$1",[first]);
   await call(owner,"PUT",route,422,input);
   await query("UPDATE tasks SET description='' WHERE id=$1",[first]);
+  await call(null,"GET",gallery,401);
+  await t.test("gallery validation returns 422 through the default reader", async () => {
+    const slug = "a".repeat(24);
+    for (const query of ["sort=random", "cursor=invalid", "q=" + "x".repeat(101),
+      "cursor=2026-02-30T00:00:00.000001Z_" + slug, "sort=popular&cursor=2147483648_" + slug]) {
+      const body = await call(other, "GET", gallery + "?" + query, 422);
+      assert.equal(body.error.code, "validation_failed");
+    }
+  });
   const preview = await call(owner,"POST",route+"/preview",200,input);
   const saved = await call(owner,"PUT",route,200,{...input,version:preview.version});
   assert.match(saved.public_slug,/^[1-9A-HJ-NP-Za-km-z]{24}$/);
@@ -98,6 +113,38 @@ test("project templates enforce ownership, anonymous projection and atomic cloni
   assert.ok(!("source_task_ids" in saved));
   const path = "/public/templates/"+saved.public_slug;
   const clone = path+"/clone";
+  // A legacy client publishing a link must never opt into discoverability.
+  const search = gallery + "?q=" + encodeURIComponent("Launch");
+  const visible = async () => (await call(other, "GET", search, 200)).templates.map(t => t.public_slug);
+  assert.equal(saved.is_listed, false);
+  assert.ok(!(await visible()).includes(saved.public_slug));
+  assert.equal((await call(null,"GET",path,200)).title, "Launch");
+  await call(owner,"PATCH",route,422,{is_published:true,is_listed:true});
+  await call(owner,"PUT",route,422,{...input,is_listed:"yes"});
+  await call(owner,"PUT",route,409,{...input,is_listed:true});
+  await call(owner,"PUT",route,409,{...input,is_listed:true,version:preview.version});
+  const listing = {...input, is_listed:true};
+  const approved = await call(owner, "POST", route+"/preview", 200, listing);
+  const publishListed = {...listing, version:approved.version};
+  await call(member, "PUT", route, 404, publishListed);
+  await call(owner, "PUT", route, 200, publishListed);
+  const page = await call(other, "GET", search, 200);
+  const card = page.templates.find(t => t.public_slug === saved.public_slug);
+  assert.deepEqual(Object.keys(card).sort(), ["author","category","clone_count","description","public_slug","published_at","tags","title"]);
+  assert.deepEqual(Object.keys(card.author).sort(), ["display_name","username"]);
+  assert.doesNotMatch(JSON.stringify(card), /script body|private name|source_document|source_task|email|snapshot/);
+  assert.ok((await call(member,"GET",gallery+"?sort=popular&q=Ship",200)).templates.some(t=>t.public_slug===saved.public_slug));
+  await call(other,"PATCH",route,404,{is_listed:false});
+  await call(owner,"PATCH",route,200,{is_listed:false});
+  assert.ok(!(await visible()).includes(saved.public_slug));
+  await call(null,"GET",path,200);
+  await call(owner,"PUT",route,200,publishListed);
+  await call(owner,"PATCH",route,200,{is_published:false});
+  assert.ok(!(await visible()).includes(saved.public_slug));
+  assert.equal((await call(owner,"PATCH",route,200,{is_published:true})).is_listed,false);
+  await call(owner,"PUT",route,200,publishListed);
+  await call(owner,"PUT",route,200,{...input,version:preview.version});
+  assert.ok(!(await visible()).includes(saved.public_slug));
   await query("UPDATE documents SET excerpt='private edit' WHERE id=$1",[doc]);
   await query("UPDATE tasks SET title='renamed' WHERE id=$1",[task]);
   await seedTask(client, owner, { projectId, title: "one" });
@@ -160,7 +207,8 @@ test("project templates enforce ownership, anonymous projection and atomic cloni
   assert.deepEqual(remaining.snapshot.documents.map(d=>d.title),["later"]);
   await call(owner,"PUT",route,422,input);
   assert.equal((await call(owner,"GET",route,200)).documents.find(d=>d.id===doc).ineligible_reason,"protected");
-  await call(owner,"PUT",route,200,{title:"Only",document_ids:[later],publish:true});
+  const only = {title:"Only",document_ids:[later],publish:true,is_listed:true};
+  await call(owner,"PUT",route,200,{...only,version:(await call(owner,"POST",route+"/preview",200,only)).version});
   const replaced = await call(owner,"GET",route,200);
   assert.ok(replaced.tasks.every(row => !row.selected));
   assert.equal(replaced.documents.find(row => row.id===later).selected_position,0);
@@ -170,9 +218,13 @@ test("project templates enforce ownership, anonymous projection and atomic cloni
   await call(other,"POST",clone,429);
   assert.deepEqual(await call(other,"POST",clone,201,undefined,key),copy);
   await protect(later);
+  assert.equal((await call(owner, "GET", route, 200)).template.is_listed, false);
   await call(null,"GET",path,404);
-  await call(owner,"PUT",route,200,{title:"Final",task_ids:[task],publish:true});
+  const final = {title:"Final",task_ids:[task],publish:true,is_listed:true};
+  await call(owner,"PUT",route,200,{...final,version:(await call(owner,"POST",route+"/preview",200,final)).version});
   await deleteProject(client,owner,projectId);
+  assert.ok(!(await call(other,"GET",gallery+"?q=Final",200)).templates.some(t=>t.public_slug===saved.public_slug));
+  await call(null,"GET",path,200);
   const orphan = "/project-templates/"+saved.public_slug;
   assert.equal((await call(owner,"GET","/project-templates",200))[0].public_slug,saved.public_slug);
   assert.deepEqual(await call(other,"GET","/project-templates",200), []);
@@ -187,6 +239,44 @@ test("project templates enforce ownership, anonymous projection and atomic cloni
   await call(null,"GET",path,404);
   assert.equal((await query("SELECT id FROM projects WHERE id=$1",[id])).length,1);
   const another = await call(owner,"PUT",`/projects/${second}/template`,200,{title:"account",publish:true,ai_prompts:input.ai_prompts});
+  // Identical popularity must not skip templates at the page boundary.
+  const tag = "gallery-" + owner;
+  const listed = [];
+  for (let i = 0; i < 20; i++) {
+    const id = await seedProject(client, owner);
+    const url = `/projects/${id}/template`;
+    const draft = { title:"Plan "+i, tags:[tag], ai_prompts:input.ai_prompts, publish:true, is_listed:true };
+    const {version} = await call(owner,"POST",url+"/preview",200,draft);
+    listed.push((await call(owner,"PUT",url,200,{...draft,version})).public_slug);
+  }
+  await query(migration);
+  await query("UPDATE project_templates SET clone_count=10 WHERE public_slug=$1",[listed[0]]);
+  // All twenty timestamps fall within one millisecond. No JS Date rounding at the boundary.
+  await query(`UPDATE project_templates t SET published_at = timestamptz '2026-01-01 00:00:00Z' + item.n * interval '1 microsecond'
+    FROM unnest($1::text[]) WITH ORDINALITY AS item(slug,n) WHERE t.public_slug=item.slug`, [listed]);
+  for (const sort of ["newest","popular"]) await t.test("gallery keeps paging after unlisting the boundary: " + sort, async () => {
+    const url = gallery + "?q=" + tag + "&sort=" + sort;
+    const page1 = await call(other,"GET",url,200);
+    assert.equal(page1.templates.length,18);
+    assert.equal(page1.templates[0].public_slug,sort === "newest" ? listed.at(-1) : listed[0]);
+    const next = url + "&cursor=" + encodeURIComponent(page1.next_cursor);
+    const page2 = await call(other,"GET",next,200);
+    assert.equal(page2.next_cursor,null);
+    assert.deepEqual([...page1.templates,...page2.templates].map(t=>t.public_slug).sort(), [...listed].sort());
+
+    const boundary = page1.templates.at(-1).public_slug;
+    const hidden = page2.templates[0].public_slug;
+    try {
+      await query("UPDATE project_templates SET is_listed=false WHERE public_slug=$1", [boundary]);
+      assert.deepEqual(await call(other,"GET",next,200), page2);
+      await query("UPDATE project_templates SET is_listed=false WHERE public_slug=$1", [hidden]);
+      assert.deepEqual((await call(other,"GET",next,200)).templates, page2.templates.slice(1));
+      const opposite = sort === "popular" ? "newest" : "popular";
+      await call(other,"GET",next.replace("sort=" + sort, "sort=" + opposite),422);
+    } finally {
+      await query("UPDATE project_templates SET is_listed=true WHERE public_slug IN ($1,$2)", [boundary,hidden]);
+    }
+  });
   await query(readFileSync(new URL("../sql/product-events-lifecycle-production.sql", import.meta.url),"utf8"));
   await deleteAccount(client,[...subjects.keys()].find(key=>subjects.get(key)===owner));
   await call(null,"GET","/public/templates/"+another.public_slug,404);

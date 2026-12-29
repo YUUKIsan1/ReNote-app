@@ -314,9 +314,10 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
   const cloneTemplate = pathname.match(/^\/api\/v1\/public\/templates\/([^/]+)\/clone$/);
   const template = pathname.match(/^\/api\/v1\/projects\/(\d+)\/template$/);
   const preview = pathname.match(/^\/api\/v1\/projects\/(\d+)\/template\/preview$/);
+  const gallery = pathname === "/api/v1/template-gallery";
   const orphans = pathname === "/api/v1/project-templates";
   const orphan = pathname.match(/^\/api\/v1\/project-templates\/([^/]+)$/);
-  if (published || cloneTemplate || template || preview || orphans || orphan) {
+  if (gallery || published || cloneTemplate || template || preview || orphans || orphan) {
     const headers = { "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex" };
     try {
       const method = request.method;
@@ -327,6 +328,11 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
         return json(data, 200, headers);
       }
       const session = await authenticate(request, env);
+      if (gallery && method === "GET") {
+        const read = (reader: ProjectReader) => reader.projectTemplate({ kind: "gallery", query: new URL(request.url).searchParams });
+        const page = readerFactory ? await read(await readerFactory(env, session)) : await withProjectReader(env, session, read);
+        return json(page, 200, headers);
+      }
       let action: TemplateAction;
       if (cloneTemplate && method === "POST") {
         const key = request.headers.get("Idempotency-Key") ?? "";

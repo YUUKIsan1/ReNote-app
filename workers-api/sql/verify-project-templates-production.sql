@@ -16,8 +16,8 @@ WITH roles AS (
       'renote_workers_writer','renote_prod_workers_writer')
 )
 SELECT
-  (SELECT count(*)=16 FROM information_schema.columns WHERE table_schema='public' AND table_name='project_templates'
-    AND column_name IN ('id','user_id','source_project_id','public_slug','is_published','clone_count','title','description',
+  (SELECT count(*)=17 FROM information_schema.columns WHERE table_schema='public' AND table_name='project_templates'
+    AND column_name IN ('id','user_id','source_project_id','public_slug','is_published','is_listed','clone_count','title','description',
       'category','tags','snapshot','source_document_ids','source_task_ids','published_at','created_at','updated_at')) AS columns_ready,
   (SELECT count(*) FILTER (WHERE contype='c')=8 AND bool_or(conname='project_templates_task_ids_check')
     AND bool_or(confrelid='public.projects'::regclass AND confdeltype='n')
@@ -25,6 +25,10 @@ SELECT
     FROM pg_constraint WHERE conrelid='public.project_templates'::regclass AND convalidated) AS constraints_ready,
   (SELECT count(*) FILTER (WHERE indisunique)=3 AND bool_or(indexrelid='public.project_templates_user_idx'::regclass)
     FROM pg_index WHERE indrelid='public.project_templates'::regclass AND indisvalid) AS indexes_ready,
+  (SELECT count(*)=2 FROM pg_index WHERE indrelid='public.project_templates'::regclass AND indisvalid
+    AND indexrelid IN ('public.project_templates_gallery_new_idx'::regclass,'public.project_templates_gallery_popular_idx'::regclass)) AS gallery_indexes,
+  EXISTS (SELECT FROM pg_trigger WHERE tgrelid='public.project_templates'::regclass AND tgenabled IN ('O','A')
+    AND tgname='reset_template_listing' AND tgfoid='public.reset_template_listing()'::regprocedure) AS gallery_reset,
   (SELECT relrowsecurity AND relforcerowsecurity FROM pg_class WHERE oid='public.project_templates'::regclass) AS forced_rls,
   (SELECT count(*)>0 AND bool_and(readable AND deletable AND column_grants AND policies=4 AND NOT extra)
     FROM roles WHERE rolname IN ('renote_workers_writer','renote_prod_workers_writer')) AS writers_ready,

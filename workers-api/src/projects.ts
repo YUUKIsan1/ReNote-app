@@ -1316,6 +1316,7 @@ export async function withProjectReader<T>(env: Env, session: AuthenticatedSessi
       || error instanceof ChannelInviteForbiddenError || error instanceof ChannelInviteNotFoundError
       || error instanceof ChannelMemberNotFoundError
       || error instanceof JournalEntryFilterError || error instanceof JournalEntryNotFoundError
+      || error instanceof TemplateError
       || error instanceof FocusSessionNotFoundError || error instanceof FollowPeerNotFoundError) throw error;
     logUnhandledError("reader request", error);
     throw new DatabaseUnavailableError();

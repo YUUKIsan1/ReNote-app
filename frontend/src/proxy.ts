@@ -9,6 +9,7 @@ const PROTECTED_PATHS = [
   "/memos",
   "/me",
   "/people",
+  "/templates",
   "/channels",
   "/tasks",
   "/projects",

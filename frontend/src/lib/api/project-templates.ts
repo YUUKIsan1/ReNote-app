@@ -17,13 +17,25 @@ export type PublicTemplate = TemplateContent & {
   author: { display_name: string; username: string }
   clone_count: number
 }
-export type TemplatePreview = Omit<PublicTemplate, "clone_count"> & { version: string }
+export type GalleryTemplate = Omit<PublicTemplate, "snapshot"> & { public_slug: string; published_at: string }
+export type GallerySort = "newest" | "popular"
+export type GalleryPage = { templates: GalleryTemplate[]; next_cursor: string | null }
+
+export function fetchTemplateGallery(sort: GallerySort, query: string, cursor: string | null, signal: AbortSignal) {
+  const params = new URLSearchParams({ sort })
+  if (query) params.set("q", query)
+  if (cursor) params.set("cursor", cursor)
+  return apiFetch<GalleryPage>(`/api/v1/template-gallery?${params}`, { cache: "no-store", signal })
+}
+
+export type TemplatePreview = Omit<PublicTemplate, "clone_count"> & { version: string; is_listed: boolean }
 export type ManagedTemplate = TemplateContent & {
   public_slug: string
   is_published: boolean
+  is_listed: boolean
   clone_count: number
 }
-export type TemplateSummary = Pick<ManagedTemplate, "title" | "public_slug" | "is_published" | "clone_count">
+export type TemplateSummary = Pick<ManagedTemplate, "title" | "public_slug" | "is_published" | "is_listed" | "clone_count">
 export type Candidates = {
   tasks: { id: string; title: string; description: string; selected?: boolean }[]
   documents: {
@@ -38,6 +50,7 @@ export type Candidates = {
 }
 export type Selection = Omit<TemplateContent, "snapshot"> & {
   ai_prompts: Prompt[]
+  is_listed: boolean
   task_ids: string[]
   document_ids: string[]
 }
@@ -60,6 +73,12 @@ export function publishTemplate(id: string, selection: Selection, version: strin
 
 export function fetchDetachedTemplates(owner: string, signal: AbortSignal) {
   return apiFetchForOwner<TemplateSummary[]>("/api/v1/project-templates", owner, { cache: "no-store", signal })
+}
+
+export function unlistTemplate(id: string) {
+  return apiFetch<ManagedTemplate>(`/api/v1/projects/${id}/template`, {
+    method: "PATCH", body: JSON.stringify({ is_listed: false }), cache: "no-store",
+  })
 }
 
 type TemplateTarget = { projectId: string } | { owner: string; slug: string }

@@ -1,6 +1,8 @@
 "use client"
 
 import { useEffect, useRef, useState } from "react"
+import Link from "next/link"
+import { ArrowLeft } from "lucide-react"
 import { useRouter } from "next/navigation"
 import { createSupabaseBrowserClient } from "@/lib/supabase/client"
 import { ApiException } from "@/lib/api/client"
@@ -8,8 +10,8 @@ import { cloneTemplate, type PublicTemplate } from "@/lib/api/project-templates"
 import { createLoginPath } from "@/lib/auth/redirects"
 import { TemplateContent } from "./TemplateContent"
 
-export function PublicTemplatePage({ template, slug, returning }: {
-  template: PublicTemplate; slug: string; returning: boolean
+export function PublicTemplatePage({ template, slug, returning, fromGallery }: {
+  template: PublicTemplate; slug: string; returning: boolean; fromGallery?: boolean
 }) {
   const [viewer, setViewer] = useState<string | null>()
   useEffect(() => {
@@ -21,6 +23,11 @@ export function PublicTemplatePage({ template, slug, returning }: {
   return (
     <main className="min-h-dvh bg-primary text-text-primary">
       <div className="mx-auto max-w-2xl px-4 pb-52 pt-10 sm:px-6 sm:pt-16">
+        {fromGallery && (
+          <Link href="/templates" className="mb-5 inline-flex min-h-11 items-center gap-2 text-sm text-text-secondary hover:text-brand focus-visible:outline-brand">
+            <ArrowLeft size={16} aria-hidden />ギャラリーに戻る
+          </Link>
+        )}
         <TemplateContent template={template} />
       </div>
       <footer className="fixed inset-x-0 bottom-0 border-t border-border-default bg-primary px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
