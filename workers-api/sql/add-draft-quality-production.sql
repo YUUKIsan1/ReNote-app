@@ -29,15 +29,15 @@ DROP POLICY IF EXISTS draft_writer ON public.bot_draft_checks;
 DROP POLICY IF EXISTS draft_boundary ON public.bot_draft_checks;
 -- Keep the guard even if the standard permissive writer policy is reinstalled.
 CREATE POLICY draft_boundary ON public.bot_draft_checks AS RESTRICTIVE
-  USING (current_setting('renote.draft_check_worker',true)='on' OR (
-    subject::text=current_setting('renote.bot_subject',true)
-    AND (current_setting('renote.bot_request_actor',true)='browser'
-      OR (current_setting('renote.bot_request_actor',true)='bot' AND
-          connection_id::text=current_setting('renote.bot_connection_id',true)))))
-  WITH CHECK (current_setting('renote.draft_check_worker',true)='on' OR (
-    current_setting('renote.bot_request_actor',true)='bot'
-    AND subject::text=current_setting('renote.bot_subject',true)
-    AND connection_id::text=current_setting('renote.bot_connection_id',true)
+  USING ((SELECT current_setting('renote.draft_check_worker',true))='on' OR (
+    subject::text=(SELECT current_setting('renote.bot_subject',true))
+    AND ((SELECT current_setting('renote.bot_request_actor',true))='browser'
+      OR ((SELECT current_setting('renote.bot_request_actor',true))='bot' AND
+          connection_id::text=(SELECT current_setting('renote.bot_connection_id',true))))))
+  WITH CHECK ((SELECT current_setting('renote.draft_check_worker',true))='on' OR (
+    (SELECT current_setting('renote.bot_request_actor',true))='bot'
+    AND subject::text=(SELECT current_setting('renote.bot_subject',true))
+    AND connection_id::text=(SELECT current_setting('renote.bot_connection_id',true))
     AND state IN ('collecting','pending') AND items='{}' AND attempts=0 AND lease IS NULL
     AND EXISTS (SELECT FROM public.bot_requests r WHERE r.id=request_id
       AND r.supabase_subject=subject AND r.connection_id=bot_draft_checks.connection_id

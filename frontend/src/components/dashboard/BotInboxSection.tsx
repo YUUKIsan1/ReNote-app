@@ -18,6 +18,8 @@ import { SectionHeading } from "@/components/dashboard/SectionHeading"
 type Toast = { text: string; failed?: boolean } | null
 type PendingAcceptance = { item: BotInboxItem; timer: ReturnType<typeof setTimeout>; send: () => Promise<BotReviewResponse> }
 
+const latestInbox = (owner: string) => apiFetchForOwner<BotInbox>("/api/v1/bot/inbox", owner, { method: "GET", cache: "no-store" })
+
 function errorCode(error: unknown): string | undefined {
   return error instanceof ApiException ? error.error?.code : undefined
 }
@@ -49,7 +51,7 @@ export function BotInboxSection({ initial, now }: { initial?: BotInbox; now?: nu
       setOwner(userId)
       if (initial) return
       try {
-        const data = await apiFetchForOwner<BotInbox>("/api/v1/bot/inbox", userId, { method: "GET", cache: "no-store" })
+        const data = await latestInbox(userId)
         if (active) setInbox(data)
       } catch { /* Flag/SQL off or failed initial load: keep Home as before. */ }
     })()
@@ -129,8 +131,8 @@ export function BotInboxSection({ initial, now }: { initial?: BotInbox; now?: nu
     setLoadingMore(true)
     setPageError(null)
     try {
-      const query = refresh || !inbox.next_cursor ? "" : `?cursor=${encodeURIComponent(inbox.next_cursor)}`
-      const page = await apiFetchForOwner<BotInbox>(`/api/v1/bot/inbox${query}`, owner, { method: "GET", cache: "no-store" })
+      const page = refresh || !inbox.next_cursor ? await latestInbox(owner)
+        : await apiFetchForOwner<BotInbox>(`/api/v1/bot/inbox?cursor=${encodeURIComponent(inbox.next_cursor)}`, owner, { method: "GET", cache: "no-store" })
       if (!mounted.current) return
       if (refresh) {
         // A fresh count already excludes receipts saved since the first load.
