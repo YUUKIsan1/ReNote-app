@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { setPostsEnabled } from "../../../test/posts-flag.ts"
 import { completionDeadline, localDeadlineValue } from "../../lib/bot/conversations.ts"
 import { botRequestKeepsTaskOpen, botRequestSourceFromLocation } from "../../lib/bot/request-source.ts"
 import { after, test, type TestContext } from "node:test"
@@ -141,7 +142,13 @@ async function mount(element: unknown, { referenceDocuments = undefined as Recor
     if ((path === "/api/v1/tasks" || path === "/api/v1/documents") && method === "GET") {
       const owner = auth.includes("token-b") ? "b" : "a"
       const rows = [{ id: "1", title: owner === "a" ? "Aの候補" : "Bの候補" }, { id: "2", title: "二つ目の候補" }]
-      const body = path.endsWith("tasks") ? { tasks: rows } : { documents: referenceDocuments ?? rows }
+      const kind = parsed.searchParams.get("document_kind")
+      const query = parsed.searchParams.get("q") ?? ""
+      const documents = referenceDocuments
+        ?.filter(doc => !kind || (doc.document_kind ?? "knowledge") === kind)
+        .filter(doc => String(doc.title).includes(query))
+        .slice(0, Number(parsed.searchParams.get("limit") ?? 20))
+      const body = path.endsWith("tasks") ? { tasks: rows } : { documents: documents ?? rows }
       if (owner === "a" && holdOwnerA) return new Promise(resolve => held.push(() => resolve(json(body))))
       return json(body)
     }
@@ -1294,6 +1301,58 @@ test("overnight reference overflow keeps the original note and can be retried af
     assert.equal(JSON.parse(ui.calls.find(call => call.method === "POST")!.body).overnight_note, `短くした依頼\n\n${reference}`)
   } finally { await ui.close() }
 })
+
+for (const enabled of [false, true]) {
+  for (const picker of ["依頼対象", "参考資料"]) {
+    test(`Botの${picker}は初期表示・検索とも投稿設定を20件の上限より先に適用する (${enabled})`, async t => {
+      assigneeEntry(t)
+      setPostsEnabled(t, enabled)
+      const ui = await mount(dock(), { referenceDocuments: [
+        { id: "21", title: "企画の投稿", document_kind: "post" },
+        ...Array.from({ length: 19 }, (_, i) => ({ id: String(i + 1), title: `資料${i + 1}`, document_kind: "knowledge" })),
+        { id: "20", title: "企画の原本", document_kind: "knowledge" },
+      ] })
+      try {
+        await openDock(ui)
+        await waitCandidates()
+        const taskCall = ui.calls.find(call => call.path === "/api/v1/tasks")
+        assert.ok(taskCall)
+        assert.equal(new URLSearchParams(taskCall.search).has("document_kind"), false)
+        const target = picker === "依頼対象"
+        const select = ui.container.querySelectorAll("select")[target ? 0 : 1]
+        await act(async () => {
+          select.value = target ? "document" : "1"
+          select.dispatchEvent(new win.Event("change", { bubbles: true }))
+        })
+        if (!target) await ui.click("資料を追加・連携する")
+
+        for (const query of ["", "企画"]) {
+          if (query) {
+            const input = ui.container.querySelector('input[type="search"]')
+            assert.ok(input)
+            await act(async () => {
+              Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "value")?.set?.call(input, query)
+              input.dispatchEvent(new win.Event("input", { bubbles: true }))
+            })
+          }
+          await waitCandidates()
+          const call = ui.calls.filter(c => c.path === "/api/v1/documents").at(-1)
+          assert.ok(call)
+          const params = new URLSearchParams(call.search)
+          assert.equal(params.get("limit"), "20")
+          assert.equal(params.get("q"), query || null)
+          assert.equal(params.get("document_kind"), enabled ? null : "knowledge")
+          const candidates = target
+            ? [...ui.container.querySelectorAll("select")[1].options].slice(1)
+            : [...ui.container.querySelectorAll('input[type="checkbox"]')].map(box => box.closest("label"))
+          assert.equal(candidates.length, query ? (enabled ? 2 : 1) : 20)
+          assert.equal(candidates.some(row => row.textContent.includes("企画の投稿")), enabled)
+          assert.equal(candidates.some(row => row.textContent.includes("企画の原本")), !enabled || !!query)
+        }
+      } finally { await ui.close() }
+    })
+  }
+}
 
 test("reference candidates distinguish identical titles with their project names", async t => {
   assigneeEntry(t)

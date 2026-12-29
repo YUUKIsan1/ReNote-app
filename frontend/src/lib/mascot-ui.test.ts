@@ -83,6 +83,15 @@ test("投稿停止時はプロフィールからのログインで投稿一覧�
 })
 
 for (const enabled of [false, true]) {
+  test(`公開投稿からログインしたときの戻り先と文言 (posts=${enabled})`, async t => {
+    setPostsEnabled(t, enabled)
+    const html = await login(undefined, "/p/sample?from=me")
+    const host = document.createElement("div")
+    host.innerHTML = html
+    const back = host.querySelector('a[href="/p/sample?from=me"]')
+    assert.equal(back?.textContent.trim(), enabled ? "投稿へ戻る" : "元のページへ戻る")
+  })
+
   test(`login, splash and creation menu with mascot ${enabled ? "enabled" : "unset"}`, async t => {
     if (enabled) process.env.NEXT_PUBLIC_MASCOT_ENABLED = "true"
     else delete process.env.NEXT_PUBLIC_MASCOT_ENABLED

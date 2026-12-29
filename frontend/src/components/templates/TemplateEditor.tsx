@@ -49,7 +49,10 @@ export function TemplateEditor({ projectId, name, close }: { projectId: string; 
 }
 
 function Editor({ data, projectId, name, toTop }: { data: Candidates; projectId: string; name: string; toTop: () => void }) {
-  const documents = isPostsEnabled() ? data.documents : data.documents.filter(doc => doc.ineligible_reason !== "post")
+  // 保護した投稿は除外理由が protected になるため、種別も確認する。
+  const documents = isPostsEnabled()
+    ? data.documents
+    : data.documents.filter(doc => doc.document_kind !== "post" && doc.ineligible_reason !== "post")
   const [saved, setSaved] = useState(data.template)
   const [editing, setEditing] = useState(!data.template)
   const [selection, setSelection] = useState<Selection>(() => ({

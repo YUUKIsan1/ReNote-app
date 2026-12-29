@@ -108,13 +108,19 @@ for (const enabled of [false, true]) test(`owner selection excludes protected do
     }
     return {
       template: null, tasks: [{id:"11",title:"準備"}],
-      documents: ["protected","sheet","post"].map((reason,i) => ({
-        id:String(i+1),title:reason,eligible:false,ineligible_reason:reason,
-      })),
+      documents: [
+        { id: "1", title: "保護した資料", document_kind: "knowledge", eligible: false, ineligible_reason: "protected" },
+        { id: "2", title: "シート", document_kind: "knowledge", eligible: false, ineligible_reason: "sheet" },
+        { id: "3", title: "通常の投稿", document_kind: "post", eligible: false, ineligible_reason: "post" },
+        { id: "4", title: "保護した投稿下書き", document_kind: "post", eligible: false, ineligible_reason: "protected" },
+      ],
     }
   }
   await act(async () => root.render(createElement(TemplateEditor, { projectId:"42", name:"公開パック", close() {} })))
-  assert.equal(document.querySelectorAll("input:disabled").length, enabled ? 3 : 2)
+  assert.match(document.body.textContent, /保護した資料/)
+  assert.equal(document.body.textContent.includes("保護した投稿下書き"), enabled)
+  assert.equal(document.body.textContent.includes("通常の投稿"), enabled)
+  assert.equal(document.querySelectorAll("input:disabled").length, enabled ? 4 : 2)
   assert.equal(document.body.textContent.includes("Post は含められません"), enabled)
   for (const reason of ["暗号化保護中のため含められません","シート形式は含められません"])
     assert.ok(document.body.textContent.includes(reason))

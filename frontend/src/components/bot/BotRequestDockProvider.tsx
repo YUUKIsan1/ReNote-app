@@ -7,7 +7,7 @@ import { usePathname, useSearchParams } from "next/navigation"
 import { Search, UserRound } from "lucide-react"
 import Link, { BotRequestSeparateNavigation } from "./BotRequestLink"
 import { apiFetchForOwner } from "@/lib/api/client"
-import { isBotRequestsUiEnabled } from "@/lib/launch-flags"
+import { isBotRequestsUiEnabled, isPostsEnabled } from "@/lib/launch-flags"
 import { botRequestKeepsTaskOpen, botRequestSourceFromLocation, type BotRequestSource } from "@/lib/bot/request-source"
 import { TaskDetailDialog, useTaskDetailCloseGuard } from "@/components/tasks/TaskDetailDialog"
 import { BotRequestSourceStateContext } from "./BotRequestSourceStateContext"
@@ -68,6 +68,7 @@ function OwnedDock({ owner, sourceReadiness, open, opening, fromTask, dialogId, 
     const timeout = setTimeout(() => controller.abort(), 15000)
     const timer = setTimeout(() => {
       const search = new URLSearchParams({ limit: "20" })
+      if (kind === "document" && !isPostsEnabled()) search.set("document_kind", "knowledge")
       if (query.trim()) search.set("q", query.trim())
       const path = kind === "task" ? "/api/v1/tasks" : "/api/v1/documents"
       void apiFetchForOwner<{ tasks?: { id: string; title: string }[]; documents?: { id: string; title: string }[] }>(`${path}?${search}`, owner, { cache: "no-store", signal: controller.signal }).then(result => {
