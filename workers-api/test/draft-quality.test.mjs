@@ -275,3 +275,123 @@ test("quoted words and actual time edits can coexist in a single revision",()=>{
   const changed=revise(edit,"1月3日の時刻を11時に変更。「12時」は禁止");
   assert.deepEqual(checkRules(changed,"新規追加 1月2日 8:30、1月3日 11時 10時"),{required:"ok",forbidden:"ok",date:"ok"});
 });
+
+const quotePairs=[["",""],["「","」"],["『","』"],['"','"']];
+
+test("explicit schedule and length checks agree with and without quotation marks",()=>{
+  for (const [left,right] of quotePairs) {
+    const q=value=>left+value+right;
+    for (const [prompt,key,good,bad] of [
+      ["日付：1月2日　時刻："+q("8:30"),"date","1月2日 8:30","1月2日 18:30"],
+      ["日付："+q("1月2日")+"　時刻："+q("8:30"),"date","1月2日 8:30","1月2日 18:30、1月3日 8:30"],
+      ["日時："+q("1月2日 午後 8時～10時"),"date","1月2日 20:00〜22:00","1月2日 20時、1月3日 22時"],
+      ["時刻："+q("8:30"),"date","8:30","18:30"],
+      ["日付："+q("1月2日"),"date","1月2日","11月2日"],
+      ["文字数："+q("10文字以内"),"length","会場について","会場についてのお知らせです"],
+      ["文字数："+q("3〜5字"),"length","会場😀","会場"],
+    ]) {
+      for (const request of [prompt,revise("案内文",prompt),revise(prompt,"前回の条件を維持")]) {
+        assert.deepEqual(checkRules(request,good),{[key]:"ok"},request);
+        assert.deepEqual(checkRules(request,bad),{[key]:"attention"},request);
+      }
+    }
+    const limit="文字数："+q("10文字以内")+"。必須語：会場";
+    assert.deepEqual(checkRules(limit,"会場についてのお知らせです"),{length:"attention",required:"ok"});
+    assert.deepEqual(checkRules(limit,"会場について"),{length:"ok",required:"ok"});
+  }
+});
+
+test("unknown or malformed labelled values stay unchecked without borrowing other constraints",()=>{
+  for(const [prompt,key] of [
+    ["日付：1月2日　時刻：「調整中」","date"],["時刻：『8:xx』","date"],["日時：「1月2日 未確定」","date"],
+    ["日付：「8:30」","date"],["時刻：「1月2日」","date"],["時刻：「8:30","date"],
+    ["文字数：「短め」","length"],["文字数：『』","length"],["文字数：「10文字以内","length"],
+    ["文字数：「時刻：8:30」","length"],["日時：「文字数：10文字以内」","date"],
+    ["時刻：調整中","date"],["文字数：短め","length"],
+  ]) {
+    const words="必須語：会場。「10時」も必ず含める";
+    for (const request of [words+"。"+prompt,revise(words,prompt)]) {
+      assert.deepEqual(checkRules(request,"会場 1月2日 8:30 10時"),{[key]:"unchecked",required:"ok"},request);
+    }
+  }
+});
+
+test("literal times and lengths remain words alongside quoted numeric constraints",()=>{
+  const original='日付：「1月2日」 時刻：『8:30』 文字数："24文字以内"';
+  const words="「10時」も必ず含める。禁止語：「11時」。前稿の『3文字』を変更しない";
+  for(const prompt of [original+"。"+words,revise(original,words),revise(words,original)]) {
+    for (const [draft,date,length,required] of [
+      ["1月2日 18:30 10時 3文字","attention","ok","ok"],
+      ["1月2日 8:30 3文字","ok","ok","attention"],
+      ["1月2日 8:30 10時 3文字","ok","ok","ok"],
+      ["1月2日 8:30 10時 3文字 追加のお知らせです","ok","attention","ok"],
+    ]) assert.deepEqual(checkRules(prompt,draft,"3文字"),{date,length,required,forbidden:"ok",preserve:"ok"},prompt);
+  }
+  assert.deepEqual(checkRules("「時刻：8:30」も必ず含める。禁止語：「文字数：10文字以内」","時刻：8:30"),
+    {required:"ok",forbidden:"ok"});
+});
+
+test("quoted changes and additions use their own operands and keep unrelated checks",()=>{
+  const first="日時：1月2日 8:30。文字数：10文字以内。必須語：10時";
+  for (const [left,right] of quotePairs) {
+    const q=value=>left+value+right;
+    for (const change of [
+      "時刻を"+q("9:30")+"に変更。文字数を"+q("20文字以内")+"に変更",
+      "日時を"+q("1月2日 8:30")+"から"+q("1月2日 9:30")+"に変更。文字数を"+q("10文字以内")+"から"+q("20文字以内")+"に変更",
+    ]) {
+      const request=revise(first,change);
+      assert.deepEqual(checkRules(request,"1月2日 9:30 10時"),{date:"ok",length:"ok",required:"ok"},request);
+      assert.deepEqual(checkRules(request,"1月2日 8:30 10時"),{date:"attention",length:"ok",required:"ok"},request);
+    }
+    const extra=revise(first,"日時："+q("1月3日 9:30")+"も追記");
+    assert.equal(checkRules(extra,"1月3日 9:30 10時").date,"attention");
+    assert.equal(checkRules(extra,"1月2日 8:30、1月3日 9:30 10時").date,"ok");
+  }
+  const unclear=revise(first,"時刻を「後ほど」に変更。文字数を『未定』に変更");
+  assert.deepEqual(checkRules(unclear,"1月2日 8:30 10時"),{date:"unchecked",length:"unchecked",required:"ok"});
+});
+
+test("partial quotation keeps dates paired with their times without absorbing a required word",()=>{
+  for (const prompt of ["日時：1月2日 「8:30」","日時：「1月2日」「8:30」","日時：『1月2日』 8:30"]) {
+    for (const request of [prompt,revise("案内",prompt)]) {
+      assert.deepEqual(checkRules(request,"1月2日 18:30、1月3日 8:30"),{date:"attention"},request);
+      assert.deepEqual(checkRules(request,"1月2日 8:30"),{date:"ok"},request);
+    }
+  }
+  assert.deepEqual(checkRules("日時：1月2日 「10時」も必ず含める","1月2日 お知らせは10時"),{date:"ok",required:"ok"});
+  assert.deepEqual(checkRules("日時：1月2日 「調整中」","1月2日"),{date:"unchecked"});
+  assert.deepEqual(checkRules("文字数：「10」文字以内","会場についてのお知らせです"),{length:"attention"});
+  assert.deepEqual(checkRules("文字数：「10」文字以内","会場"),{length:"ok"});
+  assert.deepEqual(checkRules("時刻：「8:30」または「9:30」","8:30"),{date:"unchecked"});
+  assert.deepEqual(checkRules("文字数：「10文字以内」または「20文字以上」","会場"),{length:"unchecked"});
+  assert.deepEqual(checkRules("日付：「1月2日」 時刻：「調整中」 文字数：「10文字以内」","1月2日 8:30"),{date:"unchecked",length:"ok"});
+  assert.deepEqual(checkRules("日付：「1月2日」 時刻：「8:30」 文字数：「調整中」","1月2日 18:30"),{date:"attention",length:"unchecked"});
+});
+
+test("a quoted numeric value cannot also be collected as a word or preserved phrase",()=>{
+  for (const [left,right] of quotePairs) {
+    const q=value=>left+value+right;
+    const prompt="文字数："+q("20文字以内")+"　「10時」も必ず含める";
+    assert.deepEqual(checkRules(prompt,"10時"),{length:"ok",required:"ok"});
+    assert.deepEqual(checkRules(prompt,"本文"),{length:"ok",required:"attention"});
+    assert.deepEqual(checkRules("時刻："+q("08:30")+"を必ず含める","8:30"),{date:"ok"});
+    assert.deepEqual(checkRules("日時："+q("1月2日 8:30")+"を変更しない","1月2日 8:30"),{date:"ok"});
+  }
+  const mixed="日時：「1月2日 8:30」 『10時』も必ず含める";
+  assert.deepEqual(checkRules(mixed,"1月2日 08:30 10時"),{date:"ok",required:"ok"});
+  assert.deepEqual(checkRules(mixed,"1月2日 18:30 10時"),{date:"attention",required:"ok"});
+});
+
+test("an explicit heading immediately followed by its quoted value keeps the check",()=>{
+  for (const [left,right] of quotePairs.slice(1)) {
+    const q=value=>left+value+right;
+    const prompt="必須語：会場 日付"+q("1月2日")+"　時刻"+q("8:30")+" 文字数"+q("15文字以内");
+    for(const request of [prompt,revise("案内",prompt)]) {
+      assert.deepEqual(checkRules(request,"会場 1月2日 8:30"),{required:"ok",date:"ok",length:"ok"});
+      assert.deepEqual(checkRules(request,"会場 1月2日 18:30、1月3日 8:30"),{required:"ok",date:"attention",length:"attention"});
+    }
+    assert.deepEqual(checkRules("文字数"+q("10文字以内")+"。必須語：会場","会場についてのお知らせです"),
+      {length:"attention",required:"ok"});
+    assert.deepEqual(checkRules("日付：1月2日 時刻"+q("調整中"),"1月2日"),{date:"unchecked"});
+  }
+});

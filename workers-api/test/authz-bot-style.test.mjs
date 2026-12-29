@@ -1335,3 +1335,23 @@ for (const redo of ["inbox","task"]) for (const [example,change,body,items] of [
   await protectDoc(f.c,f.previous);
   for (const read of readers) assert.equal(await read(),undefined);
 });
+
+for (const redo of [false,"inbox","task"]) for(const [example,body,expected] of [
+  ["missing","1月2日 18:30、説明会は10時。会場についてのお知らせです",{date:"attention",length:"attention",required:"ok"}],
+  ["complete","1月2日 8:30 会場 10時",{date:"ok",length:"ok",required:"ok"}],
+  ["unclear","1月2日 8:30 会場",{date:"unchecked",length:"unchecked",required:"attention"}],
+]) test("quality quoted constraints across inbox, history, conversation and MCP "+(redo||"initial")+" "+example,{skip:!READY},async t=>{
+  const conditions=example==="unclear" ? "日付：1月2日　時刻：「調整中」。文字数：『短め』" :
+    "日付：1月2日　時刻：「8:30」。文字数：『18文字以内』";
+  const words="必須語：会場。「10時」も必ず含める";
+  const f=await qualityFixture(t,{redo,body,pack:false,
+    instruction:redo ? words : conditions+"。"+words,change:conditions});
+  assert.equal(f.draft.status,"draft");
+  assert.equal((await f.inbox()).state,"pending");
+  await f.run({...f.env,AI:undefined});
+  const readers=[f.inbox,f.history,f.thread,f.received];
+  for (const read of readers) assert.deepEqual(await read(),{state:"done",items:expected});
+  assert.deepEqual(f.sent,[]);
+  await protectDoc(f.c,f.previous??f.draft.id);
+  for (const read of readers) assert.equal(await read(),undefined);
+});
