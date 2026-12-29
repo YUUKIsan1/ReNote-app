@@ -23,7 +23,6 @@ export type ManagedTemplate = TemplateContent & {
   is_published: boolean
   clone_count: number
 }
-export type DetachedTemplate = Pick<ManagedTemplate, "title" | "public_slug" | "is_published" | "clone_count">
 export type Candidates = {
   tasks: { id: string; title: string; description: string; selected?: boolean }[]
   documents: {
@@ -58,21 +57,13 @@ export function publishTemplate(id: string, selection: Selection, version: strin
   })
 }
 
-export function fetchDetachedTemplates() {
-  return apiFetch<DetachedTemplate[]>("/api/v1/project-templates", { cache: "no-store" })
-}
-
-export function changeVisibility(id: string | null, slug: string, publish: boolean) {
+export function changeVisibility(id: string, publish: boolean) {
   const body = JSON.stringify({ is_published: publish })
-  return id
-    ? apiFetch<ManagedTemplate>(`/api/v1/projects/${id}/template`, { method: "PATCH", body, cache: "no-store" })
-    : apiFetch<ManagedTemplate>(`/api/v1/project-templates/${slug}`, { method: "PATCH", body, cache: "no-store" })
+  return apiFetch<ManagedTemplate>(`/api/v1/projects/${id}/template`, { method: "PATCH", body, cache: "no-store" })
 }
 
-export function deleteTemplate(id: string | null, slug: string) {
-  return id
-    ? apiFetch(`/api/v1/projects/${id}/template`, { method: "DELETE" })
-    : apiFetch(`/api/v1/project-templates/${slug}`, { method: "DELETE" })
+export function deleteTemplate(id: string) {
+  return apiFetch(`/api/v1/projects/${id}/template`, { method: "DELETE" })
 }
 
 export function cloneTemplate(slug: string, owner: string, key: string) {

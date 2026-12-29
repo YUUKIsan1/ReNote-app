@@ -270,7 +270,7 @@ test("pre-SQL Project list/show omit completed_at instead of inventing null", as
 
 const timelineTask = (id) => ({ id, project_id: 1, title: "Protected task", status: "pending", scheduled_at: new Date("2026-12-28T16:45:00Z"), approved_at: null, option_id: null, description: "body-marker", source_memo_text: "memo-marker" });
 test("timeline returns explicit minimal fields and scopes both queries to owner or membership", async () => {
-  const client = clientWith([[project],[timelineTask(12)]]);
+  const client = clientWith([[{ ...project, has_completed_at: true }],[timelineTask(12)]]);
   const payload = await new PostgresProjectReader(client,"7").timeline();
   assert.deepEqual(payload.projects,[{id:"1",name:"Project",role:"editor",completed_at:null,total_task_count:6,completed_task_count:2}]);
   assert.deepEqual(payload.tasks,[{id:"12",project_id:"1",title:"Protected task",status:"pending",status_option:null,scheduled_at:"2026-12-28T16:45:00.000Z",approved_at:null}]);

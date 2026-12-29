@@ -39,9 +39,13 @@ const asWriter = async fn => {
   try { return await fn(); } finally { await client.query("RESET ROLE"); }
 };
 
-test("pre-SQL list/show and ordinary updates omit unavailable completion state", enabled, async () => {
+test("pre-SQL list, timeline, detail and ordinary updates omit unavailable completion state", enabled, async () => {
   const reader = new PostgresProjectReader(client, owner);
   assert.equal(Object.hasOwn((await reader.list({})).projects[0], "completed_at"), false);
+  const timeline = await reader.timeline();
+  assert.deepEqual(timeline.projects, [{
+    id: projectId, name: "Completion", role: "owner", total_task_count: 0, completed_task_count: 0,
+  }]);
   assert.equal(Object.hasOwn((await reader.show(projectId)).project, "completed_at"), false);
   const updated = await updateProject(client, owner, projectId, { outcome: "SQL適用前の通常編集" });
   assert.equal(updated.project.outcome, "SQL適用前の通常編集");
@@ -51,6 +55,7 @@ test("pre-SQL list/show and ordinary updates omit unavailable completion state",
 test("completion SQL upgrades old rows as NULL and re-applies without changing rows or broadening grants", enabled, async () => {
   for (let i = 0; i < 2; i++) await client.query(readSql("add-project-completion-production.sql"));
   assert.equal((await client.query("SELECT completed_at FROM projects WHERE id=$1", [projectId])).rows[0].completed_at, null);
+  assert.equal((await new PostgresProjectReader(client, owner).timeline()).projects[0].completed_at, null);
   const column = (await client.query(`SELECT data_type, datetime_precision, is_nullable, column_default
     FROM information_schema.columns WHERE table_schema='public' AND table_name='projects' AND column_name='completed_at'`)).rows[0];
   assert.deepEqual(column, { data_type: "timestamp without time zone", datetime_precision: 6, is_nullable: "YES", column_default: null });
@@ -79,6 +84,9 @@ test("real owner completes/reopens idempotently; Task changes and other fields d
   assert.equal(await stored(), timestamp);
   const task = await seedTask(client, owner, { projectId });
   const listed = await asWriter(() => new PostgresProjectReader(client, member).list({}));
+  const timeline = await asWriter(() => new PostgresProjectReader(client, member).timeline());
+  assert.equal(timeline.projects[0].completed_at, first.project.completed_at);
+  assert.equal(timeline.tasks[0].id, task);
   assert.equal(listed.projects[0].completed_at, first.project.completed_at);
   assert.equal(listed.projects[0].total_task_count, 1);
   assert.equal(listed.projects[0].completed_task_count, 0);

@@ -138,6 +138,36 @@ for (const enabled of [false, true]) test(`owner selection excludes protected do
   await act(async () => root.unmount())
 })
 
+test("existing projects can still stop sharing and delete a template by project ID", async () => {
+  const root = createRoot(document.body)
+  const calls = []
+  const saved = { ...template, public_slug: slug, is_published: true }
+  win.api = async (url, init) => {
+    calls.push([url, init.method ?? "GET", init.body && JSON.parse(init.body)])
+    if (init.method === "PATCH") return { ...saved, is_published: false }
+    if (init.method === "DELETE") return { deleted: true }
+    return { template: saved, tasks: [], documents: [] }
+  }
+  const click = async label => {
+    const button = [...document.querySelectorAll("button")].find(el => el.textContent === label)
+    assert.ok(button, label)
+    await act(async () => button.click())
+  }
+  await act(async () => root.render(createElement(TemplateEditor, { projectId: "42", name: "動画", close() {} })))
+  await click("公開を停止")
+  assert.match(document.body.textContent, /公開を再開/)
+  await click("テンプレートを削除")
+  assert.equal(calls.length, 2)
+  await click("削除する")
+  assert.deepEqual(calls, [
+    ["/api/v1/projects/42/template", "GET", undefined],
+    ["/api/v1/projects/42/template", "PATCH", { is_published: false }],
+    ["/api/v1/projects/42/template", "DELETE", undefined],
+  ])
+  assert.ok(!document.body.textContent.includes(path))
+  await act(async () => root.unmount())
+})
+
 test("republication restores only previously selected candidates in saved document order", async () => {
   const root = createRoot(document.body)
   const previews = []

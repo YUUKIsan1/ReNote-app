@@ -2,13 +2,11 @@
 
 import { useState } from "react"
 import { Copy } from "lucide-react"
-import {
-  changeVisibility, deleteTemplate, fetchDetachedTemplates, type DetachedTemplate, type ManagedTemplate,
-} from "@/lib/api/project-templates"
+import { changeVisibility, deleteTemplate, type ManagedTemplate } from "@/lib/api/project-templates"
 
 export function TemplateControls({ template, projectId, onChange }: {
-  template: DetachedTemplate
-  projectId: string | null
+  template: ManagedTemplate
+  projectId: string
   onChange: (next: ManagedTemplate | null) => void
 }) {
   const [confirm, setConfirm] = useState(false)
@@ -24,10 +22,10 @@ export function TemplateControls({ template, projectId, onChange }: {
         await navigator.clipboard.writeText(url)
         setMessage("リンクをコピーしました")
       } else if (action === "delete") {
-        await deleteTemplate(projectId, template.public_slug)
+        await deleteTemplate(projectId)
         onChange(null)
       } else {
-        onChange(await changeVisibility(projectId, template.public_slug, !template.is_published))
+        onChange(await changeVisibility(projectId, !template.is_published))
       }
     } catch {
       setMessage(action === "copy" ? "リンクを選択してコピーしてください" :
@@ -63,37 +61,4 @@ export function TemplateControls({ template, projectId, onChange }: {
     </>}
     {message && <p role="status">{message}</p>}
   </section>
-}
-
-// Source Projects can disappear while their share links remain active.
-export function DetachedTemplates() {
-  const [templates, setTemplates] = useState<DetachedTemplate[]>()
-  const [error, setError] = useState(false)
-  const [loading, setLoading] = useState(false)
-
-  async function load() {
-    if (loading) return
-    setLoading(true)
-    setError(false)
-    try {
-      setTemplates(await fetchDetachedTemplates())
-    } catch {
-      setError(true)
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  return <details className="mx-auto w-full max-w-[1120px] px-4 py-2 text-text-primary md:px-8"
-    onToggle={event => { if (event.currentTarget.open) void load() }}>
-    <summary className="min-h-12 cursor-pointer py-3 text-sm font-semibold">削除したProjectのテンプレート</summary>
-    {loading ? <p role="status">確認しています…</p> : error ? (
-      <p role="alert">テンプレートを確認できませんでした。閉じてもう一度お試しください。</p>
-    ) : templates?.length === 0 ? <p className="text-sm text-text-muted">対象のテンプレートはありません</p> :
-      templates?.map(item => <div className="mb-4 max-w-xl" key={item.public_slug}>
-        <h3 className="mb-2 font-semibold [overflow-wrap:anywhere]">{item.title}</h3>
-        <TemplateControls projectId={null} template={item} onChange={next => setTemplates(current =>
-          current?.flatMap(row => row.public_slug === item.public_slug ? next ? [next] : [] : [row]))} />
-      </div>)}
-  </details>
 }
