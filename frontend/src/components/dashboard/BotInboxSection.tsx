@@ -1,5 +1,7 @@
 "use client"
 
+import { DraftCheckBadge } from "@/components/bot/DraftCheckBadge"
+import { correctionNote } from "../../../../shared/draft-quality.ts"
 import { REFERENCE_EDIT_MESSAGE, stripReferenceLines } from "../../../../shared/bot-references.ts"
 import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
@@ -115,20 +117,28 @@ export function BotInboxSection({ initial, now }: { initial?: BotInbox; now?: nu
     setWaiting([...pending.current.values()].map(p => p.item))
   }
 
-  const showMore = async () => {
+  const loadPage = async (refresh = false) => {
     if (!owner || !inbox || paging.current) return
     const nextLimit = visibleLimit + INBOX_VISIBLE
-    if (inbox.items.filter(item => !hidden.has(item.id)).length > visibleLimit) {
+    if (!refresh && inbox.items.filter(item => !hidden.has(item.id)).length > visibleLimit) {
       setVisibleLimit(nextLimit)
       return
     }
-    if (!inbox.next_cursor) return
+    if (!refresh && !inbox.next_cursor) return
     paging.current = true
     setLoadingMore(true)
     setPageError(null)
     try {
-      const page = await apiFetchForOwner<BotInbox>(`/api/v1/bot/inbox?cursor=${encodeURIComponent(inbox.next_cursor)}`, owner, { method: "GET", cache: "no-store" })
+      const query = refresh || !inbox.next_cursor ? "" : `?cursor=${encodeURIComponent(inbox.next_cursor)}`
+      const page = await apiFetchForOwner<BotInbox>(`/api/v1/bot/inbox${query}`, owner, { method: "GET", cache: "no-store" })
       if (!mounted.current) return
+      if (refresh) {
+        // A fresh count already excludes receipts saved since the first load.
+        setHidden(current => new Set([...current].filter(id => pending.current.has(id) || page.items.some(item => item.id === id))))
+        setInbox(page)
+        setVisibleLimit(INBOX_VISIBLE)
+        return
+      }
       setInbox(current => {
         if (!current) return current
         const items = [...new Map([...current.items, ...page.items].map(item => [item.id, item])).values()]
@@ -137,7 +147,7 @@ export function BotInboxSection({ initial, now }: { initial?: BotInbox; now?: nu
       })
       setVisibleLimit(nextLimit)
     } catch {
-      if (mounted.current) setPageError("続きを取得できませんでした。もう一度「ほかの結果を表示」を押してください。")
+      if (mounted.current) setPageError(refresh ? "点検結果を更新できませんでした。もう一度お試しください。" : "続きを取得できませんでした。もう一度「ほかの結果を表示」を押してください。")
     } finally {
       paging.current = false
       if (mounted.current) setLoadingMore(false)
@@ -175,6 +185,7 @@ export function BotInboxSection({ initial, now }: { initial?: BotInbox; now?: nu
               <p className="mt-0.5 text-xs text-text-muted">{inboxArrivalLabel(item.completed_at, now)}・{item.bot_name}</p>
             </div>
           </div>
+          {item.result_href && <DraftCheckBadge check={item.draft_check} />}
           {(!item.result_href || (item.source_kind === "task" && !item.task?.version)) && (
             <p className="mt-2 text-sm leading-6 text-text-secondary">「OK」では受け取りのみ記録します。</p>
           )}
@@ -186,8 +197,11 @@ export function BotInboxSection({ initial, now }: { initial?: BotInbox; now?: nu
             <button type="button" className="action-secondary action-compact" onClick={() => setRedoFor(item)}>やり直し</button>
           </div>
         </li>)}
+        {visible.some(item => item.draft_check?.state === "pending") && <li className="px-3 py-2">
+          <button type="button" className="action-secondary min-h-11 w-full" disabled={loadingMore || !owner} onClick={() => void loadPage(true)}>点検結果を更新</button>
+        </li>}
         {more > 0 && <li className="px-3 py-2">
-          <button aria-busy={loadingMore} type="button" className="action-secondary w-full" disabled={loadingMore || !owner} onClick={() => void showMore()} aria-label="ほかの結果を表示"><ActionLabel busy={loadingMore} pendingText="読み込み中…">{`ほか ${more} 件を表示`}</ActionLabel></button>
+          <button aria-busy={loadingMore} type="button" className="action-secondary w-full" disabled={loadingMore || !owner} onClick={() => void loadPage()} aria-label="ほかの結果を表示"><ActionLabel busy={loadingMore} pendingText="読み込み中…">{`ほか ${more} 件を表示`}</ActionLabel></button>
         </li>}
         {pageError && <li role="alert" className="px-3 py-2 text-sm text-status-failed">{pageError}</li>}
       </ul>
@@ -228,7 +242,7 @@ export function BotInboxSection({ initial, now }: { initial?: BotInbox; now?: nu
 function RedoSheet({ item, onClose, onSubmit }: { item: BotInboxItem; onClose: () => void; onSubmit: (note: string) => Promise<void> }) {
   const titleId = useId()
   const noteId = useId()
-  const [note, setNote] = useState("")
+  const [note, setNote] = useState(() => item.result_href ? correctionNote(item.draft_check) : "")
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const length = reviewNoteLength(note)

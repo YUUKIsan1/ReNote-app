@@ -1017,3 +1017,185 @@ test("semantic receipts combine the delivered page and pack without tracking a l
   assert.equal(links.filter(r=>r.parent_kind==="document"&&r.parent_id===one).length,1);
   assert.equal(links.filter(r=>r.parent_kind==="memo"&&r.parent_id===extra).length,1);
 });
+
+async function qualityFixture(t, {enabled=true, install=true, pack=true,link=false,memo=false,redo=false}={}) {
+  const f=await semanticFixture(t);
+  const {c,owner,page,task,project}=f;
+  await c.query(`GRANT INSERT(user_id,project_id,title,excerpt,source_task_id,document_type,document_kind,post_format,publication_status,generated_at,created_at,updated_at)
+    ON documents TO renote_prod_workers_writer;
+    GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO renote_prod_workers_writer`);
+  if (install) {
+    await c.query(file("add-draft-quality-production.sql"));
+    await c.query(file("add-draft-quality-production.sql"));
+  }
+  const sent=[];
+  const env={MCP_ENABLED:"true",MCP_BOT_REQUESTS_ENABLED:"true",MCP_DOCUMENT_READ_ENABLED:"true",MCP_READ_ENABLED:"true",BOT_DRAFT_CHECKS_ENABLED:enabled?"true":"false", MCP_CONTEXT_PACK_ENABLED:"true",MCP_STYLE_NOTE_ENABLED:"true",
+    DRAFT_CHECK_MODEL:"mock",AI:{run:async(_,input)=>{sent.push(JSON.stringify(input));return {response:'{"sources":"attention","style":"ok"}'};}}};
+  const {runBotWrite}=await import("../src/bot-writes.ts");
+  const {readBrowserBotInbox}=await import("../src/bot-inbox.ts");
+  const {listBrowserBotRequests,readBrowserBotConversation}=await import("../src/bot-requests.ts");
+  await c.query("UPDATE documents SET excerpt=$1 WHERE id=$2",["配信しない行😀\n  旅費は未定  \nこの行も送らない",page]);
+  const note=await seedDocument(c,owner.id,{projectId:project,title:"参考"});
+  await c.query("UPDATE documents SET excerpt='旅費のスタイル' WHERE id=$1",[note]);
+  await f.save({style_document_id:note});
+  const memoId=memo?await seedMemo(c,owner.id,{projectId:project,text:"旅費の原本"}):null;
+  let request=await f.create(task,{instruction:"必須語：旅費\n見出しを付ける。",...(link?{reference_document_ids:[page]}:{})});
+  let previous;
+  if (redo) {
+    previous=await completeDraft(f,request.id,"旅費は据え置き");
+    const review=await f.as(()=>reviewBrowserBotRequest(c,f.session,request.id,
+      {decision:"redo",note:"前稿の「据え置き」を変更しない",client_operation_id:crypto.randomUUID()},{overnight:false,canNotify:()=>false}));
+    request=review.reply;
+  }
+  const item=await f.as(()=>useBotConnection(c,f.token,["bot_requests:read"],async(s,db)=>
+    (await queryBotRequests(db,s,{view:"pending",limit:20},null,{draftChecks:enabled,conversations:true})).items[0]));
+  if(pack) await f.read({bot_request_id:request.id},env);
+  const save=()=>f.as(()=>useBotConnection(c,f.token,["documents:draft:create"],(actor,db)=>runBotWrite(db,actor,"create_document_draft",
+    {request_id:item.write_request_id,bot_request_id:item.id,project_id:project,title:"結果",body:"旅費を公開"},
+    crypto.randomUUID(),new AbortController().signal,undefined,{botRequestsEnabled:true,draftChecks:enabled})));
+  const draft=await save();
+  const inbox=(session=f.session,on=enabled)=>f.as(async()=>(await readBrowserBotInbox(c,session,undefined,on)).items[0]?.draft_check);
+  const history=()=>f.as(async()=>(await listBrowserBotRequests(c,f.session,undefined,true,true)).requests[0]?.draft_check);
+  const thread=()=>f.as(async()=>(await readBrowserBotConversation(c,f.session,request.id,true))?.requests[0]?.draft_check);
+  const received=(grant=f.token)=>f.as(()=>useBotConnection(c,grant,["bot_requests:read"],async(s,db)=>
+    (await queryBotRequests(db,s,{view:"completed",limit:20},null,{draftChecks:true})).items[0]?.draft_check));
+  const run=async(opts=env)=>{const {processDraftCheck}=await import("../src/draft-quality.ts");return f.as(()=>processDraftCheck(c,opts));};
+  return {...f,env,draft,sent,save,run,inbox,history,thread,received,memoId,previous};
+}
+
+test("quality runs after commit, includes only delivered passages, checks owner, assigned connection and current versions", {skip:!READY},async t=>{
+  const f=await qualityFixture(t);
+  assert.equal(f.sent.length,0);
+  assert.equal((await f.inbox()).state,"pending");
+  assert.match(f.draft.draft_check_hint,/list_bot_requests/);
+  assert.equal((await f.save()).draft_check_hint,f.draft.draft_check_hint);
+  await f.run();
+  await f.run();
+  assert.equal(f.sent.length,1);
+  assert.match(f.sent[0],/旅費は未定/);
+  assert.match(f.sent[0],/旅費のスタイル/);
+  assert.doesNotMatch(f.sent[0],/送らない|配信しない|必須語/);
+  const check=await f.inbox();
+  assert.equal(check.state,"done");
+  assert.deepEqual(check.items,{required:"ok",heading:"attention",sources:"attention",style:"ok"});
+  assert.deepEqual(await f.history(),check);
+  assert.deepEqual(await f.thread(),check);
+  assert.deepEqual(await f.received(),check);
+  assert.equal(await f.inbox(undefined,false),undefined);
+  assert.equal(await f.inbox({...f.session,subject:f.other.subject}),undefined);
+  assert.equal(await f.received(await f.connection(f.owner,f.scopes)),undefined);
+  assert.doesNotMatch(JSON.stringify((await f.c.query("SELECT * FROM bot_draft_checks")).rows),/旅費|必須語|未定/);
+  await protectDoc(f.c,f.page);
+  assert.equal(await f.inbox(),undefined);
+  assert.equal(await f.received(),undefined);
+});
+test("quality never sends protected or stale data and hides revoked checks", {skip:!READY},async t=>{
+  const f=await qualityFixture(t);
+  await protectDoc(f.c,f.page);
+  await f.run();
+  assert.deepEqual(f.sent,[]);
+  assert.equal(await f.inbox(),undefined);
+});
+test("quality outages retry within bounds, keep rule results and exclude moved drafts", {skip:!READY},async t=>{
+  const f=await qualityFixture(t);
+  let calls=0;
+  f.env.AI.run=async()=>{calls++;throw Error("private")};
+  for(let i=0;i<4;i++) {
+    await f.c.query("UPDATE bot_draft_checks SET next_at=now()");
+    await f.run();
+    assert.equal((await f.inbox()).items.heading,"attention");
+  }
+  assert.ok(calls>=2 && calls<=3);
+  const check=await f.history();
+  assert.equal(check.items.sources,"unchecked");
+  assert.equal(check.items.heading,"attention");
+  await f.c.query("UPDATE documents SET project_id=NULL WHERE id=$1",[f.draft.id]);
+  assert.equal(await f.history(),undefined);
+});
+test("quality dispatch revalidates revocation after inference before storing", {skip:!READY},async t=>{
+  const f=await qualityFixture(t);
+  const {client}=await makeAuthzDb();
+  try {
+    f.env.AI.run=async()=>{await client.query("UPDATE bot_connections SET revoked_at=now() WHERE id=$1",[f.token.connectionId]);return {response:'{"sources":"ok","style":"ok"}'};};
+    await f.run();
+    assert.equal(await f.history(),undefined);
+    assert.deepEqual((await f.c.query("SELECT items FROM bot_draft_checks")).rows[0].items,{});
+  } finally {client.release()}
+});
+for (const options of [{enabled:false},{install:false},{pack:false}]) test("quality does not block saving "+JSON.stringify(options),{skip:!READY},async t=>{
+  const f=await qualityFixture(t,options);
+  assert.equal(f.draft.status,"draft");
+  assert.equal(f.sent.length,0);
+  if (options.pack===false) {
+    await f.run();
+    assert.deepEqual((await f.inbox()).items,{required:"ok",heading:"attention"});
+    assert.deepEqual(f.sent,[]);
+  } else assert.equal(await f.inbox(),undefined);
+});
+
+test("quality rechecks attachments delivered only as links without sending them", {skip:!READY}, async t=>{
+  const f=await qualityFixture(t,{link:true,pack:false});
+  await f.c.query("UPDATE documents SET project_id=NULL WHERE id=$1",[f.page]);
+  await f.run();
+  assert.equal(await f.inbox(),undefined);
+  assert.equal(f.sent.length,0);
+});
+test("quality retains rule results without the optional binding", {skip:!READY},async t=>{
+  const f=await qualityFixture(t);
+  await f.run({...f.env,AI:undefined});
+  const check=await f.history();
+  assert.deepEqual(check.items,{heading:"attention",required:"ok",sources:"unchecked",style:"unchecked"});
+  await f.c.query("DELETE FROM bot_requests WHERE result_id=$1",[f.draft.id]);
+  assert.equal((await f.c.query("SELECT * FROM bot_draft_checks")).rowCount,0);
+});
+test("quality skips protected results", {skip:!READY},async t=>{
+  const f=await qualityFixture(t);
+  await protectDoc(f.c,f.draft.id);
+  await f.run();
+  assert.equal(await f.history(),undefined);
+  assert.deepEqual(f.sent,[]);
+});
+test("quality retries a lost lease and reports failure after the last lost attempt", {skip:!READY},async t=>{
+  const f=await qualityFixture(t);
+  await f.c.query("UPDATE bot_draft_checks SET attempts=3,lease=gen_random_uuid(),next_at=now()");
+  await f.run();
+  assert.deepEqual(await f.inbox(),{state:"failed",items:{}});
+  assert.deepEqual(f.sent,[]);
+});
+
+test("quality never calls inference during withdrawal", {skip:!READY},async t=>{
+  const f=await qualityFixture(t);
+  await markWithdrawalStarted(f.c,f.owner.subject);
+  await f.run();
+  assert.deepEqual(f.sent,[]);
+  assert.deepEqual((await f.c.query("SELECT items FROM bot_draft_checks")).rows[0].items,{});
+});
+
+test("quality rejects a protected memo and its derived draft before inference", {skip:!READY},async t=>{
+  const f=await qualityFixture(t,{memo:true});
+  assert.equal((await f.inbox()).state,"pending");
+  await f.c.query(`UPDATE memos SET protection_enabled=true,memo_text='',memo_text_ciphertext=$2,
+    protection_label=$3,protection_key_version=1,protected_at=now() WHERE id=$1`,[f.memoId,"private","非公開"]);
+  await f.run();
+  assert.deepEqual(f.sent,[]);
+  assert.equal(await f.inbox(),undefined);
+});
+test("quality compares an actual previous passage and hides the result on later protection", {skip:!READY},async t=>{
+  const f=await qualityFixture(t,{redo:true});
+  await f.run();
+  assert.equal((await f.inbox()).items.preserve,"attention");
+  assert.match(f.sent[0],/旅費は据え置き/);
+  await protectDoc(f.c,f.previous);
+  assert.equal(await f.inbox(),undefined);
+});
+test("quality suppresses stale source versions, revoked context scope and stale drafts", {skip:!READY},async t=>{
+  const f=await qualityFixture(t);
+  await f.c.query("UPDATE bot_connections SET scopes=array_remove(scopes,'context:read') WHERE id=$1",[f.token.connectionId]);
+  assert.equal(await f.history(),undefined);
+  await f.c.query("UPDATE bot_connections SET scopes=$1 WHERE id=$2",[f.scopes,f.token.connectionId]);
+  assert.equal((await f.inbox()).state,"pending");
+  await f.c.query("UPDATE documents SET excerpt='変更あり' WHERE id=$1",[f.page]);
+  await f.run();
+  assert.deepEqual(f.sent,[]);
+  assert.equal(await f.inbox(),undefined);
+});

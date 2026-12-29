@@ -4,7 +4,7 @@ const MODEL = "@cf/baai/bge-m3";
 const DIMENSIONS = 1024;
 const TOP_K = 64;
 export type Match = {revision: string; part: number; score: number};
-export type ContextBindings = Pick<Env,"CONTEXT_SEMANTIC_ENABLED"|"VECTORIZE"|"AI"|"CONTEXT_QUEUE">;
+export type ContextBindings = Pick<Env,"BOT_DRAFT_CHECKS_ENABLED"|"CONTEXT_SEMANTIC_ENABLED"|"VECTORIZE"|"AI"|"CONTEXT_QUEUE">;
 export function enabled(env: ContextBindings) {
   return env.CONTEXT_SEMANTIC_ENABLED === "true" && !!env.AI?.run && !!env.VECTORIZE?.query
     && !!env.VECTORIZE.upsert && !!env.VECTORIZE.deleteByIds && !!env.VECTORIZE.getByIds && !!env.CONTEXT_QUEUE?.send;

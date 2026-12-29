@@ -62,6 +62,7 @@ function requestError(error: BotRequestError): Response {
 }
 
 function publicRequest(row: {
+  draft_check?: InboxItem["draft_check"];
   id: string; source_kind: "task" | "document"; source_id: string; operation: string; state: string;
   target_status: string | null; created_at: Date | string; expires_at: Date | string;
   created_by_bot?: boolean; connection_id?: string; connection_disconnected?: boolean;
@@ -86,6 +87,7 @@ function publicRequest(row: {
     instruction: prompt?.text,
     ...(prompt?.needsEdit ? { reference_needs_edit: true } : {}),
     result_href: resultHref,
+    ...(resultHref && row.draft_check ? {draft_check:row.draft_check} : {}),
     wake_state: row.wake_state ?? null,
     ...(row.request_mode ? { request_mode: row.request_mode, due_at: row.due_at ? new Date(row.due_at).toISOString() : null, conversation_id: row.conversation_id, reply_to_request_id: row.reply_to_request_id ?? null } : {}),
     ...(Object.hasOwn(row,"result_text") ? {
@@ -110,6 +112,7 @@ function publicInboxItem(item: InboxItem) {
     source_title: item.source_title,
     result_href: item.result_id ? `/documents/${item.result_id}` : null,
     result_title: item.result_title,
+    ...(item.result_id && item.draft_check ? {draft_check:item.draft_check} : {}),
     completed_at: iso(item.completed_at),
     bot_name: item.bot_name,
     task: item.task_status ? { status: item.task_status, version: item.task_version } : null,
@@ -147,6 +150,7 @@ export async function handleBotRequests(request: Request, env: Env, fetchImpl: t
     if (!botRequestsUiEnabled(env) || (context && !contextPacksEnabled(env))) return fail(404, "not_found", "見つかりません。");
     if (!botManagementReady(env)) return fail(503, "bot_disabled", "Bot接続は準備中です。");
     const session = await authenticate(request, env);
+    const draftChecks = env.BOT_DRAFT_CHECKS_ENABLED === "true";
     if (!(await env.BOT_OAUTH_RATE!.limit({ key: `browser:${session.subject}` })).success) return fail(429, "rate_limited", "時間をおいて再試行してください。");
     const url = new URL(request.url);
     const conversations = botRequestConversationsEnabled(env);
@@ -155,7 +159,7 @@ export async function handleBotRequests(request: Request, env: Env, fetchImpl: t
       if (!botInboxEnabled(env) || request.method !== "GET") return fail(404, "not_found", "見つかりません。");
       if ([...url.searchParams.keys()].some(key => url.searchParams.getAll(key).length !== 1)) return fail(400, "invalid_request", "リクエストが無効です。");
       const page = inboxPageSchema.parse(Object.fromEntries(url.searchParams));
-      const inbox = await db(env, client => readBrowserBotInbox(client, session, page.cursor));
+      const inbox = await db(env, client => readBrowserBotInbox(client, session, page.cursor, draftChecks));
       return json({ items: inbox.items.map(publicInboxItem), count: inbox.count, limit: INBOX_LIMIT, next_cursor: inbox.next_cursor });
     }
     if (request.method === "GET" && url.pathname === "/api/v1/bot/requests") {
@@ -164,7 +168,7 @@ export async function handleBotRequests(request: Request, env: Env, fetchImpl: t
         if (!conversations) return fail(404, "not_found", "見つかりません。");
         const root = uuid.safeParse(url.searchParams.get("conversation_id"));
         if (!root.success || keys.length !== 1) return fail(400, "invalid_request", "リクエストが無効です。");
-        const page = await db(env, client => readBrowserBotConversation(client, session, root.data.toLowerCase()));
+        const page = await db(env, client => readBrowserBotConversation(client, session, root.data.toLowerCase(), draftChecks));
         if (!page) return fail(404, "not_found", "見つかりません。");
         return json({ ...page, requests: page.requests.map(publicRequest) });
       }
@@ -172,7 +176,7 @@ export async function handleBotRequests(request: Request, env: Env, fetchImpl: t
       if (source && (!source.success || keys.some(key => !["source_kind", "source_id"].includes(key) || url.searchParams.getAll(key).length !== 1))) {
         return fail(400, "invalid_request", "リクエストが無効です。");
       }
-      const page = await db(env, client => listBrowserBotRequests(client, session, source?.success ? source.data : undefined, conversations));
+      const page = await db(env, client => listBrowserBotRequests(client, session, source?.success ? source.data : undefined, conversations, draftChecks));
       return json({
         requests: page.requests.map(publicRequest), truncated: page.truncated,
         ...(source?.success && source.data.source_kind === "task"

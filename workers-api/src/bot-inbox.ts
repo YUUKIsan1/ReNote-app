@@ -1,3 +1,5 @@
+import { attachChecks } from "./draft-quality.ts";
+import type { DraftCheck } from "../../shared/draft-quality.ts";
 import { botVisibility } from "./bot-visibility.ts";
 import { inspectReferenceLines, stripReferenceLines } from "../../shared/bot-references.ts";
 import { z } from "zod";
@@ -47,6 +49,7 @@ export async function reviewStorageReady(client: Client): Promise<{ ready: boole
 }
 
 export type InboxItem = {
+  draft_check?: DraftCheck;
   id: string; source_kind: "task" | "document"; source_id: string; source_title: string | null;
   result_id: string | null; result_title: string | null; completed_at: Date | string; bot_name: string;
   task_status: string | null; task_version: string | null;
@@ -64,7 +67,7 @@ const UNREVIEWED = `r.user_id=$1::bigint AND r.supabase_subject=$2::uuid AND r.s
   AND r.completed_at>clock_timestamp()-interval '${INBOX_DAYS} days'`;
 
 /** Owner-only list of completed, unreviewed Document drafts from the last 7 days, newest first. */
-export function readBrowserBotInbox(client: Client, session: AuthenticatedSession, cursor?: string) {
+export function readBrowserBotInbox(client: Client, session: AuthenticatedSession, cursor?: string, draftChecks = false) {
   return browser(client, session, false, async userId => {
     const after = cursor === undefined ? null : inboxCursor.parse(cursor).split("|");
     const storage = await reviewStorageReady(client);
@@ -98,6 +101,7 @@ export function readBrowserBotInbox(client: Client, session: AuthenticatedSessio
       result_id: row.result_id ?? null, result_title: row.result_title ?? null, completed_at: row.completed_at,
       bot_name: botName(row), task_status: row.task_status ?? null, task_version: row.task_version ?? null,
     }));
+    if (draftChecks) await attachChecks(client,items);
     return { items, count: Number(count.rows[0]?.count ?? items.length),
       next_cursor: result.rows.length > INBOX_LIMIT && last ? `${last.page_time}|${last.id}` : null };
   });

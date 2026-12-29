@@ -4,8 +4,9 @@ import { ActionLabel, RetryLabel } from "@/components/common/ActionFeedback"
 import { useCallback, useContext, useEffect, useId, useRef, useState, type ComponentProps } from "react"
 import Link from "./BotRequestLink"
 import { BotRequestSourceStateContext } from "./BotRequestSourceStateContext"
+import { DraftCheckBadge } from "./DraftCheckBadge"
 import { BotConversationHistory } from "./BotConversationHistory"
-import { completionDeadline, localDeadlineValue, formatBotDeadlineJst, botDeadlineErrorMessage, OVERNIGHT_COPY, OVERNIGHT_NOTE_MAX_CHARS, overnightNoteLength, reissueDraft, type BotRequestMode, type BotRequestPreferences, type ConversationTurn } from "@/lib/bot/conversations"
+import { draftCorrection, completionDeadline, localDeadlineValue, formatBotDeadlineJst, botDeadlineErrorMessage, OVERNIGHT_COPY, OVERNIGHT_NOTE_MAX_CHARS, overnightNoteLength, reissueDraft, type BotRequestMode, type BotRequestPreferences, type ConversationTurn } from "@/lib/bot/conversations"
 import { Bot, Check, ChevronDown, FileText, Paperclip } from "lucide-react"
 import { TASK_STATUS_LABELS } from "@/lib/tasks/standard-statuses"
 import type { TaskStatus } from "@/types/task"
@@ -665,6 +666,7 @@ export function BotRequestHistory({ owner, sourceKind, sourceId, revision, onBus
                 {disconnected && reissued === item.id && <p role="status" className="mt-2 text-sm text-text-primary">{REISSUED_NOTICE}</p>}
                 <div className="mt-3 flex flex-wrap gap-2">
                   {disconnected && reissuing !== item.id && reissued !== item.id && <button className="action-secondary" disabled={locked} type="button" onClick={() => setReissuing(item.id)}>出し直す</button>}
+                  {resultsCurrent && item.result_available !== false && item.result_href && <DraftCheckBadge check={item.draft_check} />}
                   {resultsCurrent && item.result_available !== false && item.result_href && <Link className="action-secondary" href={item.result_href}>結果を開く</Link>}
                   {resultsCurrent && item.state === "completed" && item.result_available === false && <p className="text-sm text-text-secondary">返信先のドキュメントは削除されたか、表示できません。</p>}
                   {requestIsOpen(item.state, item.expires_at) && (
@@ -735,16 +737,17 @@ export function ConversationReply({ owner, sourceKind, sourceId, turn, onSaved, 
   onSaved: () => void; onBusyChange: (value: boolean) => void; onClose: () => void
 }) {
   const reissue = turn.connection_disconnected === true && turn.state === "pending"
-  const [instruction, setInstruction] = useState(() => reissue ? stripReferenceLines(turn.instruction ?? "") : "")
+  const correction = draftCorrection(turn)
+  const [instruction, setInstruction] = useState(() => reissue ? stripReferenceLines(turn.instruction ?? "") : correction)
   const [references, setReferences] = useState<InstructionReference[]>([])
   const [operationId] = useState(() => crypto.randomUUID())
   const [closed, setClosed] = useState(false)
   if (closed) return <p className="text-sm text-text-secondary">再依頼の入力を閉じました。履歴を閉じて開くと再入力できます。</p>
   const overnight = reissue && turn.request_mode === "overnight"
   const form = <BotRequestForm referenceSelection={{ references, onChange: setReferences }} owner={owner} sourceKind={sourceKind} sourceId={sourceId} instruction={instruction} initialOperationId={operationId}
-      initialPreferences={overnight ? { mode: "overnight", deadline: "" } : undefined}
+      initialPreferences={overnight ? { mode: "overnight", deadline: "" } : correction ? { mode: "deadline", deadline: "", note: correction } : undefined}
       {...(reissue ? { reissue: turn } : { replyToRequestId: turn.id, replyConnectionId: turn.connection_id })}
       onInstructionChange={setInstruction} onBusyChange={onBusyChange} onClose={reissue ? onClose : () => setClosed(true)} onSaved={onSaved} />
   if (reissue) return form
-  return <div className="rounded-lg border border-border-default bg-card p-3"><h4 className="mb-3 text-sm font-semibold text-text-primary">続けて依頼する</h4>{form}</div>
+  return <div className="rounded-lg border border-border-default bg-card p-3"><h4 className="mb-3 text-sm font-semibold text-text-primary">{correction ? "やり直しを依頼" : "続けて依頼する"}</h4>{correction && <p className="mb-2 text-sm leading-6 text-text-secondary">注意点と前回の依頼文を編集できます。添付資料は必要に応じて選び直してください。</p>}{form}</div>
 }

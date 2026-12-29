@@ -36,3 +36,4 @@ create-project-templates-production.sql
 create-document-review-shares-production.sql
 add-bot-context-pack-production.sql
 add-context-index-production.sql
+add-draft-quality-production.sql

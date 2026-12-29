@@ -1,3 +1,4 @@
+import { correctionNote } from "../../../../shared/draft-quality.ts"
 import { splitOvernightInstruction } from "../../../../shared/bot-overnight.ts"
 import { inspectReferenceLines } from "../../../../shared/bot-references.ts"
 import { botDeadlineErrorMessage } from "../../../../shared/bot-deadline.ts"
@@ -12,6 +13,7 @@ export function overnightNoteLength(value: string): number {
   return Array.from(value.trim()).length
 }
 export type ConversationTurn = {
+  draft_check?: import("../../../../shared/draft-quality.ts").DraftCheck
   id: string; conversation_id?: string; reply_to_request_id?: string | null; connection_id?: string
   source_kind: "task" | "document"; source_id?: string; source_href: string
   reference_needs_edit?: boolean; connection_disconnected?: boolean; target_status?: string | null
@@ -38,6 +40,16 @@ export function reissueDraft(turn: ConversationTurn) {
     incomplete = true
   }
   return { text, note, redo, incomplete, needsEdit: needsEdit || turn.reference_needs_edit }
+}
+
+// Never renew attachment access or truncate an earlier restriction.
+export function draftCorrection(turn: ConversationTurn) {
+  if (turn.state !== "completed" || !turn.result_href || turn.result_available === false) return ""
+  const note = correctionNote(turn.draft_check)
+  if (!note) return ""
+  const prior = reissueDraft(turn)
+  if (prior.incomplete || prior.needsEdit) return ""
+  return `やり直し：${note}\n\n${prior.text}`
 }
 
 export function conversationItems<T extends Pick<ConversationTurn, "id" | "conversation_id" | "created_at">>(rows: T[]): T[] {

@@ -28,9 +28,10 @@ const item = (n: number): BotInboxItem => ({ id: `00000000-0000-4000-8000-${Stri
   source_kind: "task", source_id: String(n), source_href: `/tasks/${n}`, source_title: `対象 ${n}`, result_href: `/documents/${n}`,
   result_title: `結果 ${n}`, completed_at: new Date(Date.UTC(2026, 11, 3, 0, -n)).toISOString(), bot_name: "QA Bot",
   task: { status: "pending", version: "1:2026-12-03T00:00:00.000000Z" } })
-async function fixture(t: TestContext, count = 25, unavailable = false) {
+async function fixture(t: TestContext, count = 25, unavailable = false, check?: BotInboxItem["draft_check"]) {
   t.mock.timers.enable({ apis: ["setTimeout"] })
   const calls: { path: string; owner: string; init?: RequestInit }[] = [], rows = Array.from({ length: count }, (_, i) => item(i + 1))
+  if (check) rows[0].draft_check = check
   if (unavailable) Object.assign(rows[0], {result_href: null, result_title: null, task: null})
   const f = { owner: "owner-a", moved: unavailable, failNext: false, failPost: false,
     async api(path: string, owner: string, init?: RequestInit) {
@@ -176,4 +177,40 @@ test("an unavailable draft offers receipt only and never sends a task version", 
   await f.tick(5000)
   assert.equal("expected_task_version" in JSON.parse(String(f.posts()[0].init?.body)), false)
   assert.doesNotMatch(f.container.textContent!, /承認済み/)
+})
+
+test("点検の理由を開いてから注意点をやり直しの入力欄で編集できる", async t => {
+  const f = await fixture(t, 1, false, { state: "done", items: { heading: "attention", length: "ok", style: "unchecked" } })
+  const tap = async (label: string) => {
+    const button = [...f.container.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent?.includes(label))
+    assert.ok(button, label)
+    await act(async () => button.click())
+  }
+  await tap("注意あり")
+  assert.match(f.container.textContent!, /見出し/)
+  assert.match(f.container.textContent!, /未点検/)
+  await tap("やり直し")
+  const text = win.document.querySelector("textarea")!
+  assert.match(text.value, /見出し/)
+  assert.doesNotMatch(text.value, /文字数|文体/)
+  assert.equal(text.readOnly, false)
+  assert.equal(f.posts().length, 0)
+})
+for (const [state, label] of [["pending", "点検中"], ["failed", "点検できませんでした"], ["done", "点検項目なし"]] as const) {
+  test(`下書きの${label}をOKと区別する`, async t => {
+    const f = await fixture(t, 1, false, { state, items: {} })
+    assert.ok(f.container.textContent?.includes(label))
+    assert.doesNotMatch(f.container.textContent!, /点検 OK/)
+  })
+}
+
+test("下書きの点検中は利用者の操作で最新の結果を取得できる", async t => {
+  const f = await fixture(t, 1, false, { state: "pending", items: {} })
+  const button = [...f.container.querySelectorAll("button")].find(b => b.textContent === "点検結果を更新")
+  assert.ok(button)
+  f.rows[0].draft_check = { state: "done", items: { list: "ok" } }
+  await act(async () => button.click())
+  assert.match(f.container.textContent!, /点検 OK/)
+  assert.doesNotMatch(f.container.textContent!, /点検中/)
+  assert.equal(f.posts().length, 0)
 })

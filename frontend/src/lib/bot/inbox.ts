@@ -13,6 +13,7 @@ export function appendRedoNote(current: string, suggestion: string): string | nu
 }
 
 export type BotInboxItem = {
+  draft_check?: import("../../../../shared/draft-quality.ts").DraftCheck
   id: string
   source_kind: "task" | "document"
   source_id: string
