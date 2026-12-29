@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { timelineWindow, shiftTimeline, mondayOf, isOverdue, projectSpan, concentrationCounts, visibleTimelineTasks, mobileTimelineGroups, changeDeadlineDate, shiftDeadline } from "./timeline.ts"
+import { timelineWindow, shiftTimeline, mondayOf, isOverdue, projectSpan, concentrationCounts, visibleTimelineTasks, mobileTimelineGroups, mobileProjectTrack, changeDeadlineDate, shiftDeadline } from "./timeline.ts"
 
 const date = (key: string) => new Date(`${key}T12:00:00`)
 const task = (id: string, scheduled_at: string | null, status = "pending") => ({ id, project_id: "1", title: id, scheduled_at, status, approved_at: null })
@@ -55,4 +55,20 @@ test("date edits and shortcuts preserve local time including seconds, null start
   assert.equal(result.getHours(),0); assert.equal(key(result),"2027-01-03")
   assert.equal(changeDeadlineDate(original,""),"")
   assert.throws(()=>changeDeadlineDate(original,"2027-02-30"))
+})
+
+test("mobile tracks clip the first and last deadline to the axis and merge same-day markers", () => {
+  const days = timelineWindow(date("2026-12-28"), "2w").days.map(key)
+  const dated = [task("a", "2026-12-30T23:30:00"), task("b", "2027-01-02T08:00:00", "approved")]
+  const track = mobileProjectTrack([...dated, task("c", "2026-12-30T10:00:00", "approved"),task("d", null)], days)
+  assert.deepEqual(track.span, { start: "2026-12-30", end: "2027-01-02" })
+  assert.deepEqual(track.bar, { start: 2, end: 6 })
+  assert.deepEqual(track.markers, [{ index: 2, completed: false }, { index: 5, completed: true }])
+  const early = task("e", "2026-12-01T10:00:00")
+  const later = task("f", "2027-02-01T16:00:00")
+  assert.deepEqual(mobileProjectTrack([dated[0]], days).bar, { start: 2, end: 3 })
+  assert.deepEqual(mobileProjectTrack([early, later], days).bar, { start: 0, end: 14 })
+  assert.equal(mobileProjectTrack([early], days).bar, null)
+  assert.equal(mobileProjectTrack([later], days).bar, null)
+  assert.equal(mobileProjectTrack([task("none",null)], days).span, null)
 })

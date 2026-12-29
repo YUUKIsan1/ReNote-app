@@ -21,7 +21,7 @@ const mocks = {
     })
   `,
   "@/lib/supabase/client": "export const createSupabaseBrowserClient=()=>({auth:{onAuthStateChange:()=>({data:{subscription:{unsubscribe(){}}}})}})",
-  "next/link": "import React from 'react';export default function Link({children,href,...props}){return React.createElement('a',{...props,href,onClick:e=>{e.preventDefault();globalThis.__listFixture.navigate(href)}},children)}",
+  "next/link": "import React from 'react';export default function Link({children,href,prefetch,...props}){return React.createElement('a',{...props,href,onClick:e=>{e.preventDefault();globalThis.__listFixture.navigate(href)}},children)}",
   "next/navigation": "export const usePathname=()=>'/projects';export const useSearchParams=()=>globalThis.__listFixture.params;export const useRouter=()=>({push:href=>globalThis.__listFixture.pushes.push(href)})",
   "@/lib/api/client": "export const apiFetch=(...args)=>globalThis.__listFixture.request(...args);export const apiFetchForOwner=(path,owner,init)=>globalThis.__listFixture.request(path,init,owner);export const readFreshBrowserSessionUserId=async()=>globalThis.__listFixture.readOwner();export class ApiException extends Error{constructor(status,error){super(error.message);this.status=status;this.error=error}};export const readPersistedBrowserSessionUserId=readFreshBrowserSessionUserId;export const isSessionMismatchError=()=>false;",
 }
@@ -41,6 +41,9 @@ Object.defineProperty(globalThis, "window", { configurable: true, value: win })
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 const { ApiException, OutboxStatusBar, OUTBOX_FLUSHED_EVENT, flushUserOutbox, queuePatch, listOutbox, removeOutbox, updateFailedOutbox, markOutboxFailed, act, createElement, createRoot, ProjectHomeClient, clearDeletedProjects, clearCreatedProjects } = createRequire(import.meta.url)(outfile)
 after(() => { stop(); win.happyDOM.close(); rmSync(directory, { recursive: true, force: true }) })
+// Desktop pins only render for dates in the visible window. Keep the fixture week stable.
+test.beforeEach(t => t.mock.timers.enable({ apis: ["Date"], now: new Date(2026, 11, 29, 12) }))
+
 const sample = (id, name, total, completed, date = null) => ({ id, name, total_task_count: total, completed_task_count: completed, nearest_scheduled_at: date })
 const samples = () => [sample("41", "SNS運用", 6, 2, "2026-11-23T03:00:00Z"), sample("42", "公開を終える", 2, 2), sample("43", "TaskのないProject", 0, 0)]
 async function fixture(t, setup = () => {}) {
@@ -811,4 +814,91 @@ test("changing range and returning to Today bring the anchor into view without r
     assertTodayVisible()
     assert.equal(rangeSelect(f).value, "3m")
   }
+})
+
+async function mobileFixture(t, setup) {
+  win.happyDOM.setViewport({ width: 375, height: 812 })
+  const f = await fixture(t, setup)
+  t.after(() => win.happyDOM.setViewport({ width: 1024, height: 768 }))
+  return f
+}
+
+test("mobile project rows expand independently and edit dated and unscheduled tasks without a second grid", async t => {
+  const f = await mobileFixture(t, s => {
+    const due = new Date().toISOString()
+    s.tasks = [sampleTask("1","pending",due), sampleTask("2","pending",null),
+      { ...sampleTask("3","pending",due), project_id:"43" }, sampleTask("4","pending",due)]
+  })
+  const row = id => f.container.querySelector('[data-mobile-project="' + id + '"]')
+  assert.ok(!f.container.querySelector('[aria-label="横軸タイムライン"]'))
+  assert.equal(row(41).getAttribute("aria-expanded"), "false")
+  assert.equal(f.container.querySelector('[data-task-id="1"]'), null)
+  assert.equal(f.container.querySelectorAll('[data-deadline-marker]').length, 2)
+  assert.match(f.container.textContent, /3件集中/)
+  await f.click('[data-mobile-project="41"]')
+  assert.equal(row(41).getAttribute("aria-expanded"), "true")
+  assert.ok(document.getElementById(row(41).getAttribute("aria-controls")).querySelector('[data-task-id="1"]'))
+  assert.ok(f.container.querySelector('[data-task-id="2"]'))
+  assert.equal(f.container.querySelector('[data-task-id="3"]'), null)
+  await f.click('[data-mobile-project="43"]')
+  assert.ok(f.container.querySelector('[data-task-id="3"]'))
+  await f.click('[data-mobile-project="43"]')
+  assert.equal(f.container.querySelector('[data-task-id="3"]'), null)
+  assert.equal(f.state.calls.length, 1)
+  await f.click('[data-task-id="1"]')
+  assert.equal(panel(f).querySelector("h2").textContent, "期限タスク1")
+  f.state.respond = async (_path, init) => ({
+    task: { ...f.state.tasks[0], scheduled_at: JSON.parse(init.body).task.scheduled_at || null },
+  })
+  await f.click('[data-action="plus-day"]')
+  assert.ok(row(41).querySelector('[data-deadline-marker="2026-12-30"]'))
+  assert.doesNotMatch(f.container.textContent, /3件集中/)
+  await f.click('[data-action="clear-deadline"]')
+  assert.equal(row(41).getAttribute("aria-expanded"), "true")
+  assert.match(row(41).textContent, /期限未設定 2件/)
+  assert.equal(row(41).querySelectorAll("[data-deadline-marker]").length, 1)
+})
+
+test("mobile timeline summarizes many crowded days above projects and respects month boundaries", async t => {
+  const f = await mobileFixture(t, s => {
+    s.tasks = Array.from({ length: 12 }, (_, i) => sampleTask(String(i), "pending",
+      new Date(2026, 11, 29 + Math.floor(i / 3), 10).toISOString()))
+  })
+  const chart = f.container.querySelector('[aria-label="プロジェクトごとのタイムライン"]')
+  assert.match(chart.querySelector("summary").textContent, /4日/)
+  assert.equal(chart.querySelector("details").open, false)
+  await selectRange(f, "1m")
+  assert.match(chart.querySelector("summary").textContent, /3日/)
+  assert.equal(chart.querySelectorAll("[data-deadline-marker]").length, 3)
+  await selectRange(f, "3m")
+  assert.match(chart.textContent, /12月1月2月/)
+  assert.equal(chart.querySelectorAll("[data-deadline-marker]").length, 4)
+  await selectRange(f, "1m")
+  for (let i = 0; i < 2; i++) await act(() => [...f.container.querySelectorAll("button")].find(el => el.textContent === "次へ").click())
+  // Keep the last February label readable on narrow screens.
+  assert.match(chart.textContent, /21–28/)
+})
+
+test("mobile filters, period changes and Today retain state without fetching; tasks beyond the window stay reachable", async t => {
+  const f = await mobileFixture(t, s => {
+    s.tasks = [sampleTask("1","pending","2099-03-01T12:00:00Z"), sampleTask("2","approved")]
+  })
+  const toggle = f.container.querySelector('[aria-controls="timeline-filters"]')
+  assert.ok(toggle)
+  assert.equal(toggle.getAttribute("aria-expanded"), "false")
+  await act(() => toggle.click())
+  assert.equal(toggle.getAttribute("aria-expanded"), "true")
+  await f.click('button[aria-label="すべて 3件"]')
+  await f.click('input[type="checkbox"]')
+  await act(() => toggle.click())
+  await f.click('[data-mobile-project="41"]')
+  for (const range of ["1m","3m","2w"]) {
+    await selectRange(f,range)
+    for (const text of ["次へ","今日"]) await act(() => [...f.container.querySelectorAll("button")].find(el => el.textContent === text).click())
+    assert.equal(rangeSelect(f).value, range)
+    assert.ok(f.container.querySelector('[data-task-id="1"]'))
+    assert.ok(f.container.querySelector('[data-task-id="2"]'))
+    assert.equal(pressed(f).getAttribute("aria-label"), "すべて 3件")
+  }
+  assert.equal(f.state.calls.length, 1)
 })
