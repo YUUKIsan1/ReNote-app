@@ -2,6 +2,7 @@ import { splitOvernightInstruction } from "../../shared/bot-overnight.ts";
 import { inspectReferenceLines, stripReferenceLines } from "../../shared/bot-references.ts";
 import type { PoolClient } from "pg";
 import { z } from "zod";
+import { findSimilar, type ContextBindings } from "./context-embeddings.ts";
 import { AuthenticationError } from "./auth.ts";
 import { BotRequestError, browser } from "./bot-requests.ts";
 import { documentSearchBody, memoSearchBody, searchPattern } from "./search.ts";
@@ -82,7 +83,8 @@ export function buildContextPack(rows: Hit[], terms: string[], input: Input) {
 // Re-evaluate the complete boundary in the same snapshot as the excerpts.
 // Caller IDs can narrow a task lookup, never extend a stored request.
 const anchor = `
-  SELECT r.id AS request_id, r.operation, r.instruction, r.request_mode, r.reference_document_ids,
+  SELECT coalesce(t.xmin,d.xmin)::text AS source_version, r.xmin::text AS request_version,
+    r.id AS request_id, r.operation, r.instruction, r.request_mode, r.reference_document_ids,
     t.id AS task_id, t.source_memo_id, d.id AS document_id, coalesce(t.title,d.title) AS title,
     coalesce(t.project_id,d.project_id) AS project_id, parent.result_id AS previous_id
   FROM (SELECT $1::bigint AS owner_id) actor
@@ -103,6 +105,15 @@ const anchor = `
     AND parent.source_document_id IS NOT DISTINCT FROM r.source_document_id
     AND parent.project_id IS NOT DISTINCT FROM r.project_id
   WHERE (t.id IS NOT NULL OR d.id IS NOT NULL)
+    AND EXISTS(SELECT 1 FROM users u WHERE u.id=actor.owner_id AND u.supabase_id=$3::uuid
+      AND NOT EXISTS(SELECT 1 FROM withdrawn_users w WHERE w.supabase_id=u.supabase_id)
+      AND NOT EXISTS(SELECT 1 FROM withdrawal_storage_cleanups w WHERE w.supabase_id=u.supabase_id))
+    AND (coalesce($4::uuid,r.connection_id) IS NULL OR EXISTS(
+      SELECT 1 FROM bot_connections c WHERE c.id=coalesce($4::uuid,r.connection_id)
+        AND c.user_id=actor.owner_id AND c.supabase_subject=$3::uuid
+        AND c.revoked_at IS NULL AND c.expires_at>clock_timestamp()
+        AND ($4::uuid IS NULL OR 'context:read'=ANY(c.scopes))
+        AND ($2::uuid IS NULL OR 'bot_requests:read'=ANY(c.scopes))))
     AND ($2::uuid IS NULL OR (r.id IS NOT NULL AND r.project_id IS NOT DISTINCT FROM coalesce(t.project_id,d.project_id)))
     AND ($6::bigint IS NULL OR t.project_id=$6::bigint)
     AND (coalesce(t.project_id,d.project_id) IS NULL OR EXISTS (
@@ -117,18 +128,18 @@ const linkedDraft = `(d.source_task_id=a.task_id OR (d.source_task_id IS NULL AN
     AND old.result_version=d.xmin::text||':'||to_char(d.updated_at,'YYYY-MM-DD"T"HH24:MI:SS.US')||'Z')))`;
 
 // Equality intentionally does not group every unassigned record into a single space.
-const materials = `
+const materials = (installed: boolean) => `
   SELECT 'task' AS kind, t.id, t.updated_at, t.title, concat_ws(E'\\n', t.objective, t.description) AS body,
-    false AS previous, 1 AS priority, '対象のタスク' AS reason
+    false AS previous, 1 AS priority, '対象のタスク' AS reason, t.xmin::text AS version
   FROM tasks t WHERE t.user_id=$1 AND t.id=a.task_id
   UNION ALL
   SELECT CASE WHEN style THEN 'style_note' WHEN previous OR (linked AND publication_status='draft') THEN 'draft' ELSE 'document' END,
     id, updated_at, title, body, previous,
     CASE WHEN previous THEN 0 WHEN source THEN 1 WHEN attached THEN 2 WHEN style THEN 3 WHEN linked THEN 4 ELSE 5 END,
     CASE WHEN previous THEN '前回の下書き' WHEN source THEN '依頼の対象' WHEN attached THEN '添付資料'
-      WHEN style THEN 'スタイルノート' WHEN linked THEN '同じタスク' ELSE '文字の一致' END
+      WHEN style THEN 'スタイルノート' WHEN linked THEN '同じタスク' ELSE '文字の一致' END, version
   FROM (
-    SELECT d.id,d.updated_at,d.title,d.publication_status,${documentSearchBody("d.")} AS body,
+    SELECT d.id,d.xmin::text AS version,d.updated_at,d.title,d.publication_status,${documentSearchBody("d.")} AS body,
       d.id=a.document_id AS source, rel.linked,
       d.id=ANY(a.reference_document_ids) AS attached,
       d.id=a.previous_id AND d.project_id IS NOT DISTINCT FROM a.project_id
@@ -142,42 +153,76 @@ const materials = `
         OR (d.project_id IS NULL AND a.project_id IS NULL AND
           (d.id=a.document_id OR rel.linked OR (a.task_id IS NULL AND d.id=a.previous_id))))
       AND ($7::boolean OR d.id IS DISTINCT FROM s.style_document_id)
+      ${installed ? "AND public.context_document_visible(d.user_id,d.id)" : ""}
   ) pages
   UNION ALL
   SELECT 'memo',m.id,m.updated_at,NULL::text,${memoSearchBody},false,
     CASE WHEN m.id=a.source_memo_id THEN 4 ELSE 5 END,
-    CASE WHEN m.id=a.source_memo_id THEN 'タスクの元メモ' ELSE '文字の一致' END
+    CASE WHEN m.id=a.source_memo_id THEN 'タスクの元メモ' ELSE '文字の一致' END,m.xmin::text
   FROM memos m WHERE m.user_id=$1 AND NOT m.protection_enabled
     AND (m.project_id=a.project_id OR (m.project_id IS NULL AND a.project_id IS NULL AND m.id=a.source_memo_id))`;
 
-// Fetch at most one lookahead row. Bound transferred text even for a match late in a long page.
-const search = `WITH a AS (${anchor})
-  SELECT a.task_id::text,a.project_id::text,a.request_id::text,a.operation,hit.*
-  FROM a LEFT JOIN LATERAL (
-    SELECT ranked.kind,ranked.id::text,left(coalesce(ranked.title,'メモ'),201) AS title,
-      to_char(ranked.updated_at,'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at,
-      ranked.previous,ranked.reason,substr(ranked.body,greatest(1,pos-400),1600) AS body,
-      (pos>401 OR length(ranked.body)>1600) AS clipped
-    FROM (
-      SELECT *,CASE WHEN title ILIKE ANY($8::text[]) THEN 0 ELSE 1 END AS match_rank
-      FROM (${materials}) candidates
-      WHERE priority<5 OR title ILIKE ANY($8::text[]) OR body ILIKE ANY($8::text[])
-      ORDER BY priority,match_rank,updated_at DESC,id DESC,kind LIMIT $9
-    ) ranked
-    CROSS JOIN LATERAL (SELECT coalesce(min(nullif(strpos(lower(ranked.body),lower(term)),0)),1) AS pos
-      FROM unnest($10::text[]) term) location
-    ORDER BY priority,match_rank,ranked.updated_at DESC,ranked.id DESC,kind
-  ) hit ON true`;
+// Turn only known, completed revision IDs into candidates. Scores never override
+// Phase 1's source, space, attachment and style boundaries.
+function search(installed: boolean, hybrid: boolean) {
+  const matches = hybrid ? `
+    SELECT j.kind,j.source_id,j.source_version,m.score,j.spans[2*m.part+1] AS part_start,
+      j.spans[2*m.part+2] AS part_length
+    FROM jsonb_to_recordset($13::jsonb) AS m(revision uuid,part int,score float8)
+    JOIN context_index_jobs j ON j.revision=m.revision AND j.owner_id=$1 AND j.action='index'
+      AND j.state='ready' AND m.part>=0 AND m.part<j.position` : `
+    SELECT NULL::text AS kind,NULL::bigint AS source_id,NULL::text AS source_version,
+      NULL::float8 AS score,NULL::int AS part_start,NULL::int AS part_length WHERE false`;
+  return `WITH a AS (${anchor}), matches AS (${matches})
+    SELECT a.task_id::text,a.project_id::text,a.request_id::text,a.operation,hit.*
+    FROM a LEFT JOIN LATERAL (
+      SELECT ranked.kind,ranked.id::text,left(coalesce(ranked.title,'メモ'),201) AS title,
+        to_char(ranked.updated_at,'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at,
+        ranked.previous,CASE WHEN priority=5 AND score IS NOT NULL THEN '意味の近さ' ELSE reason END AS reason,
+        CASE WHEN priority=5 AND part_start=0 AND NOT (body ILIKE ANY($8::text[])) THEN ''
+          WHEN part_start>0 THEN substr(body,part_start,part_length)
+          ELSE substr(body,greatest(1,pos-400),1600) END AS body,
+        CASE WHEN part_start>0 THEN part_length=640 AND part_start+part_length<=length(body)
+          ELSE pos>401 OR length(body)>1600 END AS clipped
+      FROM (
+        SELECT candidates.*,m.score,m.part_start,m.part_length,
+          coalesce(m.score,0) + CASE WHEN title ILIKE ANY($8::text[]) THEN 0.35
+            WHEN m.score IS NOT NULL AND body ILIKE ANY($8::text[]) THEN 0.15 ELSE 0 END AS match_rank
+        FROM (${materials(installed)}) candidates
+        LEFT JOIN matches m ON m.source_id=candidates.id AND m.source_version=candidates.version
+          AND m.kind=CASE WHEN candidates.kind IN ('draft','style_note') THEN 'document' ELSE candidates.kind END
+        WHERE priority<5 OR score IS NOT NULL OR title ILIKE ANY($8::text[]) OR body ILIKE ANY($8::text[])
+        ORDER BY priority,match_rank DESC,updated_at DESC,id DESC,candidates.kind LIMIT $9
+      ) ranked
+      CROSS JOIN LATERAL (SELECT coalesce(min(nullif(strpos(lower(ranked.body),lower(term)),0)),1) AS pos
+        FROM unnest($10::text[]) term) location
+      ORDER BY priority,match_rank DESC,ranked.updated_at DESC,ranked.id DESC,kind
+    ) hit ON true
+    WHERE a.source_version=$11 AND a.request_version IS NOT DISTINCT FROM $12::text
+      ${installed ? "AND (a.document_id IS NULL OR public.context_document_visible($1,a.document_id)) AND (a.task_id IS NULL OR public.context_task_visible($1,a.task_id))" : ""}`;
+}
 
-async function readPack(client: Client, owner: string, subject: string, connection: string | null, input: Input, style: boolean) {
+async function readPack(client: Client, owner: string, subject: string, connection: string | null, input: Input,
+  style: boolean, env: ContextBindings, expiresAt?: number) {
   const args = [owner, input.bot_request_id ?? null, subject, connection, input.scope?.task_id ?? null, input.scope?.project_id ?? null];
-  const first = await client.query(`SELECT left(title,200) AS title,instruction,request_mode FROM (${anchor}) source`, args);
+  const first = await client.query(`SELECT left(title,200) AS title,instruction,request_mode,document_id::text,task_id::text,source_version,request_version,
+    to_regprocedure('public.context_document_visible(bigint,bigint)') IS NOT NULL AS installed
+    FROM (${anchor}) source`, args);
   const source = first.rows[0];
-  if (!source || inspectReferenceLines(source.instruction ?? "").needsEdit) throw new BotRequestError("target_unavailable");
+  if (!source || (expiresAt !== undefined && expiresAt*1000 <= Date.now()) || inspectReferenceLines(source.instruction ?? "").needsEdit) throw new BotRequestError("target_unavailable");
+  const installed = source.installed === true;
+  if (installed) {
+    const ok = await client.query(`SELECT ($2::bigint IS NULL OR public.context_document_visible($1,$2))
+      AND ($3::bigint IS NULL OR public.context_task_visible($1,$3)) AS safe`, [owner,source.document_id,source.task_id]);
+    if (!ok.rows[0]?.safe) throw new BotRequestError("target_unavailable");
+  }
   const terms = input.query ? [input.query] : termsFor(source.title, source.instruction ?? "", source.request_mode);
-  const { rows } = await client.query(search, [...args, style && input.include_style, terms.map(searchPattern), input.limit + 1, terms]);
+  const matches = installed ? await findSimilar(env,owner,input.query ?? terms.join(" ")) : [];
+  const params = [...args, style && input.include_style, terms.map(searchPattern), input.limit + 1, terms,
+    source.source_version, source.request_version];
+  const { rows } = await client.query(search(installed,matches.length>0),matches.length ? [...params,JSON.stringify(matches)] : params);
   const current = rows[0];
-  if (!current) throw new BotRequestError("target_unavailable");
+  if (!current || (expiresAt !== undefined && expiresAt*1000 <= Date.now())) throw new BotRequestError("target_unavailable");
   return {
     ...buildContextPack(rows.filter(r => r.id), terms, input),
     request: current.request_id ? { id: current.request_id, operation: current.operation } : null,
@@ -185,12 +230,12 @@ async function readPack(client: Client, owner: string, subject: string, connecti
   };
 }
 
-export function queryBrowserContextPack(client: Client, session: AuthenticatedSession, input: Input, style: boolean) {
-  return browser(client, session, false, owner => readPack(client, owner, session.subject, null, contextPackSchema.parse(input), style));
+export function queryBrowserContextPack(client: Client, session: AuthenticatedSession, input: Input, style: boolean, env: ContextBindings = {}) {
+  return browser(client, session, false, owner => readPack(client, owner, session.subject, null, contextPackSchema.parse(input), style, env));
 }
 
-export async function queryBotContextPack(client: Client, session: BotSession, input: Input, style: boolean) {
+export async function queryBotContextPack(client: Client, session: BotSession, input: Input, style: boolean, env: ContextBindings = {}) {
   if (session.kind !== "bot" || !session.connectionId || !session.scopes.includes("context:read")
     || (input.bot_request_id && !session.scopes.includes("bot_requests:read"))) throw new AuthenticationError("Unauthorized");
-  return readPack(client, session.userId, session.subject, session.connectionId, contextPackSchema.parse(input), style);
+  return readPack(client, session.userId, session.subject, session.connectionId, contextPackSchema.parse(input), style, env, session.expiresAt);
 }

@@ -78,7 +78,7 @@ test("context API enforces browser authentication, origin and strict input", asy
   const statements = [];
   const db = async (_env, run) => run({ query: async (sql, values) => {
     statements.push({ sql, values });
-    if (sql.includes("FROM users u")) return { rows: [{ id: "42" }] };
+    if (sql.startsWith("SELECT u.id::text FROM users u")) return { rows: [{ id: "42" }] };
     if (sql.includes("AS match_rank")) return { rows: [{ ...row, task_id: "7", project_id: "2" }] };
     return { rows: [{ title: "予算" }] };
   } });

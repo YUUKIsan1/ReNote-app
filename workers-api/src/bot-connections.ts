@@ -52,7 +52,7 @@ export async function useBotConnection<T>(client: Client, token: VerifiedBotToke
       [token.connectionId],
     );
     const scopes = token.scopes.filter(scope => connection.rows[0].scopes.includes(scope));
-    const result = await callback({ kind: "bot", userId, subject: token.subject, connectionId: token.connectionId, scopes }, client);
+    const result = await callback({ kind: "bot", userId, subject: token.subject, connectionId: token.connectionId, scopes, expiresAt: token.expiresAt }, client);
     await client.query("COMMIT");
     return result;
   } catch (error) { await client.query("ROLLBACK"); throw error; }

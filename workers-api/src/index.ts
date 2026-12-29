@@ -17,6 +17,7 @@ import { corsHeaders, withCors } from "./cors.ts";
 import { errorResponse, json, readJsonBody, readTextBody } from "./http.ts";
 import { OVERNIGHT_CRON, scheduleOvernightWake } from "./bot-overnight-wake.ts";
 import { scheduleJournalReminders } from "./journal-reminders.ts";
+import { consumeContextBatch, scheduleContextIndex } from "./context-index.ts";
 import { scheduleNotionSync } from "./notion-sync-cron.ts";
 import { scheduleEventReminders } from "./event-reminders.ts";
 import { scheduleProductEventsRetention } from "./product-events-retention.ts";
@@ -2059,7 +2060,12 @@ export function createWorker(readerFactory?: ReaderFactory, accountDelete?: Acco
     async fetch(request: Request, env: Env, ctx?: WaitUntilContext): Promise<Response> {
       return handleRequest(request, env, readerFactory, accountDelete, accountRejoin, ctx);
     },
+    queue: consumeContextBatch,
     scheduled(controller: { scheduledTime: number; cron: string }, env: Env, ctx: { waitUntil(promise: Promise<unknown>): void }): void {
+      if (controller.cron === "*/2 * * * *") {
+        scheduleContextIndex(env,ctx);
+        return;
+      }
       if (controller.cron === OVERNIGHT_CRON) {
         scheduleOvernightWake(controller.scheduledTime, env, ctx);
         return;

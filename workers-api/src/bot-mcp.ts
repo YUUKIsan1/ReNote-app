@@ -331,7 +331,7 @@ async function serve(
             if (input.bot_request_id && !can.received) return failedTool("Context is unavailable");
             try {
               signal.throwIfAborted();
-              const pack = await queryBotContextPack(client, session, input, env.MCP_STYLE_NOTE_ENABLED === "true");
+              const pack = await queryBotContextPack(client, session, input, env.MCP_STYLE_NOTE_ENABLED === "true", env);
               signal.throwIfAborted();
               return textResult(pack);
             } catch { return failedTool("Context is unavailable"); }

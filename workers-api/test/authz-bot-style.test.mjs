@@ -26,8 +26,8 @@ const chain=['product-events-lifecycle-production.sql','create-bot-connections-p
  'create-bot-requests-production.sql','add-bot-assignee-routes-production.sql','add-muse-mcp-production.sql','add-bot-request-conversations-production.sql',
  'create-document-sheets-production.sql','add-bot-document-append-production.sql','add-bot-request-overnight-production.sql',
  'add-bot-request-reviews-production.sql','create-bot-style-settings-production.sql'];
-async function fixture(t,role='renote_prod_workers_writer'){
- const {client:c}=await makeAuthzDb();await authzInitOnce(c,'public._bot_style_fixture','DROP SCHEMA public CASCADE; CREATE SCHEMA public;\n'+authzSchemaSql()+setup+chain.map(file).join('\n'));
+async function fixture(t,role='renote_prod_workers_writer',isolated=false){
+ const {client:c}=await makeAuthzDb();await authzInitOnce(c,'public._bot_style_fixture','DROP SCHEMA public CASCADE; CREATE SCHEMA public;\n'+authzSchemaSql()+setup+chain.map(file).join('\n')+(isolated ? `\n-- isolated fixture ${crypto.randomUUID()}` : ''));
  t.after(async()=>{await c.query('RESET ROLE');c.release();});
  const user=async name=>{const id=await seedUser(c,name);return {id,subject:(await c.query('SELECT supabase_id::text FROM users WHERE id=$1',[id])).rows[0].supabase_id};};
  const owner=await user('style_owner'),other=await user('style_other'),project=await seedProject(c,owner.id,'P');
@@ -151,8 +151,8 @@ test('invalid stored metrics keeps the valid style and feedback on the real gran
  const result=await f.bot();assert.equal(result.metrics,null);assert.equal(result.style_note.id,f.page);assert.equal(result.recent_feedback.length,1);
 });
 
-async function contextFixture(t) {
-  const f = await fixture(t);
+async function contextFixture(t, isolated=false) {
+  const f = await fixture(t,undefined,isolated);
   const { c, owner } = f;
   await c.query(file("add-bot-context-pack-production.sql"));
   await c.query(file("add-bot-context-pack-production.sql"));
@@ -170,7 +170,7 @@ async function contextFixture(t) {
       source_kind: "task", source_id: task, expected_source_version: version, ...(fields.request_mode === "overnight" ? {} : {instruction:"予算の確認"}), ...fields,
     }, {conversations:true,overnight:true}));
   };
-  return {...f, scopes, read, received, create};
+  return {...f, contextToken:token, scopes, read, received, create};
 }
 
 test("context packs exclude protected, foreign and out-of-scope data under a live grant", {skip:!READY}, async t => {
@@ -329,4 +329,274 @@ test("ambiguous saved reference holds delivery, context and redo until the owner
   const fixed = "要約して\n参考資料：[前稿]だけ使用";
   await create(task,{instruction:fixed});
   assert.deepEqual((await received()).items.map(item=>item.instruction),[fixed]);
+});
+
+test("semantic outbox is atomic, private, and retires derived drafts and withdrawn users", {skip:!READY}, async t => {
+  const f = await contextFixture(t,true), {c,owner,project} = f;
+  await c.query(file("add-content-protection-production.sql"));
+  const migration = file("add-context-index-production.sql");
+  await c.query(migration);
+  await c.query(migration);
+  const [check] = await c.query(file("verify-context-index-production.sql"));
+  assert.ok(Object.values(check.rows[0]).every(v=>v===true),JSON.stringify(check.rows[0]));
+  const jobs = async () => (await c.query("SELECT * FROM context_index_jobs WHERE owner_id=$1", [owner.id])).rows;
+  await c.query("BEGIN");
+  await seedMemo(c,owner.id,{text:"never committed"});
+  assert.equal((await jobs()).length,1);
+  await c.query("ROLLBACK");
+  assert.equal((await jobs()).length,0);
+  const memo = await seedMemo(c,owner.id,{text:"private memo",projectId:project});
+  const task = await seedTask(c,owner.id,{projectId:project,title:"private task"});
+  await c.query("UPDATE tasks SET source_memo_id=$2 WHERE id=$1",[task,memo]);
+  const draft = await seedDocument(c,owner.id,{projectId:project,title:"private draft"});
+  await c.query("UPDATE documents SET source_task_id=$2 WHERE id=$1",[draft,task]);
+  assert.equal((await jobs()).filter(j=>j.action==="index").length,3);
+  assert.doesNotMatch(JSON.stringify(await jobs()), /private/);
+  await c.query("UPDATE memos SET protection_enabled=true,memo_text='',memo_text_ciphertext='hidden',protection_label='private',protection_key_version=1,protected_at=now() WHERE id=$1",[memo]);
+  assert.deepEqual((await jobs()).map(j=>j.action),["delete","delete","delete"]);
+  await c.query("UPDATE memos SET protection_enabled=false,memo_text='restored',memo_text_ciphertext=NULL,protection_label=NULL,protection_key_version=NULL,protected_at=NULL WHERE id=$1",[memo]);
+  assert.equal((await jobs()).filter(j=>j.action==="index").length,3);
+  for (const role of ["anon","authenticated","renote_prod_workers_reader"]) {
+    await c.query("SET ROLE "+role);
+    try { await assert.rejects(c.query("SELECT * FROM context_index_jobs"), {code:"42501"}); }
+    finally { await c.query("RESET ROLE"); }
+  }
+  await f.as(async () => {
+    assert.equal((await jobs()).length,0);
+    await assert.rejects(c.query("UPDATE context_index_jobs SET owner_id=1"), {code:"42501"});
+  });
+  await c.query("INSERT INTO withdrawn_users(supabase_id,email) VALUES($1,'fixture@example.invalid')",[owner.subject]);
+  assert.equal((await jobs()).filter(j=>j.action==="index").length,0);
+});
+
+async function semanticFixture(t) {
+  const f = await contextFixture(t,true), { c,owner,project } = f;
+  const { dispatchContext, processContextTicket, backfillContext } = await import("../src/context-index.ts");
+  await c.query(file("add-content-protection-production.sql"));
+  await c.query(file("add-context-index-production.sql"));
+  const tickets = [], vectors = new Map(), inputs = [], deleted = [];
+  const env = {
+    CONTEXT_SEMANTIC_ENABLED:"true", CONTEXT_QUEUE:{send:async work => tickets.push(work)},
+    AI:{run:async (_, {text}) => {
+      inputs.push(...text);
+      return {data:text.map(s => Array(1024).fill(s.includes("宿泊") ? 0.97 : 0.1))};
+    }},
+    VECTORIZE:{
+      upsert:async rows => {for (const v of rows) vectors.set(v.id,v); return {mutationId:"ok"};},
+      deleteByIds:async ids => {for (const id of ids) {vectors.delete(id);deleted.push(id);} return {mutationId:"ok"};},
+      query:async () => ({matches:[...vectors.values()].map(v=>({id:v.id,score:v.values[0]}))}),
+    },
+  };
+  const dispatch=()=>f.as(()=>dispatchContext(c,env));
+  const processTicket=work=>f.as(()=>processContextTicket(c,env,work));
+  const drain=async () => {
+    for(let i=0;i<30;i++) {
+      await dispatch();
+      if(!tickets.length) return;
+      while(tickets.length) await processTicket(tickets.shift());
+    }
+    assert.fail("index failed to drain");
+  };
+  const task=await seedTask(c,owner.id,{projectId:project,title:"出張の計画"});
+  const token=f.contextToken;
+  const args={scope:{task_id:task},query:"旅費"};
+  const read=(input=args, opts=env, auth=token)=>f.as(()=>useBotConnection(c,auth,["context:read"],
+    (session,client)=>queryBotContextPack(client,session,contextPackSchema.parse(input),true,opts)));
+  return {...f,task,token,tickets,vectors,inputs,deleted,env,dispatch,drain,processTicket,read,
+    backfill:()=>f.as(()=>backfillContext(c,1))};
+}
+
+test("semantic hits use current authorized paragraphs and fall back to keywords without bindings", {skip:!READY}, async t=>{
+  const f=await semanticFixture(t);
+  const {owner,c,project,other,env,read}=f;
+  const doc=await seedDocument(c,owner.id,{projectId:project,title:"費用"});
+  const outside=await seedProject(c,owner.id,"Other");
+  const ref=await seedDocument(c,owner.id,{projectId:outside,title:"添付先"});
+  const titleOnly=await seedDocument(c,owner.id,{projectId:project,title:"宿泊情報"});
+  await c.query("UPDATE documents SET excerpt='関係のない内容' WHERE id=$1",[titleOnly]);
+  const unselected=await seedDocument(c,owner.id,{projectId:outside,title:"範囲外"});
+  const foreign=await seedDocument(c,other.id,{title:"他人の題名"});
+  const hidden=await seedDocument(c,owner.id,{projectId:project,title:"保護した題名"});
+  await c.query("UPDATE documents SET excerpt=$1 WHERE id=ANY($2::bigint[])",["📝 前置き\n宿泊施設は駅の近く\n別の段落",[doc,ref,foreign,unselected]]);
+  await c.query("UPDATE documents SET protection_enabled=true,excerpt='',excerpt_ciphertext='SECRET',protection_key_version=1,protected_at=now() WHERE id=$1",[hidden]);
+  await seedMemo(c,owner.id,{projectId:project,text:"旅費の申請"});
+  await f.drain();
+  assert.doesNotMatch(JSON.stringify(f.inputs),/保護した題名|SECRET/);
+  const pack=await read();
+  assert.ok(pack.items.some(i=>i.kind==="memo"));
+  assert.equal(pack.items.find(i=>i.kind==="document" && i.id===titleOnly)?.excerpt,"");
+  assert.equal(pack.items.find(i=>i.kind==="document" && i.id===doc)?.excerpt,"宿泊施設は駅の近く");
+  assert.doesNotMatch(JSON.stringify(pack),/添付先|範囲外|他人の題名|保護した題名|前置き|別の段落|SECRET/);
+  const web=await f.as(()=>queryBrowserContextPack(c,f.session,contextPackSchema.parse({scope:{task_id:f.task},query:"旅費"}),true,env));
+  assert.deepEqual(web,pack);
+  const fallback=await read(undefined,{});
+  assert.ok(fallback.items.some(i=>i.kind==="memo"));
+  assert.ok(!fallback.items.some(i=>i.id===doc && i.kind==="document"));
+  assert.deepEqual(await read(undefined,{...env,AI:{run:async()=>{throw Error("private");}}}),fallback);
+  const request=await f.create(f.task,{reference_document_ids:[ref]});
+  const input={bot_request_id:request.id};
+  const result=await read(input,env,f.token);
+  assert.ok(result.items.some(i=>i.id===ref && i.kind==="document"));
+  assert.doesNotMatch(JSON.stringify(result),/範囲外|他人の題名/);
+  await c.query("UPDATE documents SET excerpt='宿泊 更新後の別版' WHERE id=$1",[doc]);
+  assert.ok(!(await read()).items.some(i=>i.kind==="document" && i.id===doc));
+  await f.drain();
+  const search=env.VECTORIZE.query;
+  const {client:editor}=await makeAuthzDb();
+  t.after(()=>editor.release());
+  env.VECTORIZE.query=async (...args)=>{
+    await editor.query("UPDATE documents SET project_id=$1 WHERE id=$2",[outside,doc]);
+    return search(...args);
+  };
+  assert.ok(!(await read()).items.some(i=>i.kind==="document" && i.id===doc));
+  env.VECTORIZE.query=search;
+  await c.query("UPDATE documents SET project_id=$1 WHERE id=$2",[project,doc]);
+  await f.drain();
+  env.VECTORIZE.query=async (...args)=>{
+    await editor.query("UPDATE documents SET closed_at=clock_timestamp() WHERE id=$1",[doc]);
+    return search(...args);
+  };
+  assert.ok(!(await read()).items.some(i=>i.kind==="document" && i.id===doc));
+  let revoked=false;
+  env.VECTORIZE.query=async (...args)=>{
+    await editor.query("UPDATE bot_connections SET revoked_at=clock_timestamp() WHERE id=$1",[f.token.connectionId]);
+    revoked=true;
+    return search(...args);
+  };
+  await assert.rejects(f.as(()=>queryBrowserContextPack(c,f.session,contextPackSchema.parse(input),true,env)));
+  assert.ok(revoked);
+  await assert.rejects(read());
+});
+
+test("semantic backfill resumes at a durable cursor and stale queue messages never overwrite a newer revision", {skip:!READY}, async t=>{
+  const f=await semanticFixture(t);
+  const {c,owner,project,tickets,env}=f;
+  assert.equal(await f.backfill(),1);
+  const progress=async()=> (await c.query("SELECT last_id,until_id FROM context_index_progress WHERE kind='document'")).rows[0];
+  const first=await progress();
+  assert.equal(first.last_id,f.page);
+  await c.query(file("add-context-index-production.sql"));
+  assert.deepEqual(await progress(),first);
+  assert.equal(await f.backfill(),1);
+  assert.equal((await progress()).last_id,f.foreign);
+  await f.drain();
+  assert.equal((await progress()).last_id,first.until_id);
+  assert.ok(f.inputs.some(s=>s.includes("😀")));
+  const doc=await seedDocument(c,owner.id,{projectId:project,title:"送らない旧版"});
+  await f.dispatch();
+  const stale=tickets.shift();
+  assert.deepEqual(Object.keys(stale).sort(),["lease","revision"]);
+  await c.query("UPDATE documents SET title='新版',excerpt=$1 WHERE id=$2",[Array.from({length:13},(_,i)=>'宿泊 '+i).join("\n"),doc]);
+  await f.drain();
+  const count=f.inputs.length;
+  await f.processTicket(stale);
+  await f.processTicket(stale);
+  assert.equal(f.inputs.length,count);
+  assert.ok(!f.inputs.includes("送らない旧版"));
+  const row=(await c.query("SELECT revision,position,state FROM context_index_jobs WHERE action='index' AND source_id=$1 AND kind='document'",[doc])).rows[0];
+  assert.equal(row.position,14);
+  assert.equal(row.state,"ready");
+  assert.equal([...f.vectors.keys()].filter(k=>k.startsWith(row.revision)).length,14);
+  await c.query("UPDATE documents SET protection_enabled=true,excerpt='',excerpt_ciphertext='SECRET',protection_key_version=1,protected_at=now() WHERE id=$1",[doc]);
+  assert.ok(!(await f.read()).items.some(d=>d.kind==="document"&&d.id===doc));
+  env.CONTEXT_SEMANTIC_ENABLED="false";
+  await f.drain();
+  assert.ok(![...f.vectors.keys()].some(k=>k.startsWith(row.revision)));
+  await c.query("UPDATE documents SET protection_enabled=false,excerpt='再開 宿泊',excerpt_ciphertext=NULL,protection_key_version=NULL,protected_at=NULL WHERE id=$1",[doc]);
+  env.CONTEXT_SEMANTIC_ENABLED="true";
+  await f.drain();
+  assert.ok((await f.read()).items.some(d=>d.id===doc && d.excerpt==="再開 宿泊"));
+  await c.query("DELETE FROM documents WHERE id=$1",[doc]);
+  await f.drain();
+  assert.equal((await c.query("SELECT 1 FROM context_index_jobs WHERE source_id=$1 AND kind='document'",[doc])).rowCount,0);
+});
+
+test("semantic indexing retries bounded failures, purges unconfirmed writes and leaves only a safe failure signal", {skip:!READY}, async t=>{
+  const f=await semanticFixture(t);
+  const {c,owner,project,env}=f;
+  await f.drain();
+  const memo=await seedMemo(c,owner.id,{projectId:project,text:"private failure"});
+  const upsert=env.VECTORIZE.upsert;
+  env.VECTORIZE.upsert=async rows=> { await upsert(rows); throw Error("private failure"); };
+  const failures=t.mock.method(console,"error",()=>{});
+  const status=async()=> (await c.query("SELECT * FROM context_index_jobs WHERE kind='memo' AND source_id=$1 AND action='index'",[memo])).rows[0];
+  for(let i=1;i<=5;i++){
+    await c.query("UPDATE context_index_jobs SET next_at=now() WHERE kind='memo' AND source_id=$1",[memo]);
+    await f.dispatch();
+    const work=f.tickets.shift();
+    await f.processTicket(work);
+    await f.processTicket(work);
+    assert.equal((await status()).attempts,i);
+    assert.equal((await status()).state,i===5?"failed":"pending");
+  }
+  const failed=await status();
+  assert.ok(failed.failed_at);
+  assert.doesNotMatch(JSON.stringify(failed),/private/);
+  assert.deepEqual(failures.mock.calls.map(x=>x.arguments),[[{event:"context_index.failed"}]]);
+  assert.ok(f.vectors.has(failed.revision+":0"));
+  await c.query("DELETE FROM memos WHERE id=$1",[memo]);
+  await f.drain();
+  assert.ok(!f.vectors.has(failed.revision+":0"));
+});
+
+test("semantic protection removes derived results, survives request retention and purges all versions on withdrawal", {skip:!READY}, async t=>{
+  const f=await semanticFixture(t);
+  const {c,owner,project}=f;
+  const source=await seedDocument(c,owner.id,{projectId:project,title:"宿泊元"});
+  const derived=await seedDocument(c,owner.id,{projectId:project,title:"旅費の派生案"});
+  await f.review(owner,source,derived,f.token.connectionId,null);
+  await f.drain();
+  assert.ok((await f.read()).items.some(i=>i.id===derived && i.kind==="document"));
+  await c.query("DELETE FROM bot_requests WHERE result_id=$1",[derived]);
+  await c.query("UPDATE documents SET protection_enabled=true,excerpt='',excerpt_ciphertext='SECRET',protection_key_version=1,protected_at=now() WHERE id=$1",[source]);
+  await c.query("UPDATE documents SET excerpt='宿泊 非公開' WHERE id=$1",[derived]);
+  for(const env of [f.env,{}]) assert.doesNotMatch(JSON.stringify(await f.read(undefined,env)),/宿泊元|派生案|非公開/);
+  f.inputs.length=0;
+  await f.drain();
+  assert.doesNotMatch(JSON.stringify(f.inputs),/宿泊元|派生案|非公開|SECRET/);
+  assert.ok([...f.vectors.values()].some(v=>v.namespace==="owner-"+owner.id));
+  await c.query("INSERT INTO withdrawn_users(supabase_id,email) VALUES($1,'fixture@example.invalid')",[owner.subject]);
+  await f.drain();
+  assert.ok(![...f.vectors.values()].some(v=>v.namespace==="owner-"+owner.id));
+  assert.ok([...f.vectors.values()].some(v=>v.namespace==="owner-"+f.other.id));
+  await assert.rejects(f.read());
+});
+
+test("semantic jobs ignore protected leases and never reintroduce derived tasks after protected memo deletion", {skip:!READY}, async t=>{
+  const f=await semanticFixture(t);
+  const {c,owner,project}=f;
+  await f.drain();
+  const memo=await seedMemo(c,owner.id,{projectId:project,text:"送信禁止の元メモ"});
+  await c.query("UPDATE tasks SET source_memo_id=$2,title='送信禁止のタスク' WHERE id=$1",[f.task,memo]);
+  const doc=await seedDocument(c,owner.id,{projectId:project,title:"送信禁止の下書き"});
+  await c.query("UPDATE documents SET source_task_id=$2 WHERE id=$1",[doc,f.task]);
+  await f.dispatch();
+  const pending=f.tickets.splice(0);
+  assert.equal(pending.length,4); // Three sources and the task's previous revision.
+  await c.query(`UPDATE memos SET protection_enabled=true,memo_text='',memo_text_ciphertext=$2,
+    protection_label=$3,protection_key_version=1,protected_at=now() WHERE id=$1`,[memo,"SECRET","非公開"]);
+  for (const ticket of pending) await f.processTicket(ticket);
+  await c.query("UPDATE tasks SET source_memo_id=NULL,source_memo_text_redacted=false WHERE source_memo_id=$1",[memo]);
+  await c.query("DELETE FROM memos WHERE id=$1",[memo]);
+  await c.query("UPDATE documents SET source_task_id=NULL WHERE id=$1",[doc]);
+  await f.drain();
+  await assert.rejects(f.read());
+  const another=await seedTask(c,owner.id,{projectId:project});
+  const pack=await f.read({scope:{task_id:another},query:"送信禁止"});
+  assert.doesNotMatch(JSON.stringify(pack),/送信禁止の/);
+  assert.doesNotMatch(JSON.stringify(f.inputs),/送信禁止の|SECRET|非公開/);
+});
+
+test("semantic jobs require a mutation receipt before marking writes ready or forgetting deletions", {skip:!READY}, async t=>{
+  const f=await semanticFixture(t);
+  await f.drain();
+  const memo=await seedMemo(f.c,f.owner.id,{projectId:f.project,text:"宿泊"});
+  const status=async()=> (await f.c.query("SELECT state,action,attempts FROM context_index_jobs WHERE kind='memo' AND source_id=$1",[memo])).rows;
+  f.env.VECTORIZE.upsert=async()=>({});
+  await f.drain();
+  assert.deepEqual(await status(),[{state:"pending",action:"index",attempts:1}]);
+  await f.c.query("DELETE FROM memos WHERE id=$1",[memo]);
+  f.env.VECTORIZE.deleteByIds=async()=>null;
+  await f.drain();
+  assert.deepEqual(await status(),[{state:"pending",action:"delete",attempts:1}]);
 });

@@ -236,7 +236,7 @@ export async function handleBotRequests(request: Request, env: Env, fetchImpl: t
     }
     if (context) {
       const input = contextPackSchema.parse(body);
-      return json(await db(env, client => queryBrowserContextPack(client, session, input, env.MCP_STYLE_NOTE_ENABLED === "true")));
+      return json(await db(env, client => queryBrowserContextPack(client, session, input, env.MCP_STYLE_NOTE_ENABLED === "true", env)));
     }
     const cancel = url.pathname.match(/^\/api\/v1\/bot\/requests\/([0-9a-f-]{36})\/cancel$/);
     if (cancel) {
