@@ -1,5 +1,6 @@
 "use client"
 
+import { REFERENCE_EDIT_MESSAGE, stripReferenceLines } from "../../../../shared/bot-references.ts"
 import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useCallback, useEffect, useId, useRef, useState } from "react"
@@ -228,6 +229,7 @@ function RedoSheet({ item, onClose, onSubmit }: { item: BotInboxItem; onClose: (
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const length = reviewNoteLength(note)
+  const needsEdit = stripReferenceLines(note) !== note
   return <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40" onClick={busy ? undefined : onClose}>
     <div role="dialog" aria-modal="true" aria-labelledby={titleId} className="max-h-[90dvh] w-full max-w-[560px] overflow-y-auto overscroll-contain rounded-t-2xl border border-border-default bg-card p-4 pb-8 shadow-xl" onClick={event => event.stopPropagation()}>
       <h2 id={titleId} className="text-base font-semibold text-text-primary">やり直しを頼む</h2>
@@ -252,10 +254,10 @@ function RedoSheet({ item, onClose, onSubmit }: { item: BotInboxItem; onClose: (
         className="mt-1 w-full rounded-lg border border-border-default bg-transparent p-3 text-base text-text-primary focus-visible:outline-2 focus-visible:outline-brand"
         placeholder="例：もっと短く、冒頭を強く" aria-describedby={`${noteId}-count`} />
       <p id={`${noteId}-count`} className={`mt-1 text-right text-xs ${length > REVIEW_NOTE_MAX_CHARS ? "text-status-failed" : "text-text-muted"}`}>{length}/{REVIEW_NOTE_MAX_CHARS}</p>
-      {error && <p role="alert" className="mt-1 text-sm text-status-failed">{error}</p>}
+      {(needsEdit || error) && <p role="alert" className="mt-1 text-sm text-status-failed">{needsEdit ? REFERENCE_EDIT_MESSAGE : error}</p>}
       <div className="mt-3 grid grid-cols-2 gap-2">
         <button type="button" className="action-secondary" onClick={onClose} disabled={busy}>やめる</button>
-        <button aria-busy={busy} type="button" className="action-primary" disabled={busy || !reviewNoteValid(note)} onClick={() => {
+        <button aria-busy={busy} type="button" className="action-primary" disabled={busy || needsEdit || !reviewNoteValid(note)} onClick={() => {
           setBusy(true); setError(null)
           void onSubmit(note).catch(err => { setError(reviewErrorMessage(errorCode(err))); setBusy(false) })
         }}><ActionLabel busy={busy} pendingText="送信中…">やり直しを送る</ActionLabel></button>

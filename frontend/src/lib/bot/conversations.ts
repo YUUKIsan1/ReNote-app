@@ -12,7 +12,7 @@ export function overnightNoteLength(value: string): number {
 export type ConversationTurn = {
   id: string; conversation_id?: string; reply_to_request_id?: string | null; connection_id?: string
   source_kind: "task" | "document"; source_id?: string; source_href: string
-  connection_disconnected?: boolean; target_status?: string | null
+  reference_needs_edit?: boolean; connection_disconnected?: boolean; target_status?: string | null
   operation: string; state: string; wake_state?: string | null; instruction?: string; created_at: string; expires_at?: string
   request_mode?: string; due_at?: string | null; result_href: string | null
   result_available?: boolean; result_title?: string | null; result_text?: string | null; result_text_truncated?: boolean

@@ -113,6 +113,8 @@ export type ReviewResult = {
 };
 
 export function redoInstruction(note: string, parent: string): string {
+  // Validate before adding the prefix, which would otherwise hide a first-line reference.
+  if (stripReferenceLines(note) !== note) throw new BotRequestError("reference_ambiguous");
   const full = `やり直し：${note}\n\n${parent}`;
   const encoder = new TextEncoder();
   if (encoder.encode(full).length <= 4096) return full;

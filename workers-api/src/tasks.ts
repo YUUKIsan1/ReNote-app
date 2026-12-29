@@ -136,13 +136,15 @@ function taskPayload(row: QueryResultRow) {
   };
 }
 
-async function queryRelatedDocuments(client: PoolClient, taskId: string, userId: string) {
+async function queryRelatedDocuments(client: PoolClient, taskId: string, userId: string, projectId: string | null) {
+  // Recheck the task's project in case it moved between the detail and document reads.
   const result = await client.query(
-    `SELECT id, title, document_type, generated_at
-     FROM documents
-     WHERE source_task_id = $1::bigint AND user_id = $2::bigint
-     ORDER BY generated_at DESC`,
-    [taskId, userId],
+    `SELECT d.id, d.title, d.document_type, d.generated_at, CURRENT_TIMESTAMP AS _read_at
+     FROM documents d
+     JOIN tasks t ON t.id = d.source_task_id AND d.project_id IS NOT DISTINCT FROM t.project_id
+     WHERE t.id = $1::bigint AND d.user_id = $2::bigint AND t.project_id IS NOT DISTINCT FROM $3::bigint
+     ORDER BY d.generated_at DESC`,
+    [taskId, userId, projectId],
   );
   return result.rows.map((row) => ({
     id: String(row.id),
@@ -184,7 +186,7 @@ export async function queryTaskShow(client: PoolClient, userId: string, taskId: 
   const row = result.rows[0];
   if (!row) throw new TaskNotFoundError(taskId);
 
-  const relatedDocuments = await queryRelatedDocuments(client, taskId, userId);
+  const relatedDocuments = await queryRelatedDocuments(client, taskId, userId, row.project_id);
 
   return {
     task: {
@@ -669,7 +671,7 @@ export async function linkTaskDocument(client: PoolClient, userId: string, taskI
     const document = found.rows[0];
     if (!document) throw new DocumentNotFoundError(documentId);
     if (document.source_task_id && document.source_task_id !== taskId) throw new TaskDocumentLinkError("別のタスクに紐づいているドキュメントは付け替えできません");
-    if (task.project_id && document.project_id && document.project_id !== task.project_id) throw new TaskDocumentLinkError("同じプロジェクトのドキュメントだけ紐づけできます");
+    if (document.project_id && document.project_id !== task.project_id) throw new TaskDocumentLinkError("同じプロジェクトのドキュメントだけ紐づけできます");
     await client.query("UPDATE documents SET source_task_id = $2::bigint, project_id = COALESCE(project_id, $3::bigint), updated_at = CURRENT_TIMESTAMP WHERE id = $1::bigint", [documentId, taskId, task.project_id]);
     const payload = await queryTaskShow(client, userId, taskId); await client.query("COMMIT"); return payload;
   } catch (error) { await client.query("ROLLBACK"); throw error; }

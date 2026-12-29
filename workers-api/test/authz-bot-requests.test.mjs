@@ -724,6 +724,24 @@ test("latest task draft follows completion order beyond the first 50 requests an
   const page = await history();
   assert.deepEqual(page.requests.map(row => row.id), [second.id, first.id]);
   assert.equal(page.latest_draft_id, f.documentId);
+  const otherProject = (await f.admin(`INSERT INTO projects(user_id,name,last_activity_at,created_at,updated_at)
+    VALUES ($1,'移動先',now(),now(),now()) RETURNING id::text`, [f.userId])).rows[0].id;
+  const moveDraft = project => f.admin("UPDATE documents SET project_id=$1 WHERE id=$2", [project,f.documentId]);
+  const moveTask = project => f.admin("UPDATE tasks SET project_id=$1 WHERE id=$2", [project,f.taskId]);
+  await moveDraft(otherProject);
+  assert.equal((await history()).latest_draft_id, earlier);
+  await moveDraft(f.projectId);
+  await moveTask(otherProject);
+  assert.equal((await history()).latest_draft_id, null);
+  await moveDraft(otherProject);
+  assert.equal((await history()).latest_draft_id, f.documentId);
+  await moveDraft(null);
+  assert.equal((await history()).latest_draft_id, null);
+  await moveTask(null);
+  assert.equal((await history()).latest_draft_id, f.documentId);
+  await moveTask(f.projectId);
+  assert.equal((await history()).latest_draft_id, earlier);
+  await moveDraft(f.projectId);
   await f.admin(`INSERT INTO bot_requests(id,user_id,supabase_subject,connection_id,client_operation_id,fingerprint,source_kind,source_task_id,
       project_id,source_version,operation,instruction,write_request_id,state,created_at,cancelled_at)
     SELECT gen_random_uuid(),$1,$2,$3,gen_random_uuid(),repeat('a',64),'task',$4,$5,'1:stamp','create_document_draft','取消',

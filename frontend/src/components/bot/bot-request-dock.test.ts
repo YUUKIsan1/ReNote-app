@@ -1734,7 +1734,7 @@ test("ゲストのカレンダーは選択日の作成先をログイン後に�
 test("global history reissues overnight to the chosen connection without forwarding the old conversation", async t => {
   setupConversation(t)
   overnightFlag(t, "true")
-  const turn = item("制作パック\n\n本人の一言：\n短くまとめて\n参考資料：[私有資料](/documents/1) ", {
+  const turn = item("制作パック\n\n本人の一言：\n短くまとめて\n参考資料：[前稿]のみ参照可。他の資料は使わない\n参考資料：[私有資料](/documents/1) ", {
     conversation_id: requestId, connection_id: crypto.randomUUID(), connection_disconnected: true, request_mode: "overnight",
   })
   globalThis.__botOverview = { requests: [turn], truncated: false }
@@ -1758,9 +1758,36 @@ test("global history reissues overnight to the chosen connection without forward
     const body = JSON.parse(writes[0].body)
     assert.equal(body.connection_id, id)
     assert.equal(body.request_mode, "overnight")
-    assert.equal(body.overnight_note, "短くまとめて")
+    assert.equal(body.overnight_note, "短くまとめて\n参考資料：[前稿]のみ参照可。他の資料は使わない")
     assert.equal(body.reference_document_ids, undefined)
     assert.equal(body.instruction, undefined)
     assert.equal(body.reply_to_request_id, undefined)
+  } finally { await ui.close() }
+})
+
+for (const mode of ["deadline", "overnight"]) test(`${mode} preserves reference limits and asks to fix ambiguous lines before sending`, async t => {
+  setupConversation(t)
+  overnightFlag(t, "true")
+  const ui = await mount(dock(), { conversations: true, overnight: queueOf(0) })
+  try {
+    await openDock(ui)
+    if (mode === "overnight") await selectMode(ui, "overnight")
+    else await enterDeadline(ui, localDeadlineValue(new Date(Date.now() + 86400000).toISOString()))
+    const submit = () => ui.container.querySelector<HTMLButtonElement>('button[type="submit"]')!
+    for (const line of ["参考資料：[前稿]", "参考資料：[旧稿](/docu", "参考資料：[前稿](/documents/3)だけ使用"]) {
+      await enterInstruction(ui.container, "要約して\n" + line)
+      assert.equal(submit().disabled, true)
+      assert.match(ui.container.textContent!, /参照条件を文章で/)
+      await act(async () => submit().closest("form")!.dispatchEvent(new win.Event("submit", {bubbles:true, cancelable:true})))
+      assert.ok(ui.calls.every(call => call.method === "GET"))
+    }
+    const prompt = "要約して\n参考資料：[前稿]のみ参照可。他の資料は使わない"
+    await enterInstruction(ui.container, prompt)
+    assert.equal(submit().disabled, false)
+    assert.doesNotMatch(ui.container.textContent!, /参照条件を文章で/)
+    await ui.click("この内容でBotに依頼する")
+    const body = JSON.parse(ui.calls.find(call => call.method === "POST")!.body)
+    assert.equal(mode === "overnight" ? body.overnight_note : body.instruction, prompt)
+    assert.equal(body.reference_document_ids, undefined)
   } finally { await ui.close() }
 })

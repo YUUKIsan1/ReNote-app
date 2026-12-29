@@ -23,7 +23,7 @@ import { withBotManagementDb } from "./bot-management-db.ts";
 import type { Env } from "./types.ts";
 import { botDeadlinePolicy, botDeadlineWindow } from "./bot-request-deadlines.ts";
 import { BotInboxUnavailableError, BotReviewError, INBOX_LIMIT, botInboxEnabled, inboxPageSchema, readBrowserBotInbox, reviewBrowserBotRequest, type InboxItem, type ReviewResult } from "./bot-inbox.ts";
-import { stripReferenceLines } from "../../shared/bot-references.ts";
+import { inspectReferenceLines, REFERENCE_EDIT_MESSAGE } from "../../shared/bot-references.ts";
 import { botDeadlineErrorMessage } from "../../shared/bot-deadline.ts";
 
 export const BOT_REQUEST_PATH = /^\/api\/v1\/bot\/(?:requests(?:\/preview|\/assignees|\/[0-9a-f-]{36}\/(?:cancel|wake|review))?|inbox)$/;
@@ -38,6 +38,7 @@ const fail = (status: number, code: string, message: string) => json({ error: { 
 function requestError(error: BotRequestError): Response {
   const messages: Record<BotRequestError["code"], [number, string]> = {
     target_unavailable: [404, "対象を確認できません。"],
+    reference_ambiguous: [422, REFERENCE_EDIT_MESSAGE],
     reference_unavailable: [422, "利用できない資料があります。選び直してください。"],
     version_conflict: [409, "対象が更新されました。確認し直してください。"],
     request_id_conflict: [409, "同じ操作IDで内容が違います。"],
@@ -68,6 +69,7 @@ function publicRequest(row: {
   result_available?: boolean; result_title?: string | null; result_text?: string | null; result_text_truncated?: boolean;
   instruction?: string; result_id?: string | null; result_status?: string | null; wake_state?: string | null;
 }) {
+  const prompt = row.instruction == null ? undefined : inspectReferenceLines(row.instruction);
   const resultHref = row.state === "completed" && row.result_id && (!Object.hasOwn(row,"result_available") || row.result_available)
     ? row.operation === "create_document_draft" ? `/documents/${row.result_id}` : `/tasks/${row.source_id}`
     : null;
@@ -81,7 +83,8 @@ function publicRequest(row: {
     target_status: row.target_status,
     created_at: new Date(row.created_at).toISOString(),
     expires_at: new Date(row.expires_at).toISOString(),
-    instruction: row.instruction && stripReferenceLines(row.instruction),
+    instruction: prompt?.text,
+    ...(prompt?.needsEdit ? { reference_needs_edit: true } : {}),
     result_href: resultHref,
     wake_state: row.wake_state ?? null,
     ...(row.request_mode ? { request_mode: row.request_mode, due_at: row.due_at ? new Date(row.due_at).toISOString() : null, conversation_id: row.conversation_id, reply_to_request_id: row.reply_to_request_id ?? null } : {}),

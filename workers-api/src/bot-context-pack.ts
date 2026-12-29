@@ -1,3 +1,4 @@
+import { readOvernightNote } from "../../shared/bot-overnight.ts";
 import { stripReferenceLines } from "../../shared/bot-references.ts";
 import type { PoolClient } from "pg";
 import { z } from "zod";
@@ -24,10 +25,24 @@ type Hit = {
   previous?: boolean; clipped?: boolean; reason: string;
 };
 
-function termsFor(text: string): string[] {
+function wordsFor(text: string): string[] {
   // Keep Japanese compounds even when there are no spaces around particles.
   const parts = stripReferenceLines(text).match(/[\p{Script=Han}々]+|[\p{Script=Katakana}ー]+|[\p{Script=Hiragana}]{3,}|[\p{Script=Latin}\p{N}%_\\]+/gu) ?? [];
-  return [...new Set(parts.filter(s => s.length <= 100 && !/^(ください|してください|について|します)$/.test(s)))].slice(0, 8);
+  return parts.filter(s => s.length <= 100 && !/^(ください|してください|について|します)$/.test(s));
+}
+
+function termsFor(title: string, instruction: string, mode: string | null): string[] {
+  // A redo can quote an overnight template even when its own deadline mode changed.
+  // Both stored template versions have the same heading. Keep all preceding corrections.
+  const template = instruction.startsWith("やり直し：")
+    ? instruction.search(/^【朝までの制作パック】/m)
+    : mode === "overnight" ? 0 : -1;
+  const prompt = template < 0 ? instruction : instruction.slice(0, template);
+  const note = template < 0 ? "" : readOvernightNote(instruction.slice(template));
+  const groups = [prompt.replace(/^やり直し：/gm, ""), note, title].map(wordsFor);
+  // Reserve a term per source so a long correction cannot displace the note or title.
+  const first = groups.flatMap(words => words.slice(0, 1));
+  return [...new Set([...first, ...groups.flat()])].slice(0, 8);
 }
 
 function excerptFor(hit: Hit, terms: string[]) {
@@ -70,7 +85,7 @@ export function buildContextPack(rows: Hit[], terms: string[], input: Input) {
 // Re-evaluate the complete boundary in the same snapshot as the excerpts.
 // Caller IDs can narrow a task lookup, never extend a stored request.
 const anchor = `
-  SELECT r.id AS request_id, r.operation, r.instruction, r.reference_document_ids,
+  SELECT r.id AS request_id, r.operation, r.instruction, r.request_mode, r.reference_document_ids,
     t.id AS task_id, t.source_memo_id, d.id AS document_id, coalesce(t.title,d.title) AS title,
     coalesce(t.project_id,d.project_id) AS project_id, parent.result_id AS previous_id
   FROM (SELECT $1::bigint AS owner_id) actor
@@ -159,10 +174,10 @@ const search = `WITH a AS (${anchor})
 
 async function readPack(client: Client, owner: string, subject: string, connection: string | null, input: Input, style: boolean) {
   const args = [owner, input.bot_request_id ?? null, subject, connection, input.scope?.task_id ?? null, input.scope?.project_id ?? null];
-  const first = await client.query(`SELECT left(title,200) AS title,instruction FROM (${anchor}) source`, args);
+  const first = await client.query(`SELECT left(title,200) AS title,instruction,request_mode FROM (${anchor}) source`, args);
   const source = first.rows[0];
   if (!source) throw new BotRequestError("target_unavailable");
-  const terms = input.query ? [input.query] : termsFor(`${source.instruction ?? ""}\n${source.title}`);
+  const terms = input.query ? [input.query] : termsFor(source.title, source.instruction ?? "", source.request_mode);
   const { rows } = await client.query(search, [...args, style && input.include_style, terms.map(searchPattern), input.limit + 1, terms]);
   const current = rows[0];
   if (!current) throw new BotRequestError("target_unavailable");

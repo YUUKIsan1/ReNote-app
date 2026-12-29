@@ -20,7 +20,7 @@ import { isBotRequestAssigneesEnabled, isBotRequestOvernightEnabled, isBotReques
 import { assigneeDeliveryMessage, botRequestDeadlineOptions, canRetryWake, knownWake, requestIsOpen, requestStateLabel, requestDisconnected, historyStateLabel, DISCONNECTED_GUIDE, REISSUED_NOTICE, wakeMessage, type WakeCode, type BotRequestPreview as Preview } from "@/lib/bot/requests"
 
 import { BOT_INSTRUCTION_LIMIT } from "@/lib/bot/composer"
-import { stripReferenceLines, type InstructionReference } from "../../../../shared/bot-references.ts"
+import { inspectReferenceLines, REFERENCE_EDIT_MESSAGE, stripReferenceLines, type InstructionReference } from "../../../../shared/bot-references.ts"
 import { BotInstructionEditor } from "./BotInstructionEditor"
 import { BotReferencePicker, type ReferenceSelection } from "./BotReferencePicker"
 import { BotAgentMenu, type BotAgentPickerControl } from "./BotAgentMenu"
@@ -305,8 +305,11 @@ function BotRequestForm({ referenceSelection, active = true, agentPicker, histor
   const noteTooLong = mode === "overnight" && noteLength > OVERNIGHT_NOTE_MAX_CHARS
   const modeCount = 1 + (immediateAvailable ? 1 : 0) + (overnightAvailable ? 1 : 0)
   const prompt = mode === "overnight" ? note : instruction
-  const cleanedPrompt = stripReferenceLines(prompt)
-  const instructionMissing = mode !== "overnight" && !cleanedPrompt.trim()
+  const { text: cleanedPrompt, needsEdit } = inspectReferenceLines(prompt)
+  const prior = reissue && inspectReferenceLines(reissue.instruction ?? "")
+  const priorNeedsEdit = prior && (reissue?.reference_needs_edit || prior.needsEdit) &&
+    prompt.trim() === (mode === "overnight" ? readOvernightNote(prior.text) : prior.text).trim()
+  const instructionBlocked = needsEdit || priorNeedsEdit || (mode !== "overnight" && !cleanedPrompt.trim())
   const instructionTooLong = mode !== "overnight" && instruction.length > BOT_INSTRUCTION_LIMIT
   function changeInstruction(text: string) {
     if (pending || otherPending || text === instruction) return
@@ -326,7 +329,7 @@ function BotRequestForm({ referenceSelection, active = true, agentPicker, histor
   const modeBlocked = conversations && (mode === "immediate" ? false : mode === "overnight" ? overnightFull || noteTooLong : !deadline)
   const conversationUnavailable = Boolean(replyToRequestId && !conversations)
   async function submit() {
-    if (!sourceReady || !preview || !connection || !selected || pending || otherPending || needsBinding || oversized || modeBlocked || conversationUnavailable || instructionMissing || instructionTooLong || (replyToRequestId && connection.id !== replyConnectionId)) return
+    if (!sourceReady || !preview || !connection || !selected || pending || otherPending || needsBinding || oversized || modeBlocked || conversationUnavailable || instructionBlocked || instructionTooLong || (replyToRequestId && connection.id !== replyConnectionId)) return
     setPending(true)
     setError(null)
     try {
@@ -503,7 +506,8 @@ function BotRequestForm({ referenceSelection, active = true, agentPicker, histor
               <p className="mt-1 text-xs leading-6 text-text-secondary">文脈パックを許可した接続は、同じスペースと添付資料の関連箇所も別途取得できます。保護中の資料は対象外です。</p>
               {oversized && <div role="alert" className="mt-3 space-y-2"><p className="text-sm leading-6 text-text-primary">対象の内容が上限を超えています。対象を短く保存してから、内容を再取得してください。長い本文を切り捨てて送ることはありません。</p><button className="action-secondary" disabled={pending || otherPending} onClick={() => void load()} type="button">対象の内容を再取得</button></div>}
             </div>
-            {(reissue || cleanedPrompt !== prompt) && <p role="status" className="text-sm leading-6 text-text-secondary">以前の参考資料の行は送信されません。必要な資料を選び直してください。</p>}
+            {(needsEdit || priorNeedsEdit) ? <p role="alert" className="text-sm leading-6 text-status-failed">{REFERENCE_EDIT_MESSAGE}</p>
+              : (reissue || cleanedPrompt !== prompt) && <p role="status" className="text-sm leading-6 text-text-secondary">以前の参考資料の行は送信されません。必要な資料を選び直してください。</p>}
             <BotReferencePicker owner={owner} {...referenceSelection} disabled={!active || pending || otherPending} sourceDocumentId={sourceKind === "document" ? sourceId : undefined} />
           </div>
           {conversations && <fieldset className="space-y-3 rounded-lg border border-border-default p-3" disabled={pending || otherPending}>
@@ -537,7 +541,7 @@ function BotRequestForm({ referenceSelection, active = true, agentPicker, histor
           {previewRevision !== sourceState.revision && <p role="status" className="text-sm leading-6 text-text-secondary">保存済みの内容を再確認しています…</p>}
           {sourceState.blockedReason && <p role="status" className="text-sm leading-6 text-text-secondary">{sourceState.blockedReason}</p>}
           {conversationUnavailable && <p role="alert" className="text-sm text-status-failed">往復の依頼は現在利用できません。履歴を再取得してください。</p>}
-          <button aria-busy={pending} className="action-primary w-full" disabled={!sourceReady || pending || otherPending || !preview || !selected || instructionMissing || instructionTooLong || needsBinding || oversized || modeBlocked || conversationUnavailable || (Boolean(replyToRequestId) && connection?.id !== replyConnectionId)} type="submit">
+          <button aria-busy={pending} className="action-primary w-full" disabled={!sourceReady || pending || otherPending || !preview || !selected || instructionBlocked || instructionTooLong || needsBinding || oversized || modeBlocked || conversationUnavailable || (Boolean(replyToRequestId) && connection?.id !== replyConnectionId)} type="submit">
             <ActionLabel busy={pending} pendingText={preview ? "保存中…" : "確認中…"} icon={<Bot aria-hidden className="h-5 w-5" />}>この内容でBotに依頼する</ActionLabel>
           </button>
           <p className="text-center text-xs leading-5 text-text-secondary">{statusReissue ? "タスクのステータスを変更する依頼です。" : "新しい下書きを作る依頼です。結果は人が確認します。"}</p>

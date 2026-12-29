@@ -105,8 +105,10 @@ test("task history publishes only the latest available draft path even when that
     const client = { async query(sql) {
       if (sql.includes("FROM users")) return { rows: [{ id: "42" }] };
       if (!sql.includes("FROM bot_requests r")) return { rows: [] };
+      assert.match(sql, /d\.project_id IS NOT DISTINCT FROM t\.project_id/);
       const rows = Array.from({ length: truncated ? 51 : 2 }, (_, i) => ({
         id: crypto.randomUUID(), source_kind: "task", source_id: "12", operation: "create_document_draft",
+        instruction: i === 0 ? "確認\n参考資料：[途中の非公開名](/d" : "確認\n参考資料：[前稿]のみ参照可",
         state: "completed", result_id: !truncated && i === 1 ? "99" : "50", latest_draft_id: "99",
         created_at: "2026-11-14T00:00:00Z", expires_at: "2099-01-01T00:00:00Z",
       }));
@@ -117,6 +119,11 @@ test("task history publishes only the latest available draft path even when that
     assert.equal(response.status, 200);
     const page = await response.json();
     assert.equal(page.latest_draft_href, "/documents/99");
+    assert.equal(page.requests[0].instruction, "確認");
+    assert.equal(page.requests[0].reference_needs_edit, true);
+    assert.equal(page.requests[1].instruction, "確認\n参考資料：[前稿]のみ参照可");
+    assert.equal(page.requests[1].reference_needs_edit, undefined);
+    assert.doesNotMatch(JSON.stringify(page), /途中の非公開名/);
     assert.equal(page.truncated, truncated);
     assert.equal(page.requests.length, truncated ? 50 : 2);
     assert.equal(page.requests[0].result_href, "/documents/50");
@@ -474,7 +481,7 @@ function taskRequestFixture(t, mode) {
         if (sql.includes("SELECT project_id::text FROM tasks")) return { rows: [{ project_id: null }] };
         if (sql.includes("FROM tasks s")) return { rows: [{ title: "Task", version: input.expected_source_version }] };
         if (sql.includes("INSERT INTO bot_requests ")) {
-          state.stored = { ...row, fingerprint: params[5] };
+          state.stored = { ...row, fingerprint: params[5], instruction: params[12] };
           return { rows: [row] };
         }
         if (sql.includes("to_regclass")) return { rows: [{ present: true, has_mode: Boolean(mode) }] };
@@ -508,7 +515,7 @@ function taskRequestFixture(t, mode) {
     }, db, context);
     return response.json();
   }
-  return { save, config, state, id };
+  return { save, config, state, id, input };
 }
 
 test("a task save returns after commit and reservation while a slow wake completes separately", async t => {
@@ -640,4 +647,22 @@ test("immediate pilot saves still deliver exactly the saved event", async t => {
   await Promise.all(state.jobs);
   assert.equal(state.sends, 1);
   assert.deepEqual(state.payload, { event: "bot_request.saved" });
+});
+
+for (const mode of [undefined,"overnight","redo"]) test(`reference restrictions survive ${mode ?? "regular"} saves but ambiguous input cannot be sent`, async t => {
+  const { save, state, config, input } = taskRequestFixture(t, mode ? "overnight" : undefined);
+  config.BOT_REQUESTS_WEBHOOK_ENABLED = "false";
+  const op = crypto.randomUUID();
+  const post = text => mode === "redo"
+    ? save(undefined, null, `/${op}/review`, {decision:"redo", note:text, client_operation_id:crypto.randomUUID()})
+    : save(undefined, null, "", {...input, [mode ? "overnight_note" : "instruction"]:text});
+  const invalid = await post("参考資料：[以前の名前](/docu");
+  assert.equal(invalid.error?.code, "reference_ambiguous");
+  assert.doesNotMatch(JSON.stringify(invalid), /以前の名前/);
+  assert.equal(state.stored, null);
+  const restriction = "参考資料：[前稿]のみ参照可。他の資料は使わない";
+  const valid = await post(restriction);
+  assert.equal(valid.error, undefined);
+  assert.ok(state.stored.instruction.includes(restriction));
+  assert.equal(state.sends,0);
 });

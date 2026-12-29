@@ -33,3 +33,15 @@ test("audience and exclusions insert editable plain text without truncating an e
     assert.equal(appendInstruction(original + "い", shortcut!.text), null)
   }
 })
+
+test("only old attachment markup is stripped, never the author's reference limits", () => {
+  const rule = "参考資料：[前稿]のみ参照可。他の資料は使わない"
+  const prompt = "要約して\n" + rule
+  const link = referenceLine({ id: "18", title: "内部[資料]\\草稿" })
+  assert.equal(stripReferenceLines(prompt), prompt)
+  assert.equal(stripReferenceLines(prompt + "  "), prompt + "  ")
+  assert.equal(stripReferenceLines(`${prompt}\r\n  ${link}  `), prompt)
+  for (const fragment of ["参考資料：[旧名", "参考資料：[旧名]", "参考資料：[旧名](/do", link.slice(0, -1)]) {
+    assert.equal(stripReferenceLines(prompt + "\n" + fragment), prompt)
+  }
+})

@@ -193,6 +193,31 @@ test("task: owner and project member can read; outsider gets not-found", { skip:
   await assert.rejects(queryTaskShow(client, outsider, taskId), notFound);
 });
 
+test("task related documents follow both current projects, including two unassigned rows", { skip: !DB_READY }, async t => {
+  const { client, owner } = await seededDb(t);
+  const original = await seedProject(client, owner, "Original");
+  const destination = await seedProject(client, owner, "Destination");
+  const task = await seedTask(client, owner, { projectId: original });
+  const draft = await seedDocument(client, owner);
+  const related = async () => (await queryTaskShow(client, owner, task)).task.related_documents.map(d => d.id);
+  const moveDraft = project => client.query("UPDATE documents SET project_id=$1 WHERE id=$2", [project,draft]);
+  const moveTask = project => client.query("UPDATE tasks SET project_id=$1 WHERE id=$2", [project,task]);
+  await linkTaskDocument(client, owner, task, draft);
+  assert.deepEqual(await related(), [draft]);
+  await moveDraft(destination);
+  assert.deepEqual(await related(), []);
+  await moveTask(destination);
+  assert.deepEqual(await related(), [draft]);
+  await moveTask(original);
+  assert.deepEqual(await related(), []);
+  await moveTask(null);
+  assert.deepEqual(await related(), []);
+  await moveDraft(null);
+  assert.deepEqual(await related(), [draft]);
+  await moveTask(original);
+  assert.deepEqual(await related(), []);
+});
+
 test("task: outsider cannot update, transition, or delete", { skip: !DB_READY }, async (t) => {
   const { client, owner, outsider } = await seededDb(t);
   const projectId = await seedProject(client, owner);

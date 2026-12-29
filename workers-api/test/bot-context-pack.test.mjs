@@ -127,6 +127,9 @@ test("request delivery strips stale reference lines and uses only the current, v
   assert.equal(await read([{id:"13",title:"更新後"}],old), "予算を確認\n\n参考資料：[更新後](/documents/13)");
   assert.equal(await read([], "確認\n参考資料：[非公開](/docu"), "確認");
   assert.equal(await read([], "確認\n通常の文章"), "確認\n通常の文章");
+  const restricted = "要約して\n参考資料：[前稿]のみ参照可。他の資料は使わない";
+  assert.equal(await read([], restricted + "\n参考資料：[旧稿](/documents/45)"), restricted);
+  assert.equal(await read([], restricted + "\n参考資料：[非公開"), restricted);
 });
 
 test("draft task ID comes only from the validated request, never an unlinked or document request", async () => {

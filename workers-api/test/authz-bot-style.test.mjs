@@ -283,3 +283,29 @@ test("a redo never inherits reference lines or revives a detached draft, includi
     assert.doesNotMatch(JSON.stringify(pack),/EDITED|初稿/);
   }
 });
+
+test("regular, overnight and redo packs find the owner's terms without matching the fixed template", {skip:!READY}, async t => {
+  const f = await contextFixture(t);
+  const { c, owner, project, create, read } = f;
+  const task = await seedTask(c, owner.id, { projectId:project, title:"予算" });
+  const budget = await seedMemo(c, owner.id, { projectId:project, text:"経費の予算" });
+  const expense = await seedMemo(c, owner.id, { projectId:project, text:"経費一覧" });
+  const correction = await seedMemo(c, owner.id, { projectId:project, text:"交通費の精算" });
+  await seedMemo(c, owner.id, { projectId:project, text:"制作" });
+  const matches = async request => (await read({bot_request_id:request.id})).items
+    .filter(item => item.kind === "memo").map(item => item.id).sort();
+  const regular = await create(task, {instruction:"経費"});
+  const overnight = await create(task, {request_mode:"overnight", overnight_note:"経費"});
+  const titleOnly = await create(task, {request_mode:"overnight"});
+  assert.deepEqual(await matches(regular), [budget,expense].sort());
+  assert.deepEqual(await matches(overnight), await matches(regular));
+  assert.deepEqual(await matches(titleOnly), [budget]);
+
+  const draft = await seedDocument(c, owner.id, {projectId:project});
+  await c.query(`UPDATE bot_requests SET state='completed',result_status='draft',result_id=$2,
+    result_version='1:stamp',completed_at=clock_timestamp() WHERE id=$1`, [overnight.id,draft]);
+  const redo = await f.as(() => reviewBrowserBotRequest(c, f.session, overnight.id,
+    {decision:"redo", note:"交通費", client_operation_id:crypto.randomUUID()}, {overnight:true, canNotify:()=>false}));
+  assert.equal(redo.reply.request_mode, "overnight");
+  assert.deepEqual(await matches(redo.reply), [budget,expense,correction].sort());
+});

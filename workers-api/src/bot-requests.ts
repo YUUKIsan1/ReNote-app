@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { MAX_REFERENCE_DOCUMENTS, referenceLine, stripReferenceLines, type InstructionReference } from "../../shared/bot-references.ts";
+import { MAX_REFERENCE_DOCUMENTS, inspectReferenceLines, referenceLine, stripReferenceLines, type InstructionReference } from "../../shared/bot-references.ts";
 import { appendOvernightNote } from "../../shared/bot-overnight.ts";
 import type { PoolClient } from "pg";
 import { AuthenticationError } from "./auth.ts";
@@ -118,7 +118,7 @@ export const overnightBotRequestCreateSchema = z.strictObject(overnightFields).r
 export const assignedOvernightBotRequestCreateSchema = z.strictObject({ ...overnightFields, assignee_slot: assigneeSlot }).refine(overnightRules);
 export type OwnerRequestInput = z.infer<typeof botRequestCreateSchema> & { assignee_slot?: (typeof ASSIGNEE_SLOTS)[number]; request_mode?: "deadline" | "immediate" | "overnight"; due_at?: string; reply_to_request_id?: string; overnight_note?: string };
 
-type RequestErrorCode = "reference_unavailable" | "target_unavailable" | "version_conflict" | "request_id_conflict" | "pending_request_exists" | "request_limit" | "request_not_pending" | "snapshot_too_large" | "status_not_allowed" | "assignee_unconfigured" | "assignee_conflict" | "assignee_pending" | "invalid_deadline" | "reply_unavailable" | "notification_unavailable" | "overnight_unavailable" | "overnight_not_ready" | "overnight_queue_full";
+type RequestErrorCode = "reference_ambiguous" | "reference_unavailable" | "target_unavailable" | "version_conflict" | "request_id_conflict" | "pending_request_exists" | "request_limit" | "request_not_pending" | "snapshot_too_large" | "status_not_allowed" | "assignee_unconfigured" | "assignee_conflict" | "assignee_pending" | "invalid_deadline" | "reply_unavailable" | "notification_unavailable" | "overnight_unavailable" | "overnight_not_ready" | "overnight_queue_full";
 export class BotRequestError extends Error {
   readonly code: RequestErrorCode;
   readonly sourceHref: string | null;
@@ -335,7 +335,8 @@ export async function saveOwnerBotRequest(client: Client, owner: { userId: strin
       );
       if (checked.rows.length !== references.length) throw new BotRequestError("reference_unavailable");
     }
-    const instruction = stripReferenceLines(input.instruction);
+    const { text: instruction, needsEdit } = inspectReferenceLines(input.instruction);
+    if (needsEdit) throw new BotRequestError("reference_ambiguous");
     if (!instruction) throw new BotRequestError("reference_unavailable");
     const row = source.rows[0];
     if (row.version !== input.expected_source_version) throw new BotRequestError("version_conflict");
@@ -455,6 +456,7 @@ const HISTORY = `r.id::text,r.source_kind,coalesce(r.source_task_id,r.source_doc
 const latestTaskDraft = `,(SELECT d.id::text FROM bot_requests completed
   JOIN tasks t ON t.id=completed.source_task_id AND t.user_id=completed.user_id
   JOIN documents d ON d.id=completed.result_id AND d.user_id=completed.user_id AND d.source_task_id=t.id
+    AND d.project_id IS NOT DISTINCT FROM t.project_id
   WHERE completed.user_id=$1::bigint AND completed.source_kind='task' AND completed.source_task_id=$3::bigint
     AND completed.operation='create_document_draft' AND completed.state='completed'
     AND d.publication_status='draft' AND d.closed_at IS NULL AND NOT d.protection_enabled
