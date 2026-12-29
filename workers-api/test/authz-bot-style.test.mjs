@@ -743,6 +743,37 @@ test("semantic withdrawal pauses outgoing tickets and resumes a leased document 
   assert.ok(![...f.vectors.values()].some(v=>v.namespace==="owner-"+f.owner.id));
 });
 
+test("semantic withdrawal abort between reservation and delivery never sends an untracked write", {skip:!READY},async t=>{
+  const f=await semanticFixture(t);
+  const {processContextTicket}=await import("../src/context-index.ts");
+  await f.drain();
+  await seedDocument(f.c,f.owner.id,{projectId:f.project,title:"中断直後"});
+  await f.dispatch();
+  const ticket=f.tickets.shift();
+  const attempt=await markWithdrawalStarted(f.c,f.owner.subject);
+  const {client:account}=await makeAuthzDb();
+  t.after(()=>account.release());
+  let resumed=false, covered=false;
+  const db={query:async (sql,args)=>{
+    const result=await f.c.query(sql,args);
+    if (sql==="COMMIT" && !resumed) {
+      await account.query("DELETE FROM withdrawal_storage_cleanups WHERE supabase_id=$1 AND attempt_id=$2",[f.owner.subject,attempt]);
+      resumed=true;
+    }
+    return result;
+  }};
+  const save=f.env.VECTORIZE.upsert;
+  f.env.VECTORIZE.upsert=async rows=>{
+    const result=await account.query("SELECT written FROM context_index_jobs WHERE revision=$1",[ticket.revision]);
+    covered=result.rows[0].written>=rows.length;
+    return save(rows);
+  };
+  await f.as(()=>processContextTicket(db,f.env,ticket));
+  await f.drain();
+  assert.ok(f.inputs.includes("中断直後"));
+  assert.ok(covered,"A crash during upsert must leave a committed range for deletion");
+});
+
 test("semantic hidden sources do not increase overnight delivery or queue counts", {skip:!READY},async t=>{
   const f=await semanticFixture(t);
   const {c,owner,project}=f;

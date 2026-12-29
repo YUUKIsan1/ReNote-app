@@ -219,9 +219,11 @@ export async function processContextTicket(client:Client, env:ContextBindings, w
     // Persist a possible external write *only* when a consumer starts.
     // A source edit can safely discard an untouched notification. A crash
     // after this commit is indistinguishable from a lost acknowledgement.
+    // Even a paused account can resume before the next transaction. Always
+    // reserve first, then check withdrawal under the account locks in applyJob.
     await transaction(client, () => client.query(`UPDATE context_index_jobs SET written=reserved
-      WHERE revision=$1 AND lease=$2 AND action='index' AND state='pending' AND next_at>clock_timestamp()
-        AND NOT ${pausing}`,[work.revision,work.lease]));
+      WHERE revision=$1 AND lease=$2 AND action='index' AND state='pending' AND next_at>clock_timestamp()`,
+      [work.revision,work.lease]));
     await transaction(client, async () => {
       // The same row is invalidated by every source change. Keep the lock until
       // the bounded external call ends. A stale delivery cannot read any source.
