@@ -56,6 +56,7 @@ function Editor({ data, projectId, name, toTop }: { data: Candidates; projectId:
   const [saved, setSaved] = useState(data.template)
   const [editing, setEditing] = useState(!data.template)
   const [selection, setSelection] = useState<Selection>(() => ({
+    is_listed: saved?.is_listed === true,
     title: saved?.title ?? name, description: saved?.description ?? "", category: saved?.category ?? "",
     tags: saved?.tags ?? [], ai_prompts: saved?.snapshot.ai_prompts ?? [],
     task_ids: data.tasks.filter(task => !saved || task.selected).map(task => task.id),
@@ -77,6 +78,7 @@ function Editor({ data, projectId, name, toTop }: { data: Candidates; projectId:
   function update(patch: Partial<Selection>) { setSelection(current => ({ ...current, ...patch })) }
   function changeSaved(next: ManagedTemplate | null) {
     setSaved(next)
+    update({ is_listed: next?.is_listed === true })
     setEditing(!next)
     setConfirmed(false)
     setPreview(undefined)
@@ -92,7 +94,12 @@ function Editor({ data, projectId, name, toTop }: { data: Candidates; projectId:
         changeSaved(await publishTemplate(projectId, input, preview.version))
         setMissingSelection(false)
       } else {
-        setPreview(await previewTemplate(projectId, input))
+        const checked = await previewTemplate(projectId, input)
+        if (input.is_listed !== (checked.is_listed === true)) {
+          setError("公開範囲を確認できませんでした。もう一度お試しください。")
+          return
+        }
+        setPreview(checked)
         setConfirmed(false)
         toTop()
       }
@@ -111,7 +118,7 @@ function Editor({ data, projectId, name, toTop }: { data: Candidates; projectId:
       <summary className="min-h-12 cursor-pointer py-3">保存済みの内容を確認</summary>
       <TemplateContent template={saved} />
     </details>
-    <button type="button" className="action-primary w-full" onClick={() => { setEditing(true); toTop() }}>内容を更新して再公開</button>
+    <button type="button" className="action-primary w-full" onClick={() => { setEditing(true); toTop() }}>公開範囲・内容を変更</button>
   </div>
 
   function check(group: "task_ids" | "document_ids", id: string, checked: boolean) {
@@ -127,7 +134,9 @@ function Editor({ data, projectId, name, toTop }: { data: Candidates; projectId:
       <label className="flex min-h-12 cursor-pointer items-start gap-3 rounded-lg bg-brand-muted p-4 text-sm leading-6">
         <input className="mt-1 size-5 shrink-0 accent-brand" type="checkbox" checked={confirmed}
           onChange={event => setConfirmed(event.target.checked)} />
-        これは公開リンクになります。リンクを知っている人は誰でも内容を見られます
+        {preview.is_listed
+          ? "作成者名とともにギャラリーに全体公開します。リンクを知る人は誰でも内容を閲覧できます。"
+          : "リンク限定で公開します。リンクを知る人は誰でも内容を閲覧できます。"}
       </label>
     </> : <>
       <p className="text-sm leading-6 text-text-secondary">
@@ -137,6 +146,23 @@ function Editor({ data, projectId, name, toTop }: { data: Candidates; projectId:
       {saved && missingSelection && <p role="status" className="rounded-lg bg-brand-muted p-3 text-sm leading-6">
         前回の選択を一部復元できませんでした。公開するタスクとドキュメントを確認してください。
       </p>}
+      <fieldset className="min-w-0 space-y-2" disabled={busy}>
+        <legend className="text-sm font-semibold">公開範囲</legend>
+        {([
+          ["link", "リンク限定", "リンクを知る人が閲覧できます。ギャラリーには表示されません。"],
+          ["gallery", "全体公開", "無料ギャラリーに掲載します。ReNoteの全ユーザーが探して複製できます。"],
+        ] as const).map(([value, label, help]) => {
+          const selected = selection.is_listed === (value === "gallery")
+          return <label key={value} className={'flex min-h-12 cursor-pointer items-start gap-3 rounded-xl border p-3 ' +
+            (selected ? "border-brand bg-brand-muted" : "border-border-default bg-card hover:bg-hover")}>
+            <input type="radio" name="visibility" value={value} checked={selected} className="mt-0.5 size-5 shrink-0 accent-brand"
+              onChange={() => update({ is_listed: value === "gallery" })} />
+            <span className="text-sm font-semibold">{label}
+              <span className="mt-1 block text-xs font-normal leading-5 text-text-secondary">{help}</span>
+            </span>
+          </label>
+        })}
+      </fieldset>
       <label className="block text-sm">テンプレート名
         <input className={inputClass} value={selection.title} maxLength={80} onChange={e => update({ title: e.target.value })} />
       </label>
@@ -192,7 +218,7 @@ function Editor({ data, projectId, name, toTop }: { data: Candidates; projectId:
     </>}
     {error && <p role="alert" className="text-sm text-status-failed">{error}</p>}
     <button type="button" className="action-primary w-full" onClick={proceed} disabled={busy || (!!preview && !confirmed)}>
-      {busy ? "処理中…" : preview ? saved ? "内容を更新して再公開" : "公開する" : "公開前にプレビュー"}
+      {busy ? "処理中…" : preview ? preview.is_listed ? "全体公開する" : "リンク限定で公開する" : "公開前にプレビュー"}
     </button>
   </div>
 }

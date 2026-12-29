@@ -3,7 +3,7 @@
 import { useState } from "react"
 import { Copy } from "lucide-react"
 import {
-  changeVisibility, deleteTemplate, fetchDetachedTemplates, type DetachedTemplate, type ManagedTemplate,
+  changeVisibility, deleteTemplate, fetchDetachedTemplates, unlistTemplate, type DetachedTemplate, type ManagedTemplate,
 } from "@/lib/api/project-templates"
 
 export function TemplateControls({ template, projectId, onChange }: {
@@ -16,13 +16,18 @@ export function TemplateControls({ template, projectId, onChange }: {
   const [message, setMessage] = useState("")
   const url = new URL(`/t/${template.public_slug}`, window.location.origin).href
 
-  async function perform(action: "copy" | "delete" | "toggle") {
+  async function perform(action: "copy" | "delete" | "toggle" | "unlist") {
     setBusy(true)
     setMessage("")
     try {
       if (action === "copy") {
         await navigator.clipboard.writeText(url)
         setMessage("リンクをコピーしました")
+      } else if (action === "unlist") {
+        if (projectId) {
+          onChange(await unlistTemplate(projectId))
+          setMessage("ギャラリーから外しました。共有リンクは引き続き使えます。")
+        }
       } else if (action === "delete") {
         await deleteTemplate(projectId, template.public_slug)
         onChange(null)
@@ -39,13 +44,18 @@ export function TemplateControls({ template, projectId, onChange }: {
 
   return <section className="space-y-3 rounded-xl border border-border-default bg-card p-4 text-sm">
     <div className="flex flex-wrap justify-between gap-2">
-      <span className="font-semibold text-brand">{template.is_published ? "公開中" : "停止中"}</span>
+      <span className="font-semibold text-brand">{template.is_published ? template.is_listed ? "全体公開中" : "リンク限定" : "停止中"}</span>
       <span className="text-text-secondary">{template.clone_count} 回複製</span>
     </div>
     <p className="select-all [overflow-wrap:anywhere]">{url}</p>
     <button type="button" disabled={busy} className="action-secondary w-full" onClick={() => perform("copy")}>
       <Copy aria-hidden size={16} />リンクをコピー
     </button>
+    {projectId && template.is_published && template.is_listed && !confirm && (
+      <button className="action-secondary w-full" type="button" disabled={busy} onClick={() => perform("unlist")}>
+        リンク限定に戻す
+      </button>
+    )}
     {confirm ? <>
       <p>テンプレートを削除しますか？ 共有リンクは使えなくなります。複製済みのProjectは残ります。</p>
       <div className="flex flex-wrap gap-2">
@@ -53,7 +63,7 @@ export function TemplateControls({ template, projectId, onChange }: {
         <button className="action-danger grow" type="button" disabled={busy} onClick={() => perform("delete")}>削除する</button>
       </div>
     </> : <>
-      {!template.is_published && <p>公開を再開すると、リンクを知っている人は誰でも保存済みの内容を見られます。</p>}
+      {!template.is_published && <p>再開するとリンク限定になります。リンクを知る人は誰でも保存済みの内容を閲覧できます。</p>}
       <div className="flex flex-wrap gap-2">
         <button type="button" disabled={busy} className="action-secondary grow" onClick={() => perform("toggle")}>
           {template.is_published ? "公開を停止" : "公開を再開"}

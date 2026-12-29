@@ -15,7 +15,7 @@ const MAX_TEXT = 300
 
 // 画面の動的部分。一覧にないパスはそのまま送らない（/[unlisted]）。
 const STATIC_PATHS = new Set([
-  "/", "/~offline", "/dashboard", "/inbox", "/journal", "/people", "/login", "/rejoin",
+  "/", "/~offline", "/dashboard", "/inbox", "/journal", "/templates", "/people", "/login", "/rejoin",
   "/privacy", "/terms", "/contact", "/auth/update-password", "/oauth/consent",
   "/documents", "/documents/new", "/documents/import",
   "/share", "/memos", "/memos/new", "/tasks", "/tasks/new", "/projects",
@@ -34,6 +34,7 @@ const ROUTE_TEMPLATES: Array<{ pattern: RegExp; template: string }> = [
   { pattern: /^\/api\/v1\/documents\/[^/]+\/review_share$/, template: "/api/v1/documents/[id]/review_share" },
   { pattern: /^\/api\/v1\/documents\/[^/]+\/review_comments\/[^/]+$/, template: "/api/v1/documents/[id]/review_comments/[id]" },
   { pattern: /^\/t\/[^/]+$/, template: "/t/[slug]" },
+  { pattern: /^\/api\/v1\/template-gallery$/, template: "/api/v1/template-gallery" },
   { pattern: /^\/api\/v1\/project-templates\/[^/]+$/, template: "/api/v1/project-templates/[slug]" },
   { pattern: /^\/api\/v1\/project-templates$/, template: "/api/v1/project-templates" },
   { pattern: /^\/api\/v1\/projects\/[^/]+\/template\/preview$/, template: "/api/v1/projects/[id]/template/preview" },

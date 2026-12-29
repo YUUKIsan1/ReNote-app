@@ -23,6 +23,7 @@ interface WorkersRoute {
 export const WORKERS_READ_ROUTES: readonly WorkersRoute[] = [
   { method: "GET", path: /^\/api\/v1\/public\/shares\/[A-Za-z0-9]{24}$/, samplePath: "/api/v1/public/shares/ExampleShareToken1234567" },
   { method: "GET", path: /^\/api\/v1\/documents\/\d+\/review_share$/, samplePath: "/api/v1/documents/9/review_share" },
+  { method: "GET", path: /^\/api\/v1\/template-gallery$/, samplePath: "/api/v1/template-gallery" },
   { method: "GET", path: /^\/api\/v1\/project-templates$/, samplePath: "/api/v1/project-templates" },
   { method: "GET", path: /^\/api\/v1\/projects\/\d+\/template$/, samplePath: "/api/v1/projects/42/template" },
   { method: "GET", path: /^\/api\/v1\/public\/templates\/[A-Za-z0-9]{24}$/, samplePath: "/api/v1/public/templates/aaaaaaaaaaaaaaaaaaaaaaaa" },

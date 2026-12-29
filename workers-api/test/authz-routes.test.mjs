@@ -25,6 +25,7 @@ const ROUTE_CLASSES = new Map([
   ["/api/v1/documents/:id/review_share", "owner"],
   ["/api/v1/documents/:id/review_comments/:id", "owner"],
 
+  ["/api/v1/template-gallery", "authenticated"],
   ["/api/v1/public/templates/:param", "public"],
   ["/api/v1/public/templates/:param/clone", "authenticated"],
   ["/api/v1/projects/:id/template", "owner"],
@@ -187,6 +188,7 @@ const ROUTE_CONTRACTS = new Map([
   ["/api/v1/documents/:id/review_share", ["authz-document-review-shares.test.mjs: review HTTP routes authenticate owner operations and bound public comments without leaking slugs"]],
   ["/api/v1/documents/:id/review_comments/:id", ["authz-document-review-shares.test.mjs: review HTTP routes authenticate owner operations and bound public comments without leaking slugs"]],
 
+  ["/api/v1/template-gallery", ["authz-project-templates.test.mjs: project templates enforce ownership, anonymous projection and atomic cloning"]],
   ["/api/v1/public/templates/:param", ["authz-project-templates.test.mjs: project templates enforce ownership, anonymous projection and atomic cloning"]],
   ["/api/v1/public/templates/:param/clone", ["authz-project-templates.test.mjs: project templates enforce ownership, anonymous projection and atomic cloning"]],
   ["/api/v1/projects/:id/template", ["authz-project-templates.test.mjs: project templates enforce ownership, anonymous projection and atomic cloning"]],

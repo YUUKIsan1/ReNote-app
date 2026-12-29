@@ -31,6 +31,7 @@ const NAVIGATION_RESULTS: (SearchResult & { keyword?: string })[] = [
   { href: "/calendar", id: "nav-calendar", keyword: "calendar 予定", kind: "ページ", title: "カレンダー" },
   { href: "/journal", id: "nav-journal", keyword: "journal", kind: "ページ", title: "ジャーナル" },
   { href: "/posts", id: "nav-posts", kind: "ページ", title: "投稿", detail: "公開タイムライン" },
+  { href: "/templates", id: "nav-templates", keyword: "templates", kind: "ページ", title: "テンプレートギャラリー", detail: "無料のテンプレートを探す" },
   { href: "/people", id: "nav-people", kind: "ページ", title: "People", detail: "フォロー中・フォロワー" },
   { href: "/settings", id: "nav-settings", kind: "ページ", title: "設定", detail: "アカウント・連携" },
 ]

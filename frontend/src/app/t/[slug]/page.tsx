@@ -27,10 +27,11 @@ async function readTemplate(slug: string): Promise<PublicTemplate | null> {
 
 export default async function TemplatePage({ params, searchParams }: {
   params: Promise<{ slug: string }>
-  searchParams: Promise<{ auto_clone?: string }>
+  searchParams: Promise<{ auto_clone?: string; from?: string }>
 }) {
   const { slug } = await params
   const template = await readTemplate(slug)
   if (!template) notFound()
-  return <PublicTemplatePage key={slug} slug={slug} template={template} returning={(await searchParams).auto_clone === "1"} />
+  const query = await searchParams
+  return <PublicTemplatePage key={slug} slug={slug} template={template} returning={query.auto_clone === "1"} fromGallery={query.from === "gallery"} />
 }

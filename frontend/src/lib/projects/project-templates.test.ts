@@ -30,6 +30,7 @@ Object.assign(globalThis, { window: win, IS_REACT_ACT_ENVIRONMENT: true })
 
 const req = createRequire(import.meta.url)
 const mocks = {
+  "next/link": "export default function Link({prefetch, ...props}) { return <a {...props} /> }",
   "next/navigation": "export const useRouter = () => ({ replace: url => window.destination = url })",
   "@/lib/supabase/client": `export const createSupabaseBrowserClient = () => ({ auth: {
     onAuthStateChange(callback) {
@@ -47,6 +48,7 @@ await build({
   stdin: { resolveDir: frontend, loader: "tsx", contents: `
     export { act, createElement } from "react"
     export { createRoot } from "react-dom/client"
+    export { TemplateGallery } from "./src/components/templates/TemplateGallery"
     export { TemplateEditor } from "./src/components/templates/TemplateEditor"
     export { PublicTemplatePage } from "./src/components/templates/PublicTemplatePage"
   ` },
@@ -56,7 +58,7 @@ await build({
     b.onLoad({ filter: /.*/, namespace: "mock" }, a => ({ contents: mocks[a.path], loader: "tsx", resolveDir: frontend }))
   } }],
 })
-const { act, createElement, createRoot, TemplateEditor, PublicTemplatePage } = req(outfile)
+const { act, createElement, createRoot, TemplateGallery, TemplateEditor, PublicTemplatePage } = req(outfile)
 const template = {
   title: "公開パック", description: "紹介文", tags: ["動画"], author: { display_name: "作成者", username: "author" },
   clone_count: 3, snapshot: {
@@ -133,6 +135,7 @@ for (const enabled of [false, true]) test(`owner selection excludes protected do
   assert.deepEqual(writes[0].task_ids,["11"])
   assert.deepEqual(writes[0].document_ids,[])
   assert.equal(writes[0].version,"preview")
+  assert.equal(writes[0].is_listed,false)
   assert.ok(!("snapshot" in writes[0]))
   assert.ok(document.body.textContent.includes(path))
   await act(async () => root.unmount())
@@ -166,7 +169,8 @@ test("republication restores only previously selected candidates in saved docume
   }
   await act(async () => root.render(createElement(TemplateEditor, { projectId: "42", name: "動画", close() {} })))
   await act(async () => document.querySelector(".action-primary").click())
-  const checked = Array.from(document.querySelectorAll("fieldset input"), el => el.checked)
+  assert.equal(document.querySelector('input[value="link"]').checked, true)
+  const checked = Array.from(document.querySelectorAll("fieldset input[type=checkbox]"), el => el.checked)
   assert.deepEqual(checked, [false, true, false, false, true, true, false])
   await act(async () => document.querySelector(".action-primary").click())
   assert.deepEqual(previews[0].task_ids, ["2"])
@@ -186,4 +190,77 @@ test("older or removed selections require manual review and never fall back to s
   assert.equal(document.querySelector("input[type=checkbox]").checked, false)
   assert.match(document.body.textContent, /前回の選択を一部復元できませんでした/)
   await act(async () => root.unmount())
+})
+
+test("全体公開は明示選択と確認を必要とし、同じリンクのまま掲載を解除できる", async t => {
+  const root = createRoot(document.body)
+  t.after(async () => { await act(async () => root.unmount()) })
+  const actions = []
+  win.api = async (_, init) => {
+    if (!init.method) return { template: null, tasks: [{id:"1",title:"準備"}], documents: [] }
+    const body = JSON.parse(init.body)
+    actions.push([init.method, body])
+    if (init.method === "POST") return { ...template, is_listed: body.is_listed, version: "listed-preview" }
+    return { ...template, public_slug: slug, is_published: true, is_listed: body.is_listed }
+  }
+  await act(async () => root.render(createElement(TemplateEditor, { projectId:"42", name:"公開パック", close() {} })))
+  assert.equal(document.querySelector('input[value="link"]').checked, true)
+  await act(async () => document.querySelector('input[value="gallery"]').click())
+  await act(async () => document.querySelector(".action-primary").click())
+  assert.equal(actions[0][1].is_listed, true)
+  assert.match(document.body.textContent, /ギャラリー/)
+  assert.equal(document.querySelector(".action-primary").disabled, true)
+  await act(async () => document.querySelector("input[type=checkbox]").click())
+  await act(async () => document.querySelector(".action-primary").click())
+  assert.equal(actions[1][1].is_listed, true)
+  assert.equal(actions[1][1].version, "listed-preview")
+  const unlist = Array.from(document.querySelectorAll("button")).find(b => b.textContent.includes("リンク限定に戻す"))
+  assert.ok(unlist)
+  await act(async () => unlist.click())
+  assert.deepEqual(actions[2], ["PATCH", { is_listed: false }])
+  assert.ok(document.body.textContent.includes(path))
+  assert.equal(document.body.textContent.includes("リンク限定に戻す"), false)
+})
+
+test("ギャラリーは取得失敗から再試行し、人気順や追加読み込みと空の検索結果を扱う", async t => {
+  const root = createRoot(document.body)
+  t.after(async () => { await act(async () => root.unmount()) })
+  const requests = []
+  const next = "b".repeat(24)
+  win.api = async (path, init) => {
+    const url = new URL(path, win.location.origin)
+    requests.push([url.pathname, url.searchParams, init.cache])
+    if (requests.length === 1) throw Error("offline")
+    if (url.searchParams.get("q")) return { templates: [], next_cursor: null }
+    const more = url.searchParams.has("cursor")
+    return { templates: [{ ...template, title: more ? "次の作品" : "最初の作品", public_slug: more ? next : slug }],
+      next_cursor: more ? null : slug }
+  }
+  const click = async label => {
+    const button = Array.from(document.querySelectorAll("button")).find(b => b.textContent.includes(label))
+    assert.ok(button, label)
+    await act(async () => button.click())
+  }
+  await act(async () => root.render(createElement(TemplateGallery)))
+  assert.ok(document.querySelector('[role="alert"]'))
+  await click("再試行")
+  assert.equal(requests[1][0], "/api/v1/template-gallery")
+  assert.equal(requests[1][2], "no-store")
+  assert.equal(requests[1][1].get("sort"), "newest")
+  assert.ok(document.querySelector('a[href="/t/' + slug + '?from=gallery"]'))
+  await click("もっと見る")
+  assert.equal(requests.at(-1)[1].get("cursor"), slug)
+  assert.match(document.body.textContent, /最初の作品.*次の作品/)
+  await click("人気順")
+  assert.equal(requests.at(-1)[1].get("sort"), "popular")
+  assert.equal(requests.at(-1)[1].has("cursor"), false)
+  assert.doesNotMatch(document.body.textContent, /次の作品/)
+  const search = document.querySelector('input[type="search"]')
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "value").set.call(search,"資料")
+    search.dispatchEvent(new win.Event("input",{ bubbles: true }))
+  })
+  await act(async () => new Promise(resolve => setTimeout(resolve, 340)))
+  assert.equal(requests.at(-1)[1].get("q"), "資料")
+  assert.match(document.body.textContent, /見つかりません/)
 })
