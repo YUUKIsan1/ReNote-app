@@ -83,7 +83,7 @@ export function readBrowserBotInbox(client: Client, session: AuthenticatedSessio
          AND st.project_id IS NOT DISTINCT FROM r.project_id
        LEFT JOIN documents sd ON r.source_kind='document' AND sd.id=r.source_document_id AND sd.user_id=r.user_id
          AND sd.project_id IS NOT DISTINCT FROM r.project_id AND sd.closed_at IS NULL AND NOT sd.protection_enabled
-       ${HISTORY_DRAFT_JOIN}
+       ${HISTORY_DRAFT_JOIN}${visible.draft}
        LEFT JOIN bot_connections c ON c.id=r.connection_id AND c.user_id=r.user_id
        WHERE ${UNREVIEWED} ${visible.request("r")}
          AND ($3::timestamptz IS NULL OR (r.completed_at,r.id)<($3::timestamptz,$4::uuid))
@@ -142,11 +142,11 @@ export async function reviewBrowserBotRequest(client: Client, session: Authentic
     const visible = await botVisibility(client);
     const found = await client.query(
       `SELECT r.id::text,r.state,r.operation,r.source_kind,coalesce(r.source_task_id,r.source_document_id)::text AS source_id,
-         r.project_id::text,r.result_id::text,r.connection_id::text,r.instruction,(r.source_snapshot IS NOT NULL) AS had_snapshot,
+         r.project_id::text,d.id::text AS result_id,r.connection_id::text,r.instruction,(r.source_snapshot IS NOT NULL) AS had_snapshot,
          ${storage.assignee ? "r.assignee_slot" : "NULL::text AS assignee_slot"},
          (r.completed_at>clock_timestamp()-interval '${INBOX_DAYS} days') AS recent,
          r.owner_review,r.owner_reviewed_at,r.owner_review_note,r.owner_review_operation_id::text
-       FROM bot_requests r WHERE r.id=$1::uuid AND r.user_id=$2::bigint AND r.supabase_subject=$3::uuid ${visible.request("r")}`,
+       FROM bot_requests r ${HISTORY_DRAFT_JOIN}${visible.draft} WHERE r.id=$1::uuid AND r.user_id=$2::bigint AND r.supabase_subject=$3::uuid ${visible.request("r")}`,
       [requestId, userId, session.subject],
     );
     // browser() holds the exclusive owner lock, so reviews and reply saves for this owner are serialized.
@@ -163,7 +163,7 @@ export async function reviewBrowserBotRequest(client: Client, session: Authentic
     let taskUpdate: ReviewResult["task_update"] = null;
     let reply: ReviewResult["reply"] = null;
     if (input.decision === "accepted") {
-      taskUpdate = row.source_kind === "task" ? await approveSourceTask(client, userId, row, input.expected_task_version,
+      taskUpdate = row.source_kind === "task" ? await approveSourceTask(client, userId, row, input.expected_task_version, visible,
         (taskId, projectId) => { completion.value = { userId, taskId, projectId }; }) : "not_applicable";
     } else {
       reply = await saveRedoReply(client, session, userId, row, input.note!, input.client_operation_id, storage.assignee, options);
@@ -194,7 +194,8 @@ async function findReply(client: Client, userId: string, operationId: string) {
 
 /** Same transition as an owner approval: only from pending/in_progress, only at the version the card showed. */
 async function approveSourceTask(client: Client, userId: string, row: { source_id: string; project_id: string | null; result_id: string | null }, expected: string | undefined,
-  onApproved: (taskId: string, projectId: string | null) => void) {
+  visible: Awaited<ReturnType<typeof botVisibility>>, onApproved: (taskId: string, projectId: string | null) => void) {
+  if (!row.result_id) return "skipped" as const;
   if (row.project_id) {
     const project = await client.query("SELECT id FROM projects WHERE id=$1::bigint AND user_id=$2::bigint FOR SHARE", [row.project_id, userId]);
     if (!project.rows[0]) return "skipped" as const;
@@ -202,8 +203,8 @@ async function approveSourceTask(client: Client, userId: string, row: { source_i
   const task = await client.query(
     `SELECT t.id::text,t.status,t.project_id::text,t.project_status_option_id::text,${VERSION("t")} AS version
      FROM tasks t JOIN documents d ON d.id=$4::bigint AND d.user_id=t.user_id
-       AND d.project_id IS NOT DISTINCT FROM t.project_id AND d.closed_at IS NULL AND NOT d.protection_enabled
-     WHERE t.id=$1::bigint AND t.user_id=$2::bigint AND t.project_id IS NOT DISTINCT FROM $3::bigint
+       AND d.project_id IS NOT DISTINCT FROM t.project_id AND d.closed_at IS NULL AND NOT d.protection_enabled${visible.draft}
+     WHERE ${visible.task("t")} AND t.id=$1::bigint AND t.user_id=$2::bigint AND t.project_id IS NOT DISTINCT FROM $3::bigint
      FOR UPDATE OF t FOR SHARE OF d`, [row.source_id, userId, row.project_id, row.result_id]);
   const current = task.rows[0];
   if (!current) return "skipped" as const;

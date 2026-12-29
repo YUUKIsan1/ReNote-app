@@ -835,3 +835,140 @@ test("semantic request receipts cover only returned items and are private to the
   assert.match(JSON.stringify(await f.read()),/旅費の計画/);
   assert.equal((await f.c.query("SELECT FROM context_request_sources WHERE request_id=$1",[req.id])).rowCount,0);
 });
+
+for (const overnight of [false,true]) test("semantic disabled: protected source releases capacity and never returns a conflict link, overnight="+overnight,{skip:!READY},async t=>{
+  const f=await semanticFixture(t);
+  f.env.CONTEXT_SEMANTIC_ENABLED="false";
+  const {c,owner,project}=f;
+  const memo=await seedMemo(c,owner.id,{projectId:project,text:"保護前"});
+  await c.query("UPDATE tasks SET source_memo_id=$1 WHERE id=$2",[memo,f.task]);
+  const options=overnight?{request_mode:"overnight",overnight_note:"確認"}:{};
+  const next=await seedTask(c,owner.id,{projectId:project});
+  for(let i=0;i<(overnight?10:1);i++) await f.create(f.task,options);
+  await assert.rejects(f.create(next,options),{code:overnight?"overnight_queue_full":"pending_request_exists"});
+  await c.query(`UPDATE memos SET protection_enabled=true,memo_text='',memo_text_ciphertext=$2,protection_label=$3,
+    protection_key_version=1,protected_at=now() WHERE id=$1`,[memo,"private-fixture","保護中"]);
+  const {listBrowserBotRequests}=await import("../src/bot-requests.ts");
+  const history=()=>f.as(()=>listBrowserBotRequests(c,f.session,undefined,true));
+  assert.deepEqual((await history()).requests,[]);
+  assert.deepEqual((await f.received()).items,[]);
+  const saved=await f.create(next,options);
+  assert.deepEqual((await history()).requests.map(r=>r.id),[saved.id]);
+  assert.deepEqual((await c.query("SELECT id FROM bot_requests WHERE state='pending' AND user_id=$1",[owner.id])).rows,[{id:saved.id}]);
+  assert.equal((await c.query("SELECT FROM bot_requests WHERE state='cancelled' AND user_id=$1",[owner.id])).rowCount,overnight?10:1);
+});
+
+for(const lost of [false,true]) test("semantic confirmed removal completes without periodic rechecks, lost delete receipt="+lost,{skip:!READY},async t=>{
+  const f=await semanticFixture(t);
+  const doc=await seedDocument(f.c,f.owner.id,{projectId:f.project,title:"削除確認"});
+  await f.drain();
+  const v=f.env.VECTORIZE,remove=v.deleteByIds;
+  let pending,submissions=0;
+  v.deleteByIds=async ids=>{
+    submissions++;
+    pending=ids;
+    if(lost) throw Error("lost receipt");
+    return {mutationId:"accepted"};
+  };
+  await protectDoc(f.c,doc);
+  await f.drain();
+  assert.ok(pending.some(id=>f.vectors.has(id)));
+  const revision=pending[0].split(":")[0];
+  const before=(await f.c.query("SELECT checked_through, written, deletion_pending, uncertain FROM context_index_jobs WHERE revision=$1",[revision])).rows[0];
+  assert.ok(before.checked_through===before.written && before.written>0);
+  assert.equal(before.deletion_pending,!lost);
+  assert.equal(before.uncertain,false);
+  if (!lost) {
+    // Propagation latency is not a series of failed writes. Even after five
+    // polls a successful deletion must be able to finish without intervention.
+    for(let i=0;i<5;i++) {
+      await f.c.query("UPDATE context_index_jobs SET next_at=now() WHERE revision=$1",[revision]);
+      await f.drain();
+    }
+  }
+  assert.equal(submissions,1);
+  await remove(pending);
+  v.deleteByIds=remove;
+  await f.c.query("UPDATE context_index_jobs SET next_at=now() WHERE revision=$1",[revision]);
+  await f.drain();
+  assert.equal((await f.c.query("SELECT FROM context_index_jobs WHERE revision=$1",[revision])).rowCount,0);
+});
+
+test("semantic rechecks cannot monopolize dispatch while new writes and urgent deletions are due",{skip:!READY},async t=>{
+  const f=await semanticFixture(t);
+  await f.drain();
+  await f.c.query(`INSERT INTO context_index_jobs(owner_id,kind,source_id,action,uncertain,rechecking,reserved,next_at)
+    SELECT 0,'document',0,'delete',true,true,1,now()-interval '1 hour' FROM generate_series(1,992)`);
+  await f.c.query(`INSERT INTO context_index_jobs(owner_id,kind,source_id,action,reserved)
+    SELECT 0,'document',0,'delete',1 FROM generate_series(1,40)`);
+  for (let round=0;round<32;round++) {
+    const title="新規"+round;
+    await seedDocument(f.c,f.owner.id,{projectId:f.project,title});
+    await f.dispatch();
+    const due=f.tickets.splice(0);
+    const {rows}=await f.c.query("SELECT revision,action,rechecking FROM context_index_jobs WHERE revision=ANY($1::uuid[])",[due.map(x=>x.revision)]);
+    assert.ok(rows.length<=32);
+    assert.equal(rows.filter(r=>r.rechecking).length,8);
+    if (round===0) {
+      assert.equal(rows.length,32);
+      assert.ok(rows.some(r=>r.action==="delete"&&!r.rechecking));
+    }
+    const write=rows.find(r=>r.action==="index");
+    assert.ok(write);
+    await f.processTicket(due.find(ticket=>ticket.revision===write.revision));
+    assert.ok(f.inputs.includes(title));
+    // Model successful sweeps without making hundreds of redundant mock calls.
+    await f.c.query(`UPDATE context_index_jobs SET next_at=clock_timestamp()+interval '1 hour',attempts=0,lease=NULL
+      WHERE revision=ANY($1::uuid[]) AND action='delete'`,[due.map(t=>t.revision)]);
+  }
+});
+
+test("semantic migration frees previously hidden pending requests without cancelling visible sources",{skip:!READY},async t=>{
+  const f=await contextFixture(t,true);
+  const memo=await seedMemo(f.c,f.owner.id,{projectId:f.project,text:"旧資料"});
+  const task=await seedTask(f.c,f.owner.id,{projectId:f.project});
+  await f.c.query("UPDATE tasks SET source_memo_id=$1 WHERE id=$2",[memo,task]);
+  const old=await f.create(task,{});
+  const other=await seedTask(f.c,f.owner.id,{projectId:f.project});
+  const live=await f.create(other,{request_mode:"overnight"});
+  await f.c.query(file("add-content-protection-production.sql"));
+  await f.c.query(`UPDATE memos SET protection_enabled=true,memo_text='',memo_text_ciphertext=$2,protection_label=$3,
+    protection_key_version=1,protected_at=now() WHERE id=$1`,[memo,"private-fixture","保護中"]);
+  await f.c.query(file("add-context-index-production.sql"));
+  await f.c.query(file("add-context-index-production.sql"));
+  const state=async id=>(await f.c.query("SELECT state FROM bot_requests WHERE id=$1",[id])).rows[0].state;
+  assert.equal(await state(old.id),"cancelled");
+  assert.equal(await state(live.id),"pending");
+  assert.ok((await f.create(other,{})).id);
+});
+
+test("semantic hidden derived draft retains only the owner's receipt and never approves the task",{skip:!READY},async t=>{
+  const f=await semanticFixture(t);
+  const {readBrowserBotInbox}=await import("../src/bot-inbox.ts");
+  const {readBrowserBotConversation,listBrowserBotRequests}=await import("../src/bot-requests.ts");
+  const source=await seedDocument(f.c,f.owner.id,{projectId:f.project,title:"非公開資料"});
+  const saved=await f.create(f.task,{reference_document_ids:[source]});
+  const draft=await completeDraft(f,saved.id,"非公開の結果");
+  const inbox=()=>f.as(()=>readBrowserBotInbox(f.c,f.session));
+  const card=(await inbox()).items[0];
+  assert.equal(card.result_id,draft);
+  await protectDoc(f.c,source);
+  const after=await inbox();
+  assert.equal(after.count,1);
+  assert.equal(after.items[0].result_id,null);
+  assert.equal(after.items[0].task_version,null);
+  const history=await f.as(()=>listBrowserBotRequests(f.c,f.session,{source_kind:"task",source_id:f.task},true));
+  const conversation=await f.as(()=>readBrowserBotConversation(f.c,f.session,saved.id));
+  assert.equal(history.latest_draft_id,null);
+  assert.equal(history.requests[0].result_id,null);
+  assert.equal(conversation.requests[0].result_available,false);
+  assert.equal(conversation.requests[0].result_text,null);
+  assert.doesNotMatch(JSON.stringify([after,history,conversation]),/非公開/);
+  const delivery=await f.as(()=>useBotConnection(f.c,f.token,["bot_requests:read"],(s,c)=>queryBotRequests(c,s,{view:"completed",limit:20},null)));
+  assert.deepEqual(delivery.items,[]);
+  const result=await f.as(()=>reviewBrowserBotRequest(f.c,f.session,saved.id,{
+    decision:"accepted",client_operation_id:crypto.randomUUID(),expected_task_version:card.task_version,
+  },{overnight:false,canNotify:()=>false}));
+  assert.equal(result.task_update,"skipped");
+  assert.equal((await inbox()).count,0);
+});

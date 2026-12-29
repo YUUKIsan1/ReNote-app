@@ -74,10 +74,21 @@ async function claim(client: Client, indexing: boolean): Promise<Ticket[]> {
     const expired = await client.query(`UPDATE context_index_jobs SET state='failed',failed_at=clock_timestamp(),lease=NULL
       WHERE state='pending' AND attempts >= $1 AND next_at<=clock_timestamp()`,[MAX_ATTEMPTS]);
     if (expired.rowCount) reportFailure();
-    const result = await client.query(`WITH due AS (
-        SELECT revision FROM context_index_jobs WHERE state='pending' AND next_at<=clock_timestamp()
-          AND ($1::boolean OR action='delete') AND attempts<$2 AND NOT ${pausing}
-        ORDER BY (action='delete') DESC,next_at,revision LIMIT 32 FOR UPDATE SKIP LOCKED
+    // At most eight hourly rechecks. Give both live writes and urgent
+    // removals eight slots before filling spare capacity with removals first.
+    const result = await client.query(`WITH candidates AS (
+        SELECT lane.priority,work.revision,work.next_at FROM
+          (VALUES ('delete',false,0,32),('index',false,1,32),('delete',true,2,8)) lane(action,watch,priority,slots)
+        CROSS JOIN LATERAL (
+          SELECT revision,next_at FROM context_index_jobs
+          WHERE state='pending' AND next_at<=clock_timestamp() AND attempts<$2 AND NOT ${pausing}
+            AND action=lane.action AND rechecking=lane.watch AND ($1::boolean OR action='delete')
+          ORDER BY next_at,revision LIMIT lane.slots FOR UPDATE SKIP LOCKED
+        ) work
+      ), due AS (
+        SELECT revision FROM candidates
+        ORDER BY (row_number() OVER (PARTITION BY priority ORDER BY next_at,revision)>8),
+          priority,next_at,revision LIMIT 32
       ) UPDATE context_index_jobs j SET lease=gen_random_uuid(),attempts=attempts+1,
         uncertain=uncertain OR (action='index' AND written>position),
         next_at=clock_timestamp()+interval '5 minutes',
@@ -116,7 +127,7 @@ export function scheduleContextIndex(env: Env, ctx:{waitUntil(promise:Promise<un
 
 type Job = Ticket & {
   action:"index"|"delete"; kind:keyof typeof sources; owner_id:string; source_id:string;
-  position:number; reserved:number; written:number; uncertain:boolean; rechecking:boolean; source_version:string|null;
+  position:number; reserved:number; written:number; uncertain:boolean; rechecking:boolean; deletion_pending:boolean; checked_through:number; source_version:string|null;
 };
 
 // Vectorize acknowledges an asynchronous mutation. A missing receipt leaves
@@ -132,21 +143,44 @@ async function present(env: ContextBindings, ids: string[]) {
   return new Set(rows.map(row => row.id));
 }
 
-// A receipt acknowledges submission, not visibility. If an old upsert was
-// not observable before removal, absence now cannot prove it won't arrive
-// later. Keep its UUID and reserved range on a slow reconciliation schedule.
+function removalIds({revision,position,reserved}: Pick<Job,"revision"|"position"|"reserved">) {
+  return Array.from({length:Math.min(64,reserved-position)},(_,i)=>revision+":"+(position+i));
+}
+
+// Persist observations *before* issuing the deletion. A crash, a lost delete
+// receipt, or a delayed delete must not turn a known write into a late write.
+async function observeWrites(c:Client,env:ContextBindings,work:Ticket) {
+  const result=await c.query(`SELECT revision,position,reserved,written,owner_id::text FROM context_index_jobs
+    WHERE revision=$1 AND lease=$2 AND action='delete' AND state='pending' AND next_at>clock_timestamp()
+      AND NOT uncertain AND written>position AND checked_through<least(written,position+64)
+    FOR UPDATE`,[work.revision,work.lease]);
+  const job=result.rows[0];
+  if (!job || await paused(c,job.owner_id)) return;
+  const expected=removalIds(job).slice(0,job.written-job.position);
+  const seen=await present(env,expected);
+  await c.query(`UPDATE context_index_jobs SET checked_through=$2,uncertain=$3 WHERE revision=$1`,
+    [work.revision,job.position+expected.length,expected.some(id=>!seen.has(id))]);
+}
+
 async function purge(c: Client, env: ContextBindings, job: Job) {
-  const {revision,position,reserved,written} = job;
-  const ids = Array.from({length:Math.min(64,reserved-position)},(_,i)=>revision+":"+(position+i));
-  let watch = job.uncertain;
+  const {revision,position,reserved,uncertain:watch} = job;
+  const ids = removalIds(job);
   if (ids.length) {
-    const before = await present(env,ids);
-    const expected = ids.slice(0,Math.max(0,written-position));
-    if (expected.some(id => !before.has(id))) watch=true;
-    // The initial deletion always covers all reserved IDs, including lost writes.
-    if (before.size || !job.rechecking) {
+    const checkFirst = job.deletion_pending || job.rechecking;
+    let remaining = !checkFirst || (await present(env,ids)).size>0;
+    // A confirmed write has no late copy to re-delete. Poll its accepted
+    // mutation. For uncertain writes, a reappearance needs a new deletion.
+    const submit = remaining && (!job.deletion_pending || watch);
+    if (submit) {
       await mutate(() => env.VECTORIZE!.deleteByIds(ids));
-      if ((await present(env,ids)).size) throw new Error("Vector removal pending");
+      remaining = (await present(env,ids)).size>0;
+    }
+    if (remaining) {
+      // The mutation and read both succeeded. Propagation delay alone must
+      // not consume the failure budget or turn this into an hourly recheck.
+      await c.query(`UPDATE context_index_jobs SET lease=NULL,deletion_pending=true,attempts=$2,
+        next_at=clock_timestamp()+interval '2 minutes' WHERE revision=$1`,[revision,submit ? 1 : 0]);
+      return;
     }
   }
   const next = position+ids.length;
@@ -156,7 +190,7 @@ async function purge(c: Client, env: ContextBindings, job: Job) {
   }
   const swept = next===reserved;
   await c.query(`UPDATE context_index_jobs SET position=$2,lease=NULL,attempts=0,uncertain=$3,
-      rechecking=rechecking OR $4,spans='{}',source_version=NULL,
+      rechecking=rechecking OR $4,deletion_pending=false,spans='{}',source_version=NULL,
       next_at=clock_timestamp()+CASE WHEN $4 THEN interval '1 hour' ELSE interval '0' END
     WHERE revision=$1`,[revision,swept ? 0 : next,watch,swept]);
 }
@@ -182,7 +216,14 @@ async function applyJob(c: Client, env: ContextBindings, job: Job) {
     await c.query("UPDATE context_index_jobs SET lease=NULL,attempts=0,written=CASE WHEN action='index' THEN position ELSE written END,next_at=clock_timestamp() WHERE revision=$1",[revision]);
     return;
   }
-  if (job.action==="delete") return purge(c,env,job);
+  if (job.action==="delete") {
+    // The account may have resumed after the observation transaction.
+    if (!job.uncertain && job.checked_through<Math.min(job.written,position+64)) {
+      await c.query("UPDATE context_index_jobs SET lease=NULL,attempts=0,next_at=clock_timestamp() WHERE revision=$1",[revision]);
+      return;
+    }
+    return purge(c,env,job);
+  }
   const source = sources[job.kind];
   const {rows} = await c.query(`SELECT s.xmin::text AS version,${source.text} FROM ${source.table} s
     JOIN users u ON u.id=s.user_id WHERE s.user_id=$1 AND s.id=$2 AND ${source.allowed}
@@ -221,14 +262,17 @@ export async function processContextTicket(client:Client, env:ContextBindings, w
     // after this commit is indistinguishable from a lost acknowledgement.
     // Even a paused account can resume before the next transaction. Always
     // reserve first, then check withdrawal under the account locks in applyJob.
-    await transaction(client, () => client.query(`UPDATE context_index_jobs SET written=reserved
-      WHERE revision=$1 AND lease=$2 AND action='index' AND state='pending' AND next_at>clock_timestamp()`,
-      [work.revision,work.lease]));
+    await transaction(client, async () => {
+      const reserved = await client.query(`UPDATE context_index_jobs SET written=reserved
+        WHERE revision=$1 AND lease=$2 AND action='index' AND state='pending' AND next_at>clock_timestamp()`,
+        [work.revision,work.lease]);
+      if (!reserved.rowCount) await observeWrites(client,env,work);
+    });
     await transaction(client, async () => {
       // The same row is invalidated by every source change. Keep the lock until
       // the bounded external call ends. A stale delivery cannot read any source.
       const row = await client.query(`SELECT revision,lease,owner_id::text,kind,source_id::text,action,
-        position,reserved,written,uncertain,rechecking,source_version FROM context_index_jobs WHERE revision=$1 AND lease=$2
+        position,reserved,written,uncertain,rechecking,checked_through,deletion_pending,source_version FROM context_index_jobs WHERE revision=$1 AND lease=$2
         AND state='pending' AND next_at>clock_timestamp() FOR UPDATE`,[work.revision,work.lease]);
       if (row.rows[0]) await applyJob(client,env,row.rows[0] as Job);
     });

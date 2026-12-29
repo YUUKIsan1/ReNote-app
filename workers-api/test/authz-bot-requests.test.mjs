@@ -1,3 +1,4 @@
+import { requestContextSql } from "./helpers/authz-context-schema.mjs";
 import { seedBotPasskeyProof } from "./helpers/bot-connection-fixture.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -32,7 +33,8 @@ const setup = `DO $$ DECLARE r text; BEGIN FOREACH r IN ARRAY ARRAY[${roles.map(
 const is = code => e => e instanceof BotRequestError && e.code===code;
 async function fixture(t,role="renote_prod_workers_writer") {
  const {client,pool}=await makeAuthzDb();
- await authzInitOnce(client,"public._bot_requests_fixture",setup+file("create-bot-connections-production.sql")+file("create-bot-writes-production.sql")+ddl);
+ t.after(async()=>{await client.query("ROLLBACK");await client.query("RESET ROLE");client.release()});
+ await authzInitOnce(client,"public._bot_requests_fixture",setup+file("create-bot-connections-production.sql")+file("create-bot-writes-production.sql")+ddl + requestContextSql(file));
  const userId=await seedUser(client,"request_owner");
  const subject=(await client.query("SELECT supabase_id::text FROM users WHERE id=$1",[userId])).rows[0].supabase_id;
  const session={kind:"browser",subject,role:"authenticated",claims:{}};
@@ -48,7 +50,6 @@ async function fixture(t,role="renote_prod_workers_writer") {
  await client.query(`SET ROLE ${role}`);
  const user=async(name)=>{await client.query("RESET ROLE");try{const id=await seedUser(client,name);const subject=(await client.query("SELECT supabase_id::text FROM users WHERE id=$1",[id])).rows[0].supabase_id;return {id,subject}}finally{await client.query(`SET ROLE ${role}`)}};
  const input=async(patch={})=>({client_operation_id:crypto.randomUUID(),connection_id:connectionId,source_kind:"task",source_id:taskId,expected_source_version:patch.expected_source_version??await version(patch.source_kind??"task",patch.source_id??taskId),operation:"create_document_draft",instruction:"安全な下書きを作る",...patch});
- t.after(async()=>{await client.query("ROLLBACK");await client.query("RESET ROLE");client.release()});
  return {client,pool,user,role,userId,subject,session,projectId,taskId,documentId,connectionId,version,admin,input,
   create:async(body)=>createBrowserBotRequest(client,session,body??await input()),
   list:()=>listBrowserBotRequests(client,session),cancel:id=>cancelBrowserBotRequest(client,session,id)};

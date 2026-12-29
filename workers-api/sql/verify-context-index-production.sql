@@ -25,6 +25,7 @@ SELECT
   NOT EXISTS (SELECT FROM roles r WHERE
     has_function_privilege(r.oid,'public.context_index_changed()','EXECUTE') OR
     has_function_privilege(r.oid,'public.context_index_change(bigint,text,bigint,boolean)','EXECUTE') OR
+    has_function_privilege(r.oid,'public.context_source_document_visible(bigint,bigint,boolean)','EXECUTE')<>writer OR
     has_function_privilege(r.oid,'public.context_document_visible(bigint,bigint)','EXECUTE')<>writer OR
     has_function_privilege(r.oid,'public.context_task_visible(bigint,bigint)','EXECUTE')<>writer) AS helpers_private,
   (SELECT count(*)>0 AND bool_and(has_table_privilege(r.oid,t.oid,'SELECT')
@@ -33,7 +34,7 @@ SELECT
     AND has_column_privilege(r.oid,t.oid,a.attnum,'INSERT')=(t.relname='context_index_jobs'
       AND a.attname IN ('owner_id','kind','source_id','action'))
     AND has_column_privilege(r.oid,t.oid,a.attnum,'UPDATE')=((t.relname='context_index_jobs'
-      AND a.attname IN ('action','state','lease','next_at','attempts','position','reserved','source_version','spans','failed_at','uncertain','written','rechecking'))
+      AND a.attname IN ('action','state','lease','next_at','attempts','position','reserved','source_version','spans','failed_at','uncertain','written','rechecking','checked_through','deletion_pending'))
       OR (t.relname='context_index_progress' AND a.attname='last_id')))
     FROM roles r CROSS JOIN tables t JOIN pg_attribute a ON a.attrelid=t.oid
     WHERE writer AND a.attnum>0 AND NOT a.attisdropped) AS writer_ready,
@@ -45,6 +46,9 @@ SELECT
     AND (tgrelid,tgname) IN (('public.documents'::regclass,'clear_protected_document'),
       ('public.memos'::regclass,'clear_protected_memo'))) AS cleanup_preserved,
   (SELECT count(*)=3 AND bool_and(last_id BETWEEN 0 AND until_id) FROM public.context_index_progress) AS cursors_ready,
+  NOT EXISTS (SELECT FROM public.bot_requests r WHERE r.state='pending' AND (
+    (r.source_task_id IS NOT NULL AND NOT public.context_task_visible(r.user_id,r.source_task_id))
+    OR (r.source_document_id IS NOT NULL AND NOT public.context_source_document_visible(r.user_id,r.source_document_id)))) AS pending_sources_visible,
   NOT EXISTS (SELECT FROM public.context_index_jobs j WHERE action='index' AND (
     (kind='document' AND NOT public.context_document_visible(owner_id,source_id)) OR
     (kind='task' AND NOT public.context_task_visible(owner_id,source_id)) OR
@@ -54,6 +58,7 @@ SELECT
 -- Monitor backlog and terminal failures without exposing users, inputs or vector IDs.
 SELECT action,count(*) FILTER (WHERE state='pending' AND NOT rechecking) AS pending,
   count(*) FILTER (WHERE state='pending' AND rechecking) AS periodic_rechecks,
+  count(*) FILTER (WHERE state='pending' AND deletion_pending) AS awaiting_removal,
   max(clock_timestamp()-queued_at) FILTER (WHERE state='pending' AND NOT rechecking) AS oldest_pending,
   count(*) FILTER (WHERE state='failed') AS failed
 FROM public.context_index_jobs WHERE state<>'ready' GROUP BY action ORDER BY action;

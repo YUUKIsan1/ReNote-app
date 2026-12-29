@@ -31,6 +31,11 @@ BEGIN
       WHERE reserved>0 AND (action='delete' OR attempts>0);
   END IF;
 END $upgrade$;
+-- A deletion can take effect between attempts. Keep the confirmed range
+-- separate from both the write reservation and the deletion receipt.
+ALTER TABLE public.context_index_jobs
+  ADD COLUMN IF NOT EXISTS checked_through integer NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS deletion_pending boolean NOT NULL DEFAULT false;
 CREATE UNIQUE INDEX IF NOT EXISTS context_index_current ON public.context_index_jobs(owner_id,kind,source_id) WHERE action='index';
 CREATE INDEX IF NOT EXISTS context_index_dispatch ON public.context_index_jobs(next_at,revision) WHERE state='pending';
 CREATE INDEX IF NOT EXISTS context_index_owner ON public.context_index_jobs(owner_id,kind,source_id);
@@ -91,7 +96,7 @@ BEGIN
             CONTINUE;
           END IF;
           EXECUTE format('GRANT SELECT ON public.%I TO %I',tbl,r);
-          EXECUTE format('GRANT INSERT(owner_id,kind,source_id,action),UPDATE(action,state,lease,next_at,attempts,position,reserved,source_version,spans,failed_at,uncertain,written,rechecking),DELETE ON public.context_index_jobs TO %I',r);
+          EXECUTE format('GRANT INSERT(owner_id,kind,source_id,action),UPDATE(action,state,lease,next_at,attempts,position,reserved,source_version,spans,failed_at,uncertain,written,rechecking,checked_through,deletion_pending),DELETE ON public.context_index_jobs TO %I',r);
           EXECUTE format('GRANT UPDATE(last_id) ON public.context_index_progress TO %I',r);
         END IF;
       END IF;
@@ -145,7 +150,8 @@ LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
     AND NOT t.source_memo_text_redacted AND (t.source_memo_id IS NULL OR EXISTS (
       SELECT 1 FROM public.memos m WHERE m.id=t.source_memo_id AND m.user_id=uid AND NOT m.protection_enabled)))
 $$;
-CREATE OR REPLACE FUNCTION public.context_document_visible(uid bigint, did bigint) RETURNS boolean
+-- A sheet may be a request source or ancestor without being indexable itself.
+CREATE OR REPLACE FUNCTION public.context_source_document_visible(uid bigint, did bigint, allow_closed boolean DEFAULT false) RETURNS boolean
 LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
   WITH RECURSIVE ancestors(id) AS (
     SELECT did UNION SELECT l.parent_id FROM ancestors a JOIN public.context_index_links l
@@ -153,12 +159,19 @@ LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
   )
   SELECT NOT EXISTS (
     SELECT 1 FROM ancestors a LEFT JOIN public.documents d ON d.id=a.id AND d.user_id=uid
-    WHERE d.id IS NULL OR d.protection_enabled OR d.closed_at IS NOT NULL OR d.content_format<>'page'
+    WHERE d.id IS NULL OR d.protection_enabled OR (d.closed_at IS NOT NULL AND NOT (allow_closed AND d.id=did))
+      OR d.content_format NOT IN ('page','sheet')
       OR (d.source_task_id IS NOT NULL AND NOT public.context_task_visible(uid,d.source_task_id))
       OR EXISTS(SELECT 1 FROM public.context_index_links l WHERE l.owner_id=uid AND l.child_kind='document' AND l.child_id=a.id
         AND ((l.parent_kind='task' AND NOT public.context_task_visible(uid,l.parent_id))
           OR (l.parent_kind='memo' AND NOT EXISTS (SELECT FROM public.memos m
             WHERE m.id=l.parent_id AND m.user_id=uid AND NOT m.protection_enabled)))))
+$$;
+
+CREATE OR REPLACE FUNCTION public.context_document_visible(uid bigint, did bigint) RETURNS boolean
+LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+  SELECT EXISTS(SELECT FROM public.documents d WHERE d.id=did AND d.user_id=uid AND d.content_format='page')
+    AND public.context_source_document_visible(uid,did)
 $$;
 
 -- These two owner-run reads bypass normal filters. Retain their existing
@@ -199,8 +212,7 @@ BEGIN
     JOIN public.users u ON u.id=s.user_id
     JOIN public.bot_connections c ON c.user_id=u.id AND c.supabase_subject=u.supabase_id
     JOIN public.documents d ON d.id=s.metrics_sheet_id AND d.user_id=s.user_id AND d.content_format='sheet'
-      AND NOT d.protection_enabled AND d.closed_at IS NULL
-      AND (d.source_task_id IS NULL OR public.context_task_visible(d.user_id,d.source_task_id))
+      AND public.context_source_document_visible(d.user_id,d.id)
     JOIN public.document_sheets ds ON ds.document_id=d.id AND ds.user_id=s.user_id
     WHERE u.supabase_id::text=current_setting('renote.bot_subject',true)
       AND c.id::text=current_setting('renote.bot_connection_id',true) AND c.revoked_at IS NULL
@@ -215,6 +227,14 @@ END $fn$;
 CREATE OR REPLACE FUNCTION public.context_index_change(uid bigint, k text, sid bigint, remove_source boolean)
 RETURNS void LANGUAGE plpgsql SET search_path=pg_catalog AS $$
 BEGIN
+  -- Release the unique slot and the overnight/owner caps in the same
+  -- transaction, including indirect changes propagated through the graph.
+  -- A missing attachment alone never cancels a deliverable request.
+  IF remove_source AND (k='task' OR (k='document' AND NOT public.context_source_document_visible(uid,sid))) THEN
+    UPDATE public.bot_requests SET state='cancelled',cancelled_at=greatest(clock_timestamp(),created_at)
+    WHERE user_id=uid AND state='pending'
+      AND ((k='task' AND source_task_id=sid) OR (k='document' AND source_document_id=sid));
+  END IF;
   DELETE FROM public.context_index_jobs WHERE owner_id=uid AND kind=k AND source_id=sid AND reserved=0;
   UPDATE public.context_index_jobs SET action='delete', state='pending', queued_at=clock_timestamp(), lease=NULL, position=0,
     uncertain=uncertain OR written>position,written=position,
@@ -344,7 +364,7 @@ DO $permissions$
 DECLARE f text; r text;
 BEGIN
   FOREACH f IN ARRAY ARRAY['context_index_changed()','context_index_change(bigint,text,bigint,boolean)',
-      'context_task_visible(bigint,bigint)','context_document_visible(bigint,bigint)'] LOOP
+      'context_task_visible(bigint,bigint)','context_source_document_visible(bigint,bigint,boolean)','context_document_visible(bigint,bigint)'] LOOP
     EXECUTE format('REVOKE ALL ON FUNCTION public.%s FROM PUBLIC',f);
     FOREACH r IN ARRAY ARRAY['anon','authenticated','service_role','workers_reader','renote_prod_workers_reader','renote_workers_writer','renote_prod_workers_writer'] LOOP
       IF to_regrole(r) IS NOT NULL THEN
@@ -387,6 +407,12 @@ INSERT INTO public.context_index_links
     UNION SELECT 'document',id FROM unnest(array_append(r.reference_document_ids,r.source_document_id)) id WHERE id<>r.result_id
   ) p WHERE r.operation='create_document_draft' AND r.state='completed' AND r.result_id IS NOT NULL AND p.id IS NOT NULL
   ON CONFLICT DO NOTHING;
+-- Repair pending rows hidden before this migration. Completed requests
+-- remain available to the owner even when their results are unavailable.
+UPDATE public.bot_requests r SET state='cancelled',cancelled_at=greatest(clock_timestamp(),created_at)
+WHERE state='pending' AND (
+  (source_task_id IS NOT NULL AND NOT public.context_task_visible(r.user_id,r.source_task_id))
+  OR (source_document_id IS NOT NULL AND NOT public.context_source_document_visible(r.user_id,r.source_document_id)));
 -- Retire already indexed results if installing a newly discovered parent
 -- makes them ineligible. This also catches descendants of existing revisions.
 DO $retire$

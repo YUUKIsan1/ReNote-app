@@ -347,7 +347,7 @@ export async function saveOwnerBotRequest(client: Client, owner: { userId: strin
     const pending = await client.query(
       `SELECT connection_id::text, source_kind, coalesce(source_task_id,source_document_id)::text AS source_id,
          ${modeStored ? "request_mode AS pending_mode" : "NULL::text AS pending_mode"}
-       FROM bot_requests WHERE user_id=$1::bigint AND state='pending'`,
+       FROM bot_requests WHERE user_id=$1::bigint AND state='pending' ${visible.request('bot_requests')}`,
       [userId],
     );
     const sameConnection = pending.rows.filter(r => r.connection_id === input.connection_id);
@@ -413,7 +413,7 @@ export async function saveOwnerBotRequest(client: Client, owner: { userId: strin
       if (constraint.includes("pending")) {
         const blocking = await client.query(
           `SELECT source_kind, coalesce(source_task_id,source_document_id)::text AS source_id
-           FROM bot_requests WHERE user_id=$1::bigint AND connection_id=$2::uuid AND state='pending'${modeStored ? " AND request_mode<>'overnight'" : ""} LIMIT 1`,
+           FROM bot_requests WHERE user_id=$1::bigint AND connection_id=$2::uuid AND state='pending' ${visible.request('bot_requests')}${modeStored ? " AND request_mode<>'overnight'" : ""} LIMIT 1`,
           [userId, input.connection_id],
         );
         throw new BotRequestError("pending_request_exists", blocking.rows[0] ? pendingSourceHref(blocking.rows[0]) : null);
@@ -456,7 +456,7 @@ const latestTaskDraft = (visible: Awaited<ReturnType<typeof botVisibility>>) => 
     AND d.project_id IS NOT DISTINCT FROM t.project_id
   WHERE completed.user_id=$1::bigint AND completed.source_kind='task' AND completed.source_task_id=$3::bigint
     AND completed.operation='create_document_draft' AND completed.state='completed'
-    AND d.publication_status='draft' AND ${visible.document('d')} AND ${visible.task('t')}
+    AND d.publication_status='draft' AND ${visible.document('d')}${visible.draft} AND ${visible.task('t')}
   ORDER BY completed.completed_at DESC,completed.id DESC LIMIT 1) AS latest_draft_id`;
 function expireDueRequests(client: Client, userId: string) {
   return client.query(
@@ -490,7 +490,7 @@ export async function listBrowserBotRequests(client: Client, session: Authentica
         `SELECT ${history}, ${provenance} AS created_by_bot,
            CASE WHEN w.state='reserved' AND w.updated_at <= clock_timestamp() - ${WAKE_STALE_AFTER_SQL}
              THEN 'unknown' ELSE w.state END AS wake_state
-         FROM bot_requests r ${HISTORY_DRAFT_JOIN}
+         FROM bot_requests r ${HISTORY_DRAFT_JOIN}${visible.draft}
          LEFT JOIN bot_request_wakeups w ON w.request_id=r.id
          WHERE r.user_id=$1::bigint${sourceSql} ${visible.request("r")} ORDER BY r.created_at DESC, r.id DESC LIMIT 51`,
         params,
@@ -502,7 +502,7 @@ export async function listBrowserBotRequests(client: Client, session: Authentica
       await client.query("ROLLBACK TO SAVEPOINT bot_request_list");
       await client.query("RELEASE SAVEPOINT bot_request_list");
       const result = await client.query(
-        `SELECT ${history}, ${provenance} AS created_by_bot, NULL::text AS wake_state FROM bot_requests r ${HISTORY_DRAFT_JOIN} WHERE r.user_id=$1::bigint${sourceSql} ${visible.request("r")} ORDER BY r.created_at DESC, r.id DESC LIMIT 51`,
+        `SELECT ${history}, ${provenance} AS created_by_bot, NULL::text AS wake_state FROM bot_requests r ${HISTORY_DRAFT_JOIN}${visible.draft} WHERE r.user_id=$1::bigint${sourceSql} ${visible.request("r")} ORDER BY r.created_at DESC, r.id DESC LIMIT 51`,
         params,
       );
       return pack(result.rows);
@@ -802,7 +802,7 @@ export async function queryBotRequests(
      WHERE user_id=$1::bigint AND ${sent ? "requester_connection_id" : "connection_id"}=$2::uuid
        AND (($3::text='pending' AND state='pending' AND expires_at>clock_timestamp())
          OR ($3::text='completed' AND state='completed'))
-       ${visible.request("bot_requests")}
+       ${visible.delivery}
        AND ((source_kind='task' AND EXISTS(SELECT 1 FROM tasks t WHERE t.id=source_task_id AND t.user_id=bot_requests.user_id AND ${visible.task('t')}
             AND t.project_id IS NOT DISTINCT FROM bot_requests.project_id))
          OR (source_kind='document' AND EXISTS(SELECT 1 FROM documents d WHERE d.id=source_document_id AND d.user_id=bot_requests.user_id AND NOT d.protection_enabled AND d.closed_at IS NULL
@@ -872,7 +872,7 @@ export function readBrowserBotConversation(client: Client, session: Authenticate
       (CASE WHEN r.operation='set_task_status' THEN t.id IS NOT NULL ELSE d.id IS NOT NULL END) AS result_available,
       left(coalesce(d.title,t.title),200) AS result_title,left(d.excerpt,2000) AS result_text,
       (char_length(d.excerpt)>2000) AS result_text_truncated
-      FROM bot_requests r ${HISTORY_DRAFT_JOIN}
+      FROM bot_requests r ${HISTORY_DRAFT_JOIN}${visible.draft}
       LEFT JOIN tasks t ON r.state='completed' AND r.operation='set_task_status'
         AND t.id=r.result_id AND t.user_id=r.user_id AND t.project_id IS NOT DISTINCT FROM r.project_id
       WHERE r.user_id=$1::bigint AND r.supabase_subject=$2::uuid AND coalesce(r.conversation_id,r.id)=$3::uuid ${visible.request('r')}
