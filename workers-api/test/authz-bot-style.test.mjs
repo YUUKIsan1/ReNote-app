@@ -1383,6 +1383,23 @@ for (const redo of [false,"inbox","task"]) for(const [example,time,body,expected
   ["independent word","9:30","1月2日 8:30、1月3日 19:30、説明会は10時",{date:"attention",required:"ok"}],
 ]) test("quality trailing time instruction across all readers "+(redo||"initial")+" "+example,{skip:!READY},async t=>{
   const note="日時：1月2日「8:30」、1月3日「"+time+"」を必ず含める"+(expected.required?"。「10時」も必ず含める":"");
+  await checkTimedRequest(t,redo,note,body,expected);
+});
+
+for (const redo of [false,"inbox","task"]) for(const [example,time,join,present,date] of [
+  ["invalid clock missing word","9:xx","、",false,"unchecked"],
+  ["invalid clock present word","9:xx","、",true,"unchecked"],
+  ["undecided clock","未定","は必須　",false,"unchecked"],
+  ["invalid clock after predicate","9:xx","は必須　",true,"unchecked"],
+  ["valid clock missing word","9:30","は必須　",false,"ok"],
+  ["valid clock present word","9:30","は必須　",true,"ok"],
+]) test("quality independent word after schedule "+(redo||"initial")+" "+example,{skip:!READY},async t=>{
+  const note="日時：1月2日『8:30』、1月3日『"+time+"』"+join+"「10時」も必ず含める";
+  const body="1月2日 8:30、1月3日 9:30"+(present?"、説明会は10時":"");
+  await checkTimedRequest(t,redo,note,body,{date,required:present?"ok":"attention"});
+});
+
+async function checkTimedRequest(t,redo,note,body,expected) {
   const f=await qualityFixture(t,{redo,body,pack:false,instruction:redo?"案内を作成":note,change:note});
   assert.equal(f.draft.status,"draft");
   assert.equal((await f.inbox()).state,"pending");
@@ -1392,4 +1409,4 @@ for (const redo of [false,"inbox","task"]) for(const [example,time,body,expected
   assert.deepEqual(f.sent,[]);
   await protectDoc(f.c,f.previous??f.draft.id);
   for (const read of readers) assert.equal(await read(),undefined);
-});
+}

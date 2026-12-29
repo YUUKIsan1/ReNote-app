@@ -92,7 +92,9 @@ function schedule(text: string, quoted=false) {
     previousPeriod = period ?? "";
     lastEnd = end;
   }
-  return {entries,invalid,after:lastEnd<0 ? "" : source.slice(lastEnd).trim()};
+  // An empty separator means a clock may directly follow the date. After
+  // a failed token there is no such connection, even if a date was parsed.
+  return {entries,invalid,after:lastEnd<0 ? null : source.slice(lastEnd).trim()};
 }
 
 function matchesDay(actual:string|undefined, day?:string) {
@@ -114,7 +116,7 @@ function reviseSchedule(expected:When[], clause:string) {
   const parts = change ? clause.split(/から|→|(?<=\d[日時分]|\d)を(?=\s*(?:\d|午[前後]))/u) : [clause];
   const {entries,invalid,after} = schedule(parts.at(-1)!);
   if (invalid || parts.length>2) return false;
-  if (!entries.length) return !(change && named);
+  if (!entries.length || after===null) return !(change && named);
   // Bind the verb to the date operand. A venue or length change in the
   // same sentence must not change the time.
   if (change && (keep || /追加|追記/u.test(clause))) return false;
@@ -204,7 +206,7 @@ const separateCommands = (text:string)=>text.replace(/[、,]/gu,"。");
 
 // Classify the instruction after a quoted group once. A numeric field can
 // consume all or part of the group, leaving only independent word checks.
-type QuotedWords = Map<number,{key:keyof WordSets; value:string; additional:boolean}>;
+type QuotedWords = Map<number,{key:keyof WordSets; value:string; last:boolean; additional:boolean}>;
 
 function quotedWords(text:string):QuotedWords {
   const candidates:QuotedWords = new Map();
@@ -214,8 +216,8 @@ function quotedWords(text:string):QuotedWords {
     const key = /変更|変え|そのまま/.test(condition) ? "preserve" : /ない|禁止|不可/.test(condition) ? "forbidden" : "required";
     const end = group.trimEnd().length;
     for (const span of group.matchAll(quotation)) {
-      const additional = particle==="も" && span.index+span[0].length===end;
-      candidates.set(match.index+span.index,{key,value:span[0],additional});
+      const last = span.index+span[0].length===end;
+      candidates.set(match.index+span.index,{key,value:span[0],last,additional:last && particle==="も"});
     }
   }
   return candidates;
@@ -229,9 +231,9 @@ function scheduleField(field:string, raw:string, masked:string, unknown:UnknownC
     const before = masked.slice(0,span.index).trimEnd();
     if (!before || /(?:から|[〜~–→-])$/u.test(before)) continue;
     if (/[、,]$/u.test(before) && schedule(span[0]).entries.some(item=>item.day)) continue;
-    // A trailing を必ず含める can apply to the entire schedule. Bind a
-    // pending date even to an unreadable clock so validation fails closed.
-    if (word.key==="required") {
+    // Before applying the trailing verb to a quote group, bind the date's
+    // clock, including when the next quote is a forbidden or preserved word.
+    if (word.key==="required" || !word.last) {
       const prefix = raw.slice(0,span.index).replace(quotation,q=>oneWord(q)??"□");
       const {entries,after} = schedule(prefix);
       // Keep a separate 「10時」も instruction after a standalone date.
@@ -310,6 +312,10 @@ function parseLayer(input: string, index:number) {
   let key = "", start = 0;
   for (const match of (input+"\n").matchAll(marker)) {
     if (/^[「『"]/u.test(match[0])) continue;
+    // In は必須 「…」 the predicate closes the previous instruction.
+    // Keep explicit 必須: and standalone 必須「…」 headings.
+    if (match[1]==="必須" && !match[0].endsWith(":") &&
+        /[はもを][ \t]*$/u.test(input.slice(0,match.index))) continue;
     if (key) {
       const value = input.slice(start,match.index).trim();
       offset = match.index;

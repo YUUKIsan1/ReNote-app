@@ -586,3 +586,66 @@ test("a pending day, quoted date and time range use the same boundary as the wor
   assert.deepEqual(checkRules(mixed,"1月3日 9時30分、10時 会場 12時","12時"),
     {date:"ok",required:"ok",forbidden:"ok",preserve:"ok"});
 });
+
+test("a broken time never consumes an independent word after a comma or space",()=>{
+  const base="日時：1月2日『8:30』、1月3日『9:xx』";
+  const body="1月2日 8:30、1月3日 9:30";
+  for(const sep of ["、",", ","。","　"," "]) {
+    const prompt=base+sep+"「10時」も必ず含める";
+    assert.deepEqual(checkRules(prompt,body),{date:"unchecked",required:"attention"},prompt);
+    assert.deepEqual(checkRules(prompt,body+"、10時"),{date:"unchecked",required:"ok"},prompt);
+    assert.deepEqual(checkRules(base+sep+"「10時」は禁止",body+"、10時"),{date:"unchecked",forbidden:"attention"});
+  }
+  // Failure on an earlier date must not prevent binding a later time.
+  assert.deepEqual(checkRules("日時：1月2日『9:xx』、1月3日『9:30』を必ず含める",body),{date:"unchecked"});
+});
+
+test("a trailing 必須 predicate and a 必須 heading are different instructions",()=>{
+  const body="1月2日 8:30、1月3日 9:30";
+  for(const end of ["は必須","は 必須","も必須"]) {
+    const prompt="日時：1月2日『8:30』、1月3日『9:30』"+end+"　『10時』も必ず含める";
+    assert.deepEqual(checkRules(prompt,body),{date:"ok",required:"attention"},prompt);
+    assert.deepEqual(checkRules(prompt,body+"、10時"),{date:"ok",required:"ok"},prompt);
+  }
+  for (const heading of ["必須：","必須","必須語：","必須語 "]) {
+    assert.deepEqual(checkRules(heading+"「10時」",body),{required:"attention"});
+    assert.deepEqual(checkRules("日時：1月2日 8:30 "+heading+"「10時」",body+"、10時"),{date:"ok",required:"ok"});
+  }
+});
+
+test("independent date and word verdicts survive different quoting, separators and redos",()=>{
+  for(const time of ["9:30","未定","9:xx","25:00","9:65"]) {
+    for(const dates of appointmentForms(time,"『","』")) {
+      for(const end of ["","は必須","も必須","を必ず含める"]) {
+        const base="日時："+dates+end;
+        for(const [clock,match] of [["9:30","ok"],["19:30","attention"]]) {
+          const date=time==="9:30" ? match : "unchecked";
+          const body="1月2日 8:30、1月3日 "+clock;
+          assert.deepEqual(checkRules(base,body),{date},base);
+          for(const sep of ["。","、",", "," ","　","\n"]) {
+            const note=base+sep+"「10時」も必ず含める";
+            for(const prompt of [note,revise("案内",note),revise(note,"前回の条件を維持")]) {
+              assert.deepEqual(checkRules(prompt,body),{date,required:"attention"},prompt);
+              assert.deepEqual(checkRules(prompt,body+"、10時"),{date,required:"ok"},prompt);
+            }
+          }
+        }
+      }
+    }
+  }
+});
+
+test("a following prohibition or preservation request never claims the preceding clock",()=>{
+  for(const [clock,date] of [["9:30","attention"],["9:xx","unchecked"],["未定","unchecked"]]) {
+    const base="日時：1月2日「8:30」、1月3日「"+clock+"」";
+    const body="1月2日 8:30、1月3日 19:30";
+    for(const sep of ["、","　","。"]) {
+      const forbidden=base+sep+"『10時』は禁止";
+      const kept=base+sep+"『10時』を変更しない";
+      assert.deepEqual(checkRules(forbidden,body),{date,forbidden:"ok"},forbidden);
+      assert.deepEqual(checkRules(forbidden,body+"、10時"),{date,forbidden:"attention"},forbidden);
+      assert.deepEqual(checkRules(kept,body,"10時"),{date,preserve:"attention"},kept);
+      assert.deepEqual(checkRules(kept,body+"、10時","10時"),{date,preserve:"ok"},kept);
+    }
+  }
+});
