@@ -32,6 +32,11 @@ function listedWords(value:string) {
 const lengthSpec = /(?<!\d|\d:)(?:(\d{1,7})\s*[〜~-]\s*)?(\d{1,7})\s*文?字(?:数)?(以内|以下|以上|未満|程度|前後)?/gu;
 type When = { day?: string; time?: number; end?: number };
 
+function awaitsClock(entry:When|undefined, separator:string|null) {
+  return entry?.day!==undefined && entry.time===undefined && separator!==null &&
+    /^(?:\([月火水木金土日](?:曜(?:日)?)?\)\s*)?(?:[のにT]|の?(?:時刻|時間|開始時刻)\s*[:をは])?$/u.test(separator);
+}
+
 // Keep a date, start and end together. A time on another day cannot
 // complete a range, even when it has the right numeric value.
 function schedule(text: string, quoted=false) {
@@ -78,8 +83,7 @@ function schedule(text: string, quoted=false) {
     if (range) {
       if (prior.end!==undefined || time<=prior.time!) invalid = true;
       else prior.end = time;
-    } else if (prior && prior.time===undefined && separator!==null &&
-        /^(?:\([月火水木金土日](?:曜(?:日)?)?\)\s*)?(?:[のにT]|の?(?:時刻|時間|開始時刻)\s*[:をは])?$/u.test(separator)) {
+    } else if (prior && awaitsClock(prior,separator)) {
       prior.time = time;
     } else {
       if (quoted && separator && !/^[、,]$/u.test(separator)) invalid=true;
@@ -198,27 +202,54 @@ function validOperand(field:string, value:string, quoted:boolean) {
 // separates appointments. Determine the field before unwrapping values.
 const separateCommands = (text:string)=>text.replace(/[、,]/gu,"。");
 
-function scheduleField(field:string, raw:string, masked:string, unknown:UnknownConstraints, claim:(offset:number)=>void) {
-  // An adjacent quoted word has its own verb. Leave it for collectWords.
+// Classify the instruction after a quoted group once. A numeric field can
+// consume all or part of the group, leaving only independent word checks.
+type QuotedWords = Map<number,{key:keyof WordSets; value:string; additional:boolean}>;
+
+function quotedWords(text:string):QuotedWords {
+  const candidates:QuotedWords = new Map();
+  const pattern = /((?:[「『"][^「『」』"\n]*[」』"][ \t]*)+)(を|は|も)?[ \t]*(?:必ず[ \t]*)?(含めない|使わない|入れない|禁止|不可|変更しない|そのまま|変えない|含め|入れ|必須|使う)/gu;
+  for (const match of text.matchAll(pattern)) {
+    const [,group,particle,condition] = match;
+    const key = /変更|変え|そのまま/.test(condition) ? "preserve" : /ない|禁止|不可/.test(condition) ? "forbidden" : "required";
+    const end = group.trimEnd().length;
+    for (const span of group.matchAll(quotation)) {
+      const additional = particle==="も" && span.index+span[0].length===end;
+      candidates.set(match.index+span.index,{key,value:span[0],additional});
+    }
+  }
+  return candidates;
+}
+
+function scheduleField(field:string, raw:string, masked:string, unknown:UnknownConstraints, words:QuotedWords, start:number) {
   let end = raw.length;
   for (const span of raw.matchAll(quotation)) {
+    const word = words.get(start+span.index);
+    if (!word) continue;
     const before = masked.slice(0,span.index).trimEnd();
-    const after = masked.slice(span.index+span[0].length);
-    const verb = /[、,]$/u.test(before) ? after.replace(/^□+/u,"") : after;
-    if (before && !/(?:から|[〜~–→-])$/u.test(before) &&
-        /^\s*(?:も|は|を)?\s*(?:必ず|含め|使|入れ|禁止|不可|必須|変更しない|そのまま|変えない)/u.test(verb)) {
-      // A dated item before the verb can itself close the list.
-      if (/[、,]$/u.test(before) && schedule(span[0]).entries.some(item=>item.day)) continue;
-      end = before.replace(/前稿の$/u,"").length;
-      break;
+    if (!before || /(?:から|[〜~–→-])$/u.test(before)) continue;
+    if (/[、,]$/u.test(before) && schedule(span[0]).entries.some(item=>item.day)) continue;
+    // A trailing を必ず含める can apply to the entire schedule. Bind a
+    // pending date even to an unreadable clock so validation fails closed.
+    if (word.key==="required") {
+      const prefix = raw.slice(0,span.index).replace(quotation,q=>oneWord(q)??"□");
+      const {entries,after} = schedule(prefix);
+      // Keep a separate 「10時」も instruction after a standalone date.
+      // A directly attached clock or the next slot in a timed list stays
+      // with its date, including when the instruction ends in も.
+      const separate = word.additional && /\s$/u.test(prefix) &&
+        !entries.some(item=>item.day && item.time!==undefined);
+      if (!separate && awaitsClock(entries.at(-1),after)) continue;
     }
+    end = before.replace(/前稿の$/u,"").length;
+    break;
   }
   const content = masked.slice(0,end).trimEnd().replace(/[、,]$/u,"");
   // Keep verbs outside the value, even for a multi-appointment addition.
-  const action = /(?:に|へ|を|も|は)?(?:変更|修正|ずら|移動|追記|追加|維持|そのまま|変えない|必ず含め|含め|必須)/u.exec(content);
+  const action = /(?:[にへをもは][ \t]*)?(?:変更|修正|ずら|移動|追記|追加|維持|そのまま|変えない|(?:必ず[ \t]*)?(?:含め|入れ|必須|使う))/u.exec(content);
   const limit = action?.index ?? content.length;
   const values = raw.slice(0,limit).replace(quotation,(span,offset)=>{
-    claim(offset);
+    words.delete(start+offset);
     return oneWord(span) ?? "□";
   }).trim();
   const change = action && /変更|修正|移動|ずら/u.test(action[0]);
@@ -230,7 +261,7 @@ function scheduleField(field:string, raw:string, masked:string, unknown:UnknownC
   return values+separateCommands(masked.slice(limit));
 }
 
-function constraintClause(raw:string, masked:string, unknown:UnknownConstraints, claim:(offset:number)=>void) {
+function constraintClause(raw:string, masked:string, unknown:UnknownConstraints, words:QuotedWords, at:number) {
   const fields = [...masked.matchAll(/(日時|日付|時刻|文字数)[ \t]*([:をは]|(?=□))|見出し|箇条書き|(?:他|元)の日程/gu)];
   let result = separateCommands(masked.slice(0,fields[0]?.index));
   for (const [i,field] of fields.entries()) {
@@ -245,7 +276,7 @@ function constraintClause(raw:string, masked:string, unknown:UnknownConstraints,
     result += field[2] ? field[0] : field[1]+":";
     if (field[1]!=="文字数") {
       if (field[2]===":" || /^\s*(?:□|\d|午[前後])/u.test(plain)) {
-        result += scheduleField(field[1],value,plain,unknown,offset=>claim(start+offset));
+        result += scheduleField(field[1],value,plain,unknown,words,at+start);
       } else result += separateCommands(plain);
       continue;
     }
@@ -257,7 +288,7 @@ function constraintClause(raw:string, masked:string, unknown:UnknownConstraints,
         if (/(?:または|もしくは|あるいは)$/u.test(prefix)) unknown.length=true;
         return "□".repeat(span.length);
       }
-      claim(start+offset);
+      words.delete(at+start+offset);
       const operand = oneWord(span);
       if (operand && /^\d{1,7}$/u.test(operand) && /^文?字/u.test(suffix)) return operand;
       if (!operand || !validOperand(field[1],operand,true)) {
@@ -293,7 +324,7 @@ function parseLayer(input: string, index:number) {
   }
   text += input.slice(offset);
   const unknown:UnknownConstraints = {};
-  const operands = new Set<number>();
+  const quoted = quotedWords(text);
   const commands:string[] = [];
   // A connective can join two commands without punctuation. Preserve
   // offsets when separating them, just as for the quoted spans.
@@ -306,11 +337,9 @@ function parseLayer(input: string, index:number) {
     return wordCommand.test(command) ? "。".repeat(masked.length) : masked;
   });
   const directives = numeric.replace(/[^。;\n]+/gu,(masked,at)=>
-    constraintClause(text.slice(at,at+masked.length),masked,unknown,offset=>operands.add(at+offset))
+    constraintClause(text.slice(at,at+masked.length),masked,unknown,quoted,at)
   );
-  // Adjacent quoted words form a list. Keep numeric operands out of it.
-  const wordText = text.replace(quotation,(span,at)=>operands.has(at) ? " " : span);
-  return {lists,text:wordText,commands,directives,unknown,revision:index>0};
+  return {lists,quoted,commands,directives,unknown,revision:index>0};
 }
 
 // Both the inbox and task editor prepend corrections. Read only the known
@@ -401,7 +430,7 @@ function additionOperand(value:string) {
   return operation ? value.slice(0,operation.index) : undefined;
 }
 
-function collectWords({text,lists,commands,revision}:ReturnType<typeof parseLayer>, words:WordSets, rules:Assessments) {
+function collectWords({quoted,lists,commands,revision}:ReturnType<typeof parseLayer>, words:WordSets, rules:Assessments) {
   function add(type:WordKind, value:string) {
     const listed = listedWords(value.trim());
     if (!listed) rules[type] = "unchecked";
@@ -425,11 +454,10 @@ function collectWords({text,lists,commands,revision}:ReturnType<typeof parseLaye
       if (operand!==undefined) add(type,operand);
     } else if (revision && /^[「『"]/u.test(clause)) replaceWord(clause,undefined,words,rules);
   }
-  for (const [,group,condition] of text.matchAll(/((?:[「『"][^「『」』"\n]*[」』"][ \t]*)+)(?:を|は|も)?\s*(?:必ず)?(含めない|使わない|入れない|禁止|不可|変更しない|そのまま|変えない|含め|入れ|必須|使う)/gu)) {
-    const key = /変更|変え|そのまま/.test(condition) ? "preserve" : /ない|禁止|不可/.test(condition) ? "forbidden" : "required";
-    const listed = listedWords(group);
-    if (!listed) rules[key] = "unchecked";
-    else for (const word of listed) words[key].add(word);
+  for (const {key,value} of quoted.values()) {
+    const word = oneWord(value);
+    if (!word) rules[key]="unchecked";
+    else words[key].add(word);
   }
 }
 

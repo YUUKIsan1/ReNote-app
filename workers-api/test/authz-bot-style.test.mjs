@@ -1374,3 +1374,22 @@ for (const redo of [false,"inbox","task"]) for(const [example,dates,body,date] o
   await protectDoc(f.c,f.previous??f.draft.id);
   for (const read of readers) assert.equal(await read(),undefined);
 });
+
+for (const redo of [false,"inbox","task"]) for(const [example,time,body,expected] of [
+  ["complete","9:30","1月2日 8:30、1月3日 09:30",{date:"ok"}],
+  ["partial","9:30","1月2日 8:30、1月3日 19:30",{date:"attention"}],
+  ["wrong day","9:30","1月2日 8:30、1月3日 16:00、1月4日 9:30",{date:"attention"}],
+  ["unknown","未定","1月2日 8:30、1月3日 9:30",{date:"unchecked"}],
+  ["independent word","9:30","1月2日 8:30、1月3日 19:30、説明会は10時",{date:"attention",required:"ok"}],
+]) test("quality trailing time instruction across all readers "+(redo||"initial")+" "+example,{skip:!READY},async t=>{
+  const note="日時：1月2日「8:30」、1月3日「"+time+"」を必ず含める"+(expected.required?"。「10時」も必ず含める":"");
+  const f=await qualityFixture(t,{redo,body,pack:false,instruction:redo?"案内を作成":note,change:note});
+  assert.equal(f.draft.status,"draft");
+  assert.equal((await f.inbox()).state,"pending");
+  await f.run({...f.env,AI:undefined});
+  const readers=[f.inbox,f.history,f.thread,f.received];
+  for (const read of readers) assert.deepEqual(await read(),{state:"done",items:expected});
+  assert.deepEqual(f.sent,[]);
+  await protectDoc(f.c,f.previous??f.draft.id);
+  for (const read of readers) assert.equal(await read(),undefined);
+});
