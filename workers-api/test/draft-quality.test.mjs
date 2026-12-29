@@ -174,3 +174,104 @@ test("time ranges retain their date and spaced AM and PM markers",()=>{
     assert.equal(checkRules(note,"1月2日 8:30").date,"unchecked",note);
   }
 });
+
+test("labelled values keep operation words intact on the first request and redo",()=>{
+  for(const [label,key] of [["必須語","required"],["禁止語","forbidden"]]) {
+    for(const literal of ["新規追加","追加","追加を追加","再追記","日程変更","設定を変更","10時","見出し","20文字以内"]) {
+      const prompt=label+"："+literal;
+      for(const instruction of [prompt,revise("依頼文",prompt),revise(prompt,"元の条件を維持")]) {
+        for(const present of [false,true]) {
+          const body=present ? literal : literal.slice(0,-1);
+          const verdict=present===(key==="required")?"ok":"attention";
+          assert.deepEqual(checkRules(instruction,body),{[key]:verdict},instruction);
+        }
+      }
+    }
+  }
+});
+
+test("only explicit word operations affect the literal, even with dates and edit terms inside quotes",()=>{
+  const parent="禁止語：社外秘。必須語：会場。日時：1月2日 8:30";
+  for(const edit of ["必須語に「新規追加」を追加","必須語：「新規追加」を追加","必須語：新規追加","追加で『新規追加』も必ず含める"]) {
+    const instruction=revise(parent,edit);
+    assert.equal(checkRules(instruction,"会場 新規").required,"attention",edit);
+    assert.equal(checkRules(instruction,"会場 新規追加").required,"ok",edit);
+    assert.equal(checkRules(instruction,"新規追加").required,"attention",edit);
+  }
+  const added=revise(parent,"禁止語に「新規追加」を追加");
+  assert.equal(checkRules(added,"会場 新規").forbidden,"ok");
+  assert.equal(checkRules(added,"会場 新規追加").forbidden,"attention");
+  const changed=revise(added,"禁止語の「新規追加」を「10時に変更」に変更");
+  assert.deepEqual(checkRules(changed,"会場 1月2日 8:30 新規追加"),{date:"ok",forbidden:"ok",required:"ok"});
+  assert.equal(checkRules(changed,"会場 1月2日 8:30 10時に変更").forbidden,"attention");
+  assert.equal(checkRules(changed,"会場 1月2日 8:30 社外秘").forbidden,"attention");
+  assert.equal(checkRules(revise(added,"禁止語を「更新」に変更"),"会場").forbidden,"unchecked");
+});
+
+test("quoted operands never become independent date, length or format instructions",()=>{
+  const original="日時：1月2日 8:30";
+  for(const word of ["「10時」","『10時』",'"10時"']) {
+    const directive=word+"も必ず含める";
+    for(const prompt of [original+"。"+directive,revise(original,directive)]) {
+      assert.deepEqual(checkRules(prompt,"1月2日 10時"),{date:"attention",required:"ok"});
+      assert.deepEqual(checkRules(prompt,"1月2日 8:30、説明会は10時"),{date:"ok",required:"ok"});
+      assert.deepEqual(checkRules(prompt,"1月2日 8:30"),{date:"ok",required:"attention"});
+    }
+  }
+  for (const literal of ["10時","日時：1月3日 9:30","1月3日 9:30も追記","日時を10時に変更","見出し","文字数を10文字以内に変更"]) {
+    assert.deepEqual(checkRules("「"+literal+"」は禁止","本文"),{forbidden:"ok"});
+    assert.deepEqual(checkRules(revise(original,"「"+literal+"」も必ず含める"),"1月2日 8:30 "+literal),{date:"ok",required:"ok"});
+  }
+  assert.deepEqual(checkRules(revise(original,"前稿の「10時」を変更しない"),"1月2日 8:30 10時","10時"),{date:"ok",preserve:"ok"});
+});
+
+test("schedule additions preserve the first appointment and edits still target the right date",()=>{
+  const first="日時：1月2日 8:30";
+  for (const note of ["1月3日 9:30も追記。元の日程は維持","追加で1月3日 9:30","追記：1月3日 9:30","1月3日 9:30を追加"]) {
+    const both=revise(first,note);
+    for (const missing of ["1月3日 9:30","1月2日 8:30","1月2日 9:30、1月3日 8:30"]) {
+      assert.equal(checkRules(both,missing).date,"attention",note);
+    }
+    assert.equal(checkRules(both,"1月2日 8:30、1月3日 9:30").date,"ok",note);
+    const update=revise(both,"1月3日の時刻を10:30に変更。1月2日はそのまま");
+    assert.equal(checkRules(update,"1月2日 8:30、1月3日 10:30").date,"ok");
+    assert.equal(checkRules(update,"1月3日 10:30").date,"attention");
+  }
+  assert.equal(checkRules(revise(first,"日時を1月3日 9:30に変更"),"1月3日 9:30").date,"ok");
+  assert.equal(checkRules(revise(first,"1月2日 8:30は維持、1月3日 9:30も追記"),"1月3日 9:30").date,"attention");
+  assert.equal(checkRules(revise(first,"1月2日 8:30は維持、1月3日 9:30も追記"),"1月2日 8:30、1月3日 9:30").date,"ok");
+  assert.equal(checkRules(revise(first,"日時を変更しない"),"1月2日 8:30").date,"ok");
+  for(const note of ["1月3日 9:30","9:30","1月3日 9:30に変更または追記","1月3日 9:30に変更","日時を未定に変更","1月3日 9:30は維持","日時を1月3日 9:30に変更または追記","日時を1月3日 9:30に変更しない"]) {
+    assert.equal(checkRules(revise(first,note),"1月3日 9:30").date,"unchecked",note);
+  }
+});
+
+test("only an operation on the date itself can replace the original schedule",()=>{
+  const first="日時：1月2日 8:30";
+  for (const note of ["1月2日 9:30の会場を変更","1月2日 9:30の設定変更","日時：1月2日 9:30 文字数を20文字に変更",
+                      "1月2日 9:30も追記しない","1月2日 9:30に変更または維持","1月2日 9:30の会場も追加"]) {
+    assert.equal(checkRules(revise(first,note),"1月2日 9:30").date,"unchecked",note);
+  }
+  for (const note of ["1月2日の時刻を9:30に修正","日時を1月2日 9:30へ変更","1月2日 8:30→1月2日 9:30"]) {
+    assert.equal(checkRules(revise(first,note),"1月2日 9:30").date,"ok",note);
+    assert.equal(checkRules(revise(first,note),"1月2日 8:30").date,"attention",note);
+  }
+});
+
+test("quoted words and actual time edits can coexist in a single revision",()=>{
+  const first="日時：1月2日 8:30。必須語：新規追加";
+  const edit=revise(first,"「10時」も必ず含める。1月3日 9:30も追記。元の日程は維持");
+  assert.deepEqual(checkRules(edit,"新規 1月3日 9:30 10時"),{required:"attention",date:"attention"});
+  assert.deepEqual(checkRules(edit,"新規追加 1月2日 8:30、1月3日 9:30 10時"),{required:"ok",date:"ok"});
+  for(const note of ["『10時』も必ず含めて日時を1月3日 9:30に変更","必須語に『10時』を追加して日時を1月3日 9:30に変更",
+                     "日時を1月3日 9:30に変更し、必須語に「10時」追加"]) {
+    const combined=revise(first,note);
+    assert.deepEqual(checkRules(combined,"新規追加 1月3日 9:30 10時"),{required:"ok",date:"ok"},note);
+    assert.deepEqual(checkRules(combined,"新規追加 1月2日 8:30"),{required:"attention",date:"attention"},note);
+  }
+  const mixed=revise(first,"『10時』も必ず含める、1月3日 9:30を追記");
+  assert.deepEqual(checkRules(mixed,"新規追加 1月3日 9:30 10時"),{required:"ok",date:"attention"});
+  assert.deepEqual(checkRules(mixed,"新規追加 1月2日 8:30、1月3日 9:30 10時"),{required:"ok",date:"ok"});
+  const changed=revise(edit,"1月3日の時刻を11時に変更。「12時」は禁止");
+  assert.deepEqual(checkRules(changed,"新規追加 1月2日 8:30、1月3日 11時 10時"),{required:"ok",forbidden:"ok",date:"ok"});
+});

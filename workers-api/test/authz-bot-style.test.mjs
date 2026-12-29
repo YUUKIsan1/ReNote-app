@@ -1317,3 +1317,21 @@ for (const redo of ["inbox","task"]) for(const [example,body,expected] of [
   await protectDoc(f.c,f.previous);
   for(const read of [f.inbox,f.history,f.thread,f.received]) assert.equal(await read(),undefined);
 });
+
+for (const redo of ["inbox","task"]) for (const [example,change,body,items] of [
+  ["quoted time missing","「10時」も必ず含める","新規 1月2日 10時",{required:"attention",date:"attention"}],
+  ["quoted time complete","「10時」も必ず含める","新規追加 1月2日 8:30、説明会は10時",{required:"ok",date:"ok"}],
+  ["extra appointment missing","1月3日 9:30も追記。元の日程は維持","新規追加 1月3日 9:30",{required:"ok",date:"attention"}],
+  ["extra appointment complete","1月3日 9:30も追記。元の日程は維持","新規追加 1月2日 8:30、1月3日 9:30",{required:"ok",date:"ok"}],
+  ["explicit change","日時を1月3日 9:30に変更。必須語は維持","新規追加 1月3日 9:30",{required:"ok",date:"ok"}],
+  ["unclear operation","1月3日 9:30","新規追加 1月3日 9:30",{required:"ok",date:"unchecked"}],
+]) test("quality literal and operation boundaries through "+redo+" "+example,{skip:!READY},async t=>{
+  const f=await qualityFixture(t,{redo,body,pack:false,instruction:"必須語：新規追加。日時：1月2日 8:30",change});
+  assert.equal(f.draft.status,"draft");
+  await f.run({...f.env,AI:undefined});
+  const readers=[f.inbox,f.history,f.thread,f.received];
+  for (const read of readers) assert.deepEqual(await read(),{state:"done",items});
+  assert.deepEqual(f.sent,[]);
+  await protectDoc(f.c,f.previous);
+  for (const read of readers) assert.equal(await read(),undefined);
+});

@@ -29,14 +29,14 @@ function listedWords(value:string) {
   return words.length ? words : null;
 }
 
-const lengthSpec = /(?<!\d)(?:(\d{1,7})\s*[〜~-]\s*)?(\d{1,7})\s*文?字(?:数)?(以内|以下|以上|未満|程度|前後)?/gu;
+const lengthSpec = /(?<!\d|\d:)(?:(\d{1,7})\s*[〜~-]\s*)?(\d{1,7})\s*文?字(?:数)?(以内|以下|以上|未満|程度|前後)?/gu;
 type When = { day?: string; time?: number; end?: number };
 
 // Keep a date, start and end together. A time on another day cannot
 // complete a range, even when it has the right numeric value.
 function schedule(text: string) {
   const entries: When[] = [];
-  const source = text.replace(lengthSpec," ");
+  const source = text.replace(lengthSpec,"□");
   let invalid = /(?:日時|時刻|時間|午前|午後)\s*[:をは]?\s*(?:未定|不明)|[一二三四五六七八九十〇]時(?!間)|[xX?○〇]:\d/u.test(source);
   let lastEnd = -1;
   let previousPeriod = "";
@@ -81,7 +81,7 @@ function schedule(text: string) {
     previousPeriod = period ?? "";
     lastEnd = end;
   }
-  return {entries,invalid};
+  return {entries,invalid,after:lastEnd<0 ? "" : source.slice(lastEnd).trim()};
 }
 
 function matchesDay(actual:string|undefined, day?:string) {
@@ -97,14 +97,27 @@ function matchesWhen(actual:When, expected:When) {
 // Apply edits to a single identifiable appointment. Neither a partial
 // correction nor an ambiguous target should erase the other appointments.
 function reviseSchedule(expected:When[], clause:string) {
-  const change = /(?:変更|修正|移動|ずら|→)/u.test(clause);
+  const keep = /維持|そのまま|変えない|変更(?:しない|なし)/u.test(clause);
+  const change = /変更(?!しない|なし)|修正|移動|ずら|→/u.test(clause);
+  const named = /日時|日程|日付|時刻|時間/u.test(clause);
   const parts = change ? clause.split(/から|→|(?<=\d[日時分]|\d)を(?=\s*(?:\d|午[前後]))/u) : [clause];
-  const {entries,invalid} = schedule(parts.at(-1)!);
+  const {entries,invalid,after} = schedule(parts.at(-1)!);
   if (invalid || parts.length>2) return false;
-  if (!entries.length) return !(change && /日時|日程|日付|時刻|時間/u.test(clause));
-  if (!expected.length || /追加/u.test(clause)) {
-    expected.push(...entries);
-    return true;
+  if (!entries.length) return !(change && named);
+  // Bind the verb to the date operand. A venue or length change in the
+  // same sentence must not change the time.
+  if (change && (keep || /追加|追記/u.test(clause))) return false;
+  if (change && !clause.includes("→") && !/^(?:に|へ)?\s*(?:変更|修正|移動|ずら)/u.test(after)) return false;
+  if (!change) {
+    const add = /^(?:(?:日程|日時)を?)?(?:追加|追記)(?:で|:|\s)/u.test(clause) ||
+      /^(?:の日程|の日時)?(?:も|を)?\s*(?:追加|追記)(?!しない|なし)/u.test(after);
+    if (add || (!expected.length && !keep)) {
+      expected.push(...entries);
+      return true;
+    }
+    // Restating a date never replaces an appointment. A different date
+    // without an explicit operation might be a correction or an addition.
+    return entries.every(entry=>expected.some(item=>matchesWhen(item,entry)));
   }
   let selector:When|undefined;
   if (parts.length===2) {
@@ -114,8 +127,9 @@ function reviseSchedule(expected:When[], clause:string) {
   }
   const updated = new Set<When>();
   for (const replacement of entries) {
-    const byDay = expected.length>1 || /日の(?:時刻|時間|開始時刻)/u.test(clause);
-    if (change && /時刻|時間/u.test(clause) && replacement.time===undefined) return false;
+    // Only a named, unique field can be edited without an old value.
+    const byDay = !named || expected.length>1 || /日の(?:時刻|時間|開始時刻)/u.test(clause);
+    if (/時刻|時間/u.test(clause) && replacement.time===undefined) return false;
     const targets = expected.filter(item=>selector ? matchesWhen(item,selector)
       : !byDay || (replacement.day && matchesDay(item.day,replacement.day)));
     if (targets.length!==1 || updated.has(targets[0])) return false;
@@ -129,17 +143,18 @@ function reviseSchedule(expected:When[], clause:string) {
     Object.assign(target,replacement);
     if (target.end!==undefined && target.time!>=target.end) return false;
   }
-  return true;
+  return expected.length===1 && /日時/u.test(clause) && entries[0].day && entries[0].time!==undefined
+    ? "replaced" : true;
 }
 
 function checkSchedule(layers:string[], body:string) {
   const {entries:expected,invalid} = schedule(layers[0]??"");
   let uncertain = invalid;
   for (const layer of layers.slice(1)) {
-    for (const clause of layer.split(/[。;\n]/u)) {
-      if (!reviseSchedule(expected,clause)) uncertain = true;
-      else if (uncertain && expected.length===1 && /日時/u.test(clause) &&
-          schedule(clause).entries.some(item=>item.day && item.time!==undefined)) uncertain = false;
+    for (const clause of layer.split(/[。;\n、,]/u)) {
+      const result = reviseSchedule(expected,clause.trim());
+      if (!result) uncertain = true;
+      else if (result==="replaced") uncertain = false;
     }
   }
   if (uncertain) return "unchecked";
@@ -148,9 +163,17 @@ function checkSchedule(layers:string[], body:string) {
   return verdict(expected.every(entry=>actual.some(item=>matchesWhen(item,entry))));
 }
 
+const wordCommand = /^(必須語|キーワード|禁止語|禁止ワード|NGワード|禁止事項)(?:の|を|は|に|も)?\s*(.*)$/u;
+
+// Preserve UTF-16 offsets so operators can be separated from the original
+// values without ever searching for their contents as instructions.
+function outsideQuotes(text:string) {
+  return text.replace(/「[^」\n]*」?|『[^』\n]*』?|"[^"\n]*"?/gu, value=>"□".repeat(value.length));
+}
+
 // A quoted heading is literal text. Only a heading outside the quotation
 // starts the next requirement, including on the same line.
-function parseLayer(input: string) {
+function parseLayer(input: string, index:number) {
   const lists: {key:string; value:string}[] = [];
   let text = "", offset = 0;
   const marker = /「[^」\n]*」?|『[^』\n]*』?|"[^"\n]*"?|(必須語|キーワード|禁止語|禁止ワード|NGワード|禁止事項|必須|日時|日付|時刻|文字数|見出し|箇条書き)[ \t]*:|[\n。;]/gu;
@@ -169,7 +192,21 @@ function parseLayer(input: string) {
       start = match.index + match[0].length;
     }
   }
-  return {lists,text:text+input.slice(offset)};
+  text += input.slice(offset);
+  // Keep raw terms for word checks. Only unquoted instructions may set a
+  // date, length or format. Ignore entire word edits, even unquoted ones.
+  const commands:string[] = [];
+  // A connective can join two commands without punctuation. Preserve
+  // offsets when separating them, just as for the quoted spans.
+  const separated = outsideQuotes(text).replace(
+    /(?<=変更|修正|追加|追記|維持)して|(?<=含め|入れ)て/gu, join=>"。".repeat(join.length)
+  );
+  const directives = separated.replace(/[^。;\n、,]+/gu,(masked,at)=>{
+    const clause = text.slice(at,at+masked.length).trim();
+    commands.push(clause);
+    return wordCommand.test(clause) ? " " : masked;
+  });
+  return {lists,text,commands,directives,revision:index>0};
 }
 
 // Both the inbox and task editor prepend corrections. Read only the known
@@ -185,11 +222,7 @@ function requestLayers(prompt: string) {
     }
     const boundary = text.startsWith("やり直し：") ? text.indexOf("\n\n") : -1;
     const layer = boundary<0 ? text : text.slice("やり直し：".length,boundary);
-    const normalized = layer.normalize("NFKC").replace(/前回の参照条件を守り、[^。\n]+を見直してください。/gu,"");
-    // Explicit "from ... to ..." edits name both values in the same correction.
-    layers.unshift(boundary<0 ? normalized : normalized.replace(
-      /(文字数)(?:を|は|:)[^、。\n]{1,48}?から([^、。\n]{1,48}?)に(?:変更|修正)/gu,"$1:$2"
-    ));
+    layers.unshift(layer.normalize("NFKC"));
     if (boundary<0) break;
     text = text.slice(boundary+2).trim();
   }
@@ -204,10 +237,14 @@ export function checkRules(prompt: string, draft: string, previous?: string): As
   const words:WordSets = {required:new Set(),forbidden:new Set(),preserve:new Set()};
   for (const layer of layers) {
     collectWords(layer,words,rules);
-    Object.assign(rules,checkFormat(layer.text,body,count));
+    const format = layer.revision ? layer.directives
+      .replace(/前回の参照条件を守り、[^。\n]+を見直してください。/gu,"")
+      .replace(/文字数(?:を|は|:)[^、。\n]{1,48}?から([^、。\n]{1,48}?)に(?:変更|修正)/gu,"文字数:$1")
+      : layer.directives;
+    Object.assign(rules,checkFormat(format,body,count));
   }
   checkWords(words,rules,body,previous);
-  const date = checkSchedule(layers.map(layer=>layer.text),body);
+  const date = checkSchedule(layers.map(layer=>layer.directives),body);
   if (date) rules.date = date;
   return rules;
 }
@@ -225,21 +262,17 @@ function oneWord(value:string) {
 // Only an explicit replacement can remove a term. Unlabelled edits must
 // identify exactly one of the existing lists.
 function replaceWord(value:string, kind:WordKind|undefined, words:WordSets, rules:Assessments) {
+  const masked = outsideQuotes(value);
+  const operator = /(?:に|へ)(?:変更|置換|修正|差し替え|置き換え)(?!しない)/u.exec(masked);
+  if (!operator && !masked.includes("→")) return false;
+  const end = operator?.index ?? value.length;
   const parts:string[] = [];
-  let start = 0, replacement = false;
-  const operators = /「[^」]*」?|『[^』]*』?|"[^"]*"?|から|を|→|(?:に|へ)(?:変更|置換|修正|差し替え|置き換え)(?!しない)/gu;
-  for (const token of value.matchAll(operators)) {
-    if (/^[「『"]/u.test(token[0])) continue;
+  let start = 0;
+  for (const token of masked.slice(0,end).matchAll(/から|を|→/gu)) {
     parts.push(value.slice(start,token.index));
     start = token.index+token[0].length;
-    if (token[0]==="→") replacement = true;
-    if (/^[にへ]/u.test(token[0])) {
-      replacement = true;
-      break;
-    }
   }
-  if (!replacement) return false;
-  if (value.slice(0,start).endsWith("→")) parts.push(value.slice(start));
+  parts.push(value.slice(start,end));
   const next = oneWord(parts.pop()!);
   const before = parts.length ? oneWord(parts[0]) : undefined;
   const kinds = kind ? [kind] : (["required","forbidden"] as const).filter(key=>before && words[key].has(before));
@@ -257,26 +290,35 @@ function replaceWord(value:string, kind:WordKind|undefined, words:WordSets, rule
   return true;
 }
 
-function collectWords({text,lists}:ReturnType<typeof parseLayer>, words:WordSets, rules:Assessments) {
-  for (const {key,value} of lists) {
-    const type = wordKind(key);
-    if (replaceWord(value,type,words,rules)) continue;
-    const listed = listedWords(value.replace(/(?:を)?追加$/u,"").trim());
+function additionOperand(value:string) {
+  // Require a particle or the end of a quotation before the verb.
+  const operation = /(?:を|も|(?<=□))\s*(?:追加|追記)(?:して(?:ください)?|する|し)?$/u.exec(outsideQuotes(value));
+  return operation ? value.slice(0,operation.index) : undefined;
+}
+
+function collectWords({text,lists,commands,revision}:ReturnType<typeof parseLayer>, words:WordSets, rules:Assessments) {
+  function add(type:WordKind, value:string) {
+    const listed = listedWords(value.trim());
     if (!listed) rules[type] = "unchecked";
     else for (const word of listed) words[type].add(word);
   }
-  for (const clause of text.split(/[。;\n、]/u)) {
-    const typed = clause.trim().match(/^(必須語|キーワード|禁止語|禁止ワード|NGワード|禁止事項)(?:の|を|は|に)?\s*(.*)$/u);
+
+  for (const {key,value} of lists) {
+    const type = wordKind(key);
+    // A labelled value is literal by default. Never strip an operation-like
+    // suffix from it (e.g. 新規追加), even on a follow-up.
+    if (revision && replaceWord(value,type,words,rules)) continue;
+    add(type,/^[「『"]/u.test(value) ? additionOperand(value) ?? value : value);
+  }
+  for (const clause of commands) {
+    const typed = clause.match(wordCommand);
     if (typed) {
       const type = wordKind(typed[1]);
-      if (replaceWord(typed[2],type,words,rules)) continue;
-      const add = typed[2].match(/^(.+?)(?:を)?追加/u);
-      if (add) {
-        const listed = listedWords(add[1].trim());
-        if (listed) for (const word of listed) words[type].add(word);
-        else rules[type]="unchecked";
-      }
-    } else if (/^[「『"]/u.test(clause.trim())) replaceWord(clause.trim(),undefined,words,rules);
+      const value = typed[2];
+      if (revision && replaceWord(value,type,words,rules)) continue;
+      const operand = additionOperand(value);
+      if (operand!==undefined) add(type,operand);
+    } else if (revision && /^[「『"]/u.test(clause)) replaceWord(clause,undefined,words,rules);
   }
   for (const [,group,condition] of text.matchAll(/((?:[「『"][^「『」』"\n]*[」』"][ \t]*)+)(?:を|は|も)?\s*(?:必ず)?(含めない|使わない|入れない|禁止|不可|変更しない|そのまま|変えない|含め|入れ|必須|使う)/gu)) {
     const key = /変更|変え|そのまま/.test(condition) ? "preserve" : /ない|禁止|不可/.test(condition) ? "forbidden" : "required";
