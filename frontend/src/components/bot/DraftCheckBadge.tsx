@@ -1,5 +1,7 @@
 "use client"
 
+import { usageNotice } from "../../../../shared/ai-usage.ts"
+
 import { useId, useState } from "react"
 import { ChevronDown } from "lucide-react"
 import { checkEntries, type DraftCheck } from "../../../../shared/draft-quality.ts"
@@ -10,7 +12,7 @@ export function DraftCheckBadge({ check }: { check?: DraftCheck }) {
   if (!check) return null
   const entries = checkEntries(check)
   const empty = check.state === "pending" ? "点検中" : check.state === "failed" ? "点検できませんでした" : "点検項目なし"
-  if (!entries.length) return <p role="status" className="mt-2 text-xs leading-5 text-text-secondary">{empty}</p>
+  if (!entries.length) return <p role="status" className="mt-2 text-xs leading-5 text-text-secondary">{empty}{check.usage_limited && usageNotice}</p>
   const alerts = entries.some(item => item.verdict === "attention")
   const partial = entries.some(item => item.verdict === "unchecked")
   const label = alerts ? "注意あり" : partial ? entries.every(item => item.verdict === "unchecked") ? "未点検" : "一部未点検" : "OK"
@@ -22,6 +24,7 @@ export function DraftCheckBadge({ check }: { check?: DraftCheck }) {
         点検 {label}<ChevronDown aria-hidden className={`size-4 ${open ? "rotate-180" : ""}`} />
       </span>
     </button>
+    {check.usage_limited && <p className="text-xs leading-5 text-text-secondary">{usageNotice}</p>}
     <div id={id} hidden={!open} className="mb-2 rounded-lg border border-border-default bg-card p-3">
       <ul className="space-y-2 text-sm leading-5">
         {entries.map(({ label, verdict, reason }) => <li key={label}>

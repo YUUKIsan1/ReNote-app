@@ -1,5 +1,6 @@
 "use client"
 
+import { usageNotice } from "../../../../shared/ai-usage.ts"
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { SheetOwner } from "@/components/sheets/SheetOwner"
 import { apiFetchForOwner, readFreshBrowserSessionUserId } from "@/lib/api/client"
@@ -17,12 +18,18 @@ const enabled = process.env.NEXT_PUBLIC_APP_AI_ENABLED === "true"
 
 // A change of owner or a protection/lock signal destroys the entire result,
 // including an open editor and pending callbacks. Nothing is persisted.
-export function AssistantBoundary({ children }: { children: (session: Session) => ReactNode }) {
-  if (!enabled) return null
+export function AssistantBoundary({
+  children,
+  usageOnly = false,
+}: {
+  usageOnly?: boolean
+  children: (session: Session) => ReactNode
+}) {
+  if (usageOnly ? process.env.NEXT_PUBLIC_AI_USAGE_ENABLED !== "true" : !enabled) return null
   return (
     <SheetOwner>
       {(owner) => (
-        <Lifetime key={owner} owner={owner}>
+        <Lifetime key={owner} owner={owner} usageOnly={usageOnly}>
           {children}
         </Lifetime>
       )}
@@ -30,7 +37,15 @@ export function AssistantBoundary({ children }: { children: (session: Session) =
   )
 }
 
-function Lifetime({ owner, children }: { owner: string; children: (session: Session) => ReactNode }) {
+function Lifetime({
+  owner,
+  children,
+  usageOnly,
+}: {
+  usageOnly: boolean
+  owner: string
+  children: (session: Session) => ReactNode
+}) {
   const [covered, setCovered] = useState(true)
   const [epoch, setEpoch] = useState(0)
   const [connection, setConnection] = useState({ online: true })
@@ -54,7 +69,7 @@ function Lifetime({ owner, children }: { owner: string; children: (session: Sess
     }
   }, [])
   return covered ? null : (
-    <Current key={epoch} owner={owner} connection={connection}>
+    <Current key={epoch} owner={owner} connection={connection} usageOnly={usageOnly}>
       {children}
     </Current>
   )
@@ -65,7 +80,9 @@ function Current({
   owner,
   children,
   connection,
+  usageOnly,
 }: {
+  usageOnly: boolean
   owner: string
   children: (session: Session) => ReactNode
   connection: Connection
@@ -91,13 +108,13 @@ function Current({
         throw Error("stale")
       return data
     }
-    void request<Preference>({ action: "settings" })
+    void (usageOnly ? Promise.resolve(null) : request<Preference>({ action: "settings" }))
       .catch(() => null)
       .then((preference) => {
         if (!controller.signal.aborted) setSession({ owner, preference, online, request, connection })
       })
     return () => controller.abort()
-  }, [owner, connection])
+  }, [owner, connection, usageOnly])
   if (!session) return null
   return children(session.connection === connection ? session : { ...session, online: false, preference: null })
 }
@@ -186,7 +203,7 @@ function Settings({ session }: { session: Session }) {
 
 type Source = { kind: "document" | "memo" | "task"; id: string; projectId: string | null }
 type Suggestion = { id: string; title: string; reason: string }
-type Output = { items: (string | Suggestion)[]; stamp: string }
+type Output = { usage_limited?: boolean; items: (string | Suggestion)[]; stamp: string }
 
 export function AppSummary({ owner, ...source }: Source & { owner?: string }) {
   return (
@@ -283,6 +300,11 @@ export function AssistantResult({
           <p className="text-xs text-text-secondary">
             {summary ? "保存済みの内容から抜粋" : "候補を選ぶとタスクを開きます。状態は変わりません。"}
           </p>
+          {state.usage_limited && (
+            <p role="status" className="text-sm text-text-primary">
+              {usageNotice}
+            </p>
+          )}
           {!state.items.length && <p>{summary ? "要約できる内容がありません。" : "対象のタスクがありません。"}</p>}
           {state.items.map((item, i) =>
             typeof item === "string" ? (

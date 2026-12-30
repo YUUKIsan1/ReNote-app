@@ -1,5 +1,7 @@
 "use client"
 
+import { usageNotice } from "../../../../shared/ai-usage.ts"
+
 import { useLayoutEffect, useRef, useState } from "react"
 import { createTask } from "@/lib/api/tasks"
 import { QueuedOfflineError } from "@/lib/pwa/outbox"
@@ -212,7 +214,12 @@ function Entry({ session, projects }: { session: Session; projects: LineProject[
     setBusy(true)
     setHints(undefined)
     try {
-      const result = await request<OptionalFields>({ action: "parse", line, version: preference?.version })
+      const result = await request<OptionalFields & { usage_limited?: boolean }>({
+        action: "parse",
+        line,
+        version: preference?.version,
+      })
+      if (result.usage_limited) return setMessage(usageNotice)
       const changes = Object.fromEntries(
         Object.entries(result).filter(
           ([k, value]) =>

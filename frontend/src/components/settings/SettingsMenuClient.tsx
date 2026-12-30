@@ -1,5 +1,6 @@
 "use client"
 
+import { UsageSettings } from "@/components/assistant/UsageSettings"
 import { AppAISettings } from "@/components/assistant/AppAI"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
@@ -34,6 +35,7 @@ export function SettingsMenuClient() {
 
       <div className="mt-8 grid gap-8">
         <AppAISettings />
+        <UsageSettings />
         {SETTINGS_MENU_GROUPS.map((group) => (
           <section key={group.heading}>
             <h2 className="text-[13px] font-bold text-text-primary">{group.heading}</h2>

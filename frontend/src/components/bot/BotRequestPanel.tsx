@@ -1,5 +1,7 @@
 "use client"
 
+import { usageNotice } from "../../../../shared/ai-usage.ts"
+
 import { ActionLabel, RetryLabel } from "@/components/common/ActionFeedback"
 import { useCallback, useContext, useEffect, useId, useRef, useState, type ComponentProps } from "react"
 import Link from "./BotRequestLink"
@@ -27,7 +29,7 @@ import { BotAgentMenu, type BotAgentPickerControl } from "./BotAgentMenu"
 
 type SourceKind = "task" | "document"
 type Operation = "create_document_draft" | "set_task_status"
-type Saved = { request: { id: string; state: string; source_href: string; result_href: string | null; expires_at?: string }; wake: WakeCode }
+type Saved = { usage_limited?: boolean; request: { id: string; state: string; source_href: string; result_href: string | null; expires_at?: string }; wake: WakeCode }
 type HistoryItem = ConversationTurn & { created_by_bot?: boolean }
 type HistoryPage = { requests: HistoryItem[]; truncated: boolean; latest_draft_href?: string | null }
 
@@ -424,6 +426,7 @@ function BotRequestForm({ referenceSelection, active = true, agentPicker, histor
       ) : saved ? (
         <div className="mt-4 space-y-3">
           <p role="status" className="text-sm text-text-primary">依頼を保存しました。{historyInList ? "結果は「履歴一覧」で確認できます。" : "結果は下の依頼の履歴で確認できます。"}</p>
+          {saved.usage_limited && <p className="text-sm leading-6 text-text-secondary">{usageNotice}</p>}
           {conversations && <p className="text-sm leading-6 text-text-secondary">{wakeMessage(saved.wake)}</p>}
           {/* Restore this block to show wake details and retry controls. */}
           <DeferredBotRequestUi>

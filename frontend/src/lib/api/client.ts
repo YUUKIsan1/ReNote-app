@@ -509,7 +509,7 @@ async function apiFetchWithSession<T>(
     throw new ApiException(response.status, error)
   }
 
-  if (process.env.NEXT_PUBLIC_APP_AI_ENABLED === "true" && init?.method && init.method !== "GET" &&
+  if ((process.env.NEXT_PUBLIC_APP_AI_ENABLED === "true" || process.env.NEXT_PUBLIC_AI_USAGE_ENABLED === "true") && init?.method && init.method !== "GET" &&
       !(path === "/api/v1/tasks" && init.method === "POST") &&
       /^\/api\/v1\/(?:tasks|projects|documents|memos|focus_sessions|account)(?:[/?]|$)/.test(path)) {
     invalidateAssistant()

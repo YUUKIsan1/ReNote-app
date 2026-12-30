@@ -17,10 +17,10 @@ await build({
   platform: "node",
   format: "cjs",
   logLevel: "silent",
-  define: { "process.env.NEXT_PUBLIC_APP_AI_ENABLED": '"true"' },
+  define: { "process.env.NEXT_PUBLIC_APP_AI_ENABLED": '"true"', "process.env.NEXT_PUBLIC_AI_USAGE_ENABLED": '"true"' },
   stdin: {
     contents: `export {act,createElement} from "react";export {createRoot} from "react-dom/client";
-    export * from "./src/components/assistant/AppAI";export * from "./src/components/assistant/TaskAssistant";
+    export * from "./src/components/assistant/AppAI";export * from "./src/components/assistant/UsageSettings";export * from "./src/components/assistant/TaskAssistant";
     export {createTask as sendTask} from "./src/lib/api/tasks";
     export {flushUserOutbox} from "./src/lib/pwa/outbox-sync";
     export {listOutbox} from "./src/lib/pwa/outbox";
@@ -93,7 +93,7 @@ after(async () => {
   assert.equal(channels.size, 0)
 })
 
-async function mount(t: TestContext, name: string, enabled = true) {
+async function mount(t: TestContext, name: string, enabled = true, mode = "ok") {
   const calls: string[] = [],
     saved: unknown[][] = []
   let delivery: Promise<unknown> | undefined
@@ -109,8 +109,8 @@ async function mount(t: TestContext, name: string, enabled = true) {
     suggested: [] as (string | null)[],
     keys: [] as string[],
     created: new Map<string, string>(),
-    hints: { priority: "高" } as Record<string, string>,
-    mode: "ok",
+    hints: { priority: "高" } as Record<string, string | boolean>,
+    mode,
     release: () => {},
     async fetch(path: string, owner: string, init: RequestInit) {
       assert.equal(owner, f.owner)
@@ -151,6 +151,22 @@ async function mount(t: TestContext, name: string, enabled = true) {
           f.release = resolve
         })
       if (f.mode === "failed") throw Error("private-error")
+      if (body.action === "usage") {
+        assert.deepEqual(body, { action: "usage" })
+        const count = f.mode === "empty" ? 0 : 7
+        const totals = { count, input_bytes: count * 5, output_bytes: count, elapsed_ms: count }
+        return {
+          day: "2026-12-30",
+          since: "2026-12-01",
+          reset: new Date(Date.now() + 60000).toISOString(),
+          items: ["context", "embedding", "quality", "parse", "summary", "suggest", "request"].map((kind) => ({
+            kind,
+            limit: kind === "summary" ? 5 : 1000,
+            today: totals,
+            last30: { ...totals, count: count * 2 },
+          })),
+        }
+      }
       if (body.action === "parse") return f.hints
       return {
         items:
@@ -160,6 +176,7 @@ async function mount(t: TestContext, name: string, enabled = true) {
               ? ["確認済みの抜粋"]
               : [{ id: "3", title: "資料を直す", reason: "今日が期限" }],
         stamp: "test-stamp",
+        usage_limited: f.mode === "limited",
       }
     },
     async save(...args: unknown[][]) {
@@ -524,4 +541,94 @@ test("one-line refresh discards inferred projects while preserving manual fields
   assert.equal(value("タイトル"), "変更")
   assert.notEqual(value("プロジェクト"), "2")
   assert.equal(can("タスクを追加"), false)
+})
+
+for (const mode of ["ok", "empty", "pending", "failed", "offline", "owner", "lock"]) {
+  test("daily usage settings " + mode, async (t) => {
+    const { box, f, calls, click, render, connect } = await mount(t, "UsageSettings", false, mode)
+    if (mode === "pending") {
+      assert.match(box.textContent!, /確認中|取得中|読み込/)
+      await act(async () => f.release())
+    }
+    if (mode === "failed") {
+      assert.match(box.textContent!, /できません/)
+      assert.doesNotMatch(box.textContent!, /private-error/)
+      f.mode = "ok"
+      await click("再読み込み")
+    }
+    assert.match(box.textContent!, /今日/)
+    assert.match(box.textContent!, /30日/)
+    if (mode === "empty") {
+      assert.match(box.textContent!, /利用はありません/)
+      return
+    }
+    for (const label of ["文脈パック", "埋め込み", "品質", "一行入力", "要約", "提案", "依頼"])
+      assert.ok(box.textContent!.includes(label))
+    assert.match(box.textContent!, /7回/)
+    assert.match(box.textContent!, /14回/)
+    assert.match(box.textContent!, /今日の上限に達したため簡易版で動いています/)
+    assert.ok(calls.every((x) => x === "usage"))
+    if (mode === "offline") {
+      await connect(false)
+      assert.match(box.textContent!, /オフライン/)
+      assert.doesNotMatch(box.textContent!, /14回/)
+      await connect(true)
+      assert.match(box.textContent!, /14回/)
+    }
+    if (mode === "owner") {
+      f.owner = "other"
+      f.mode = "empty"
+      await render()
+      assert.doesNotMatch(box.textContent!, /14回/)
+    }
+    if (mode === "lock") {
+      await act(async () => {
+        win.document.body.setAttribute("data-lock-covered", "true")
+        await new Promise((resolve) => setTimeout(resolve, 5))
+      })
+      assert.doesNotMatch(box.textContent!, /14回/)
+      await act(async () => {
+        win.document.body.removeAttribute("data-lock-covered")
+        await new Promise((resolve) => setTimeout(resolve, 5))
+      })
+    }
+  })
+}
+
+test("daily usage warns on simplified suggestions and keeps manual editing available", async (t) => {
+  const { f, box, input, click, saved } = await reviewLine(t)
+  f.hints = { usage_limited: true }
+  await click("AIで候補を補う")
+  assert.match(box.textContent!, /今日の上限に達したため簡易版で動いています/)
+  await input("優先度", "中")
+  await click("タスクを追加")
+  assert.equal(saved.length, 1)
+  f.mode = "limited"
+  await click("次のタスクを提案")
+  assert.match(box.textContent!, /今日の上限に達したため簡易版で動いています/)
+  assert.match(box.textContent!, /資料を直す/)
+})
+
+test("daily usage refreshes at the server reset even while the settings panel stays open", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.parse("2026-12-30T14:59:00Z") })
+  const { box, calls, f } = await mount(t, "UsageSettings", false)
+  assert.match(box.textContent!, /14回/)
+  f.mode = "empty"
+  await act(async () => t.mock.timers.tick(59999))
+  assert.equal(calls.length, 1)
+  await act(async () => t.mock.timers.tick(1))
+  assert.deepEqual(calls, ["usage", "usage"])
+  assert.match(box.textContent!, /利用はありません/)
+  assert.doesNotMatch(box.textContent!, /14回/)
+})
+
+test("daily usage rejects a late response after the active user changes", async (t) => {
+  const { box, f, render } = await mount(t, "UsageSettings", false, "pending")
+  f.owner = "other"
+  f.mode = "empty"
+  await render()
+  assert.match(box.textContent!, /利用はありません/)
+  f.mode = "ok"
+  await act(async () => f.release())
+  assert.doesNotMatch(box.textContent!, /14回/)
 })
