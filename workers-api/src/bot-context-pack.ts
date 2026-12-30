@@ -1,4 +1,4 @@
-import { bytes, reserveUsage, reserveChecked, skipInference, finishUsage, limitNotice, type Meter } from "./ai-usage.ts";
+import { bytes, cancelPackUsage, reserveUsage, reserveChecked, skipInference, finishUsage, limitNotice, type Meter } from "./ai-usage.ts";
 import { passageReceipt, recordCheck } from "./draft-quality.ts";
 import { splitOvernightInstruction } from "../../shared/bot-overnight.ts";
 import { inspectReferenceLines, stripReferenceLines } from "../../shared/bot-references.ts";
@@ -303,12 +303,13 @@ export async function queryBotContextPack(client: Client, session: ConnectedBotS
   if (session.kind !== "bot" || !session.connectionId || !session.scopes.includes("context:read")
     || (input.bot_request_id && !session.scopes.includes("bot_requests:read"))) throw new AuthenticationError("Unauthorized");
   const plan=await preparePack(client, session.userId, session.subject, session.connectionId, contextPackSchema.parse(input), style, env, session.expiresAt, signal);
-  signal?.throwIfAborted();
   if (plan.dispatch && plan.embedUsage?.counter) {
     if (!session.dispatchEmbedding) throw new BotRequestError("target_unavailable");
-    const matches = await session.dispatchEmbedding(() => matchPack(plan));
+    const matches = await session.dispatchEmbedding(() => matchPack(plan), signal,
+      () => cancelPackUsage(client, plan.packUsage, plan.embedUsage));
     signal?.throwIfAborted();
     return deliverPack(client, plan, matches);
   }
+  signal?.throwIfAborted();
   return deliverPack(client,plan,await matchPack(plan));
 }

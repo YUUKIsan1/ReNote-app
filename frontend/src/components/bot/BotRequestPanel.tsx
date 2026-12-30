@@ -1,5 +1,6 @@
 "use client"
 
+import { tokyoDay } from "../../../../shared/task-line.ts"
 import { usageNotice } from "../../../../shared/ai-usage.ts"
 
 import { ActionLabel, RetryLabel } from "@/components/common/ActionFeedback"
@@ -29,7 +30,7 @@ import { BotAgentMenu, type BotAgentPickerControl } from "./BotAgentMenu"
 
 type SourceKind = "task" | "document"
 type Operation = "create_document_draft" | "set_task_status"
-type Saved = { usage_limited?: boolean; request: { id: string; state: string; source_href: string; result_href: string | null; expires_at?: string }; wake: WakeCode }
+type Saved = { usage_limited?: boolean; usage_day?: string; request: { id: string; state: string; source_href: string; result_href: string | null; expires_at?: string }; wake: WakeCode }
 type HistoryItem = ConversationTurn & { created_by_bot?: boolean }
 type HistoryPage = { requests: HistoryItem[]; truncated: boolean; latest_draft_href?: string | null }
 
@@ -200,7 +201,7 @@ export function BotRequestComposer({ referenceSelection, active = true, agentPic
   </>
 }
 
-function BotRequestForm({ referenceSelection, active = true, agentPicker, historyInList = false, initialPreferences, onPreferencesChange, embedded = false, reissue, replyToRequestId, replyConnectionId, replyAttachment, otherPending = false, onPreviewTitle, onChangeSource, owner, sourceKind, sourceId, status, instruction, initialOperationId, onBusyChange, onInstructionChange, onClose, onSaved }: { referenceSelection: ReferenceSelection; active?: boolean; agentPicker?: BotAgentPickerControl; historyInList?: boolean; onChangeSource?: () => void; initialPreferences?: BotRequestPreferences; onPreferencesChange?: (value: BotRequestPreferences) => void; embedded?: boolean; reissue?: ConversationTurn; replyToRequestId?: string; replyConnectionId?: string; replyAttachment?: ConversationTurn["source_attachment"]; otherPending?: boolean; onPreviewTitle?: (kind: SourceKind, id: string, title: string) => void; owner: string; sourceKind: SourceKind; sourceId: string; status?: string; instruction: string; initialOperationId?: string; onBusyChange?: (busy: boolean) => void; onInstructionChange: (text: string) => void; onClose: () => void; onSaved: (limited: boolean) => void }) {
+function BotRequestForm({ referenceSelection, active = true, agentPicker, historyInList = false, initialPreferences, onPreferencesChange, embedded = false, reissue, replyToRequestId, replyConnectionId, replyAttachment, otherPending = false, onPreviewTitle, onChangeSource, owner, sourceKind, sourceId, status, instruction, initialOperationId, onBusyChange, onInstructionChange, onClose, onSaved }: { referenceSelection: ReferenceSelection; active?: boolean; agentPicker?: BotAgentPickerControl; historyInList?: boolean; onChangeSource?: () => void; initialPreferences?: BotRequestPreferences; onPreferencesChange?: (value: BotRequestPreferences) => void; embedded?: boolean; reissue?: ConversationTurn; replyToRequestId?: string; replyConnectionId?: string; replyAttachment?: ConversationTurn["source_attachment"]; otherPending?: boolean; onPreviewTitle?: (kind: SourceKind, id: string, title: string) => void; owner: string; sourceKind: SourceKind; sourceId: string; status?: string; instruction: string; initialOperationId?: string; onBusyChange?: (busy: boolean) => void; onInstructionChange: (text: string) => void; onClose: () => void; onSaved: (limitedDay: string | null) => void }) {
   const sourceState = useContext(BotRequestSourceStateContext)
   const [previewRevision, setPreviewRevision] = useState(sourceState.revision)
   const sourceReady = !sourceState.blockedReason && previewRevision === sourceState.revision
@@ -364,6 +365,7 @@ function BotRequestForm({ referenceSelection, active = true, agentPicker, histor
           // A browser request stays explicitly connection-scoped when the shared MCP route cannot change.
         }
       }
+      const submittedDay = tokyoDay()
       const result = await apiFetchForOwner<Saved>("/api/v1/bot/requests", owner, {
         method: "POST",
         body: JSON.stringify({
@@ -384,8 +386,9 @@ function BotRequestForm({ referenceSelection, active = true, agentPicker, histor
         }),
       })
       if (!replyToRequestId && !reissue) rememberBotChoice(owner, connection.id, rememberedRoute)
-      setSaved(result)
-      onSaved(result.usage_limited === true)
+      const limitedDay = result.usage_limited ? result.usage_day ?? submittedDay : null
+      setSaved({ ...result, usage_day: limitedDay ?? undefined })
+      onSaved(limitedDay)
     } catch (cause) {
       const failure = requestFailure(cause)
       setError(failure)
@@ -426,7 +429,7 @@ function BotRequestForm({ referenceSelection, active = true, agentPicker, histor
       ) : saved ? (
         <div className="mt-4 space-y-3">
           <p role="status" className="text-sm text-text-primary">依頼を保存しました。{historyInList ? "結果は「履歴一覧」で確認できます。" : "結果は下の依頼の履歴で確認できます。"}</p>
-          {saved.usage_limited && <p className="text-sm leading-6 text-text-secondary">{usageNotice}</p>}
+          {saved.usage_day && <DailyLimitNotice key={saved.usage_day} day={saved.usage_day} />}
           {conversations && <p className="text-sm leading-6 text-text-secondary">{wakeMessage(saved.wake)}</p>}
           {/* Restore this block to show wake details and retry controls. */}
           <DeferredBotRequestUi>
@@ -595,14 +598,35 @@ function BotRequestForm({ referenceSelection, active = true, agentPicker, histor
   }
 }
 
+function DailyLimitNotice({ day }: { day: string }) {
+  const [expired, setExpired] = useState(false)
+  // Recheck on any history refresh even when a background tab suspended its timers.
+  const visible = !expired && day === tokyoDay()
+  useEffect(() => {
+    if (!visible) return
+    const expire = () => { if (day !== tokyoDay()) setExpired(true) }
+    const timer = setTimeout(expire, Math.max(0, Date.parse(day + "T15:00:00Z") - Date.now()))
+    window.addEventListener("pageshow", expire)
+    window.addEventListener("focus", expire)
+    document.addEventListener("visibilitychange", expire)
+    return () => {
+      clearTimeout(timer)
+      window.removeEventListener("pageshow", expire)
+      window.removeEventListener("focus", expire)
+      document.removeEventListener("visibilitychange", expire)
+    }
+  }, [day, visible])
+  return visible ? <p role="status" className="text-sm leading-6 text-text-secondary">{usageNotice}</p> : null
+}
+
 // A saved reply closes its form immediately. The owner of the history
 // retains only the notice while fresh rows replace the previous conversation.
 export function useHistoryLimit(owner: string) {
-  const [limitedOwner, setLimitedOwner] = useState<string | null>(null)
-  if (limitedOwner && limitedOwner !== owner) setLimitedOwner(null)
+  const [limit, setLimit] = useState<{ owner: string; day: string } | null>(null)
+  if (limit && limit.owner !== owner) setLimit(null)
   return {
-    saved: (limited: boolean) => setLimitedOwner(limited ? owner : null),
-    notice: limitedOwner === owner && <p role="status" className="text-sm leading-6 text-text-secondary">{usageNotice}</p>,
+    saved: (day: string | null) => setLimit(day ? { owner, day } : null),
+    notice: limit?.owner === owner && <DailyLimitNotice key={limit.day} day={limit.day} />,
   }
 }
 
@@ -775,7 +799,7 @@ export function BotRequestHistory({ owner, sourceKind, sourceId, revision, onBus
 
 export function ConversationReply({ owner, sourceKind, sourceId, turn, onSaved, onBusyChange, onClose }: {
   owner: string; sourceKind: SourceKind; sourceId: string; turn: ConversationTurn
-  onSaved: (limited: boolean) => void; onBusyChange: (value: boolean) => void; onClose: () => void
+  onSaved: (limitedDay: string | null) => void; onBusyChange: (value: boolean) => void; onClose: () => void
 }) {
   const reissue = turn.connection_disconnected === true && turn.state === "pending"
   const correction = draftCorrection(turn)

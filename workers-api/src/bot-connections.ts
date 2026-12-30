@@ -29,7 +29,7 @@ export interface BotConnectionOptions { exclusive?: boolean }
 // Only a metered context lookup can settle the dispatch before the response.
 // The callback never handles a token or controls BEGIN/COMMIT itself.
 export type ConnectedBotSession = BotSession & {
-  dispatchEmbedding?: <T>(send: () => Promise<T>) => Promise<T>;
+  dispatchEmbedding?: <T>(send: () => Promise<T>, signal: AbortSignal | undefined, cancel: () => Promise<void>) => Promise<T>;
 };
 
 export async function useBotConnection<T>(client: Client, token: VerifiedBotToken, required: BotScope[],
@@ -65,12 +65,18 @@ export async function useBotConnection<T>(client: Client, token: VerifiedBotToke
     const session: ConnectedBotSession = await begin();
     inTransaction = true;
     if (!options.exclusive && required.includes("context:read")) {
-      session.dispatchEmbedding = async send => {
-        // From this commit onward the attempt counts even if its result is lost.
+      session.dispatchEmbedding = async (send, signal, cancel) => {
         if (!inTransaction || !session.dispatchEmbedding) throw DENIED();
         delete session.dispatchEmbedding;
         inTransaction = false;
+        signal?.throwIfAborted();
         await client.query("COMMIT");
+        // No asynchronous work between the final check and provider dispatch.
+        // A lost response after dispatch never triggers compensation.
+        if (signal?.aborted) {
+          await cancel();
+          signal.throwIfAborted();
+        }
         const result = await send();
         // Reacquire account locks, validate the complete grant and restore
         // transaction-local RLS settings before selecting or recording sources.

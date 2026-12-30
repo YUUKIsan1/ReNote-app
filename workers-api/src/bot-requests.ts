@@ -1,4 +1,4 @@
-import { bytes, reserveUsage, limitNotice, replayNotice, type UsageEnv } from "./ai-usage.ts";
+import { bytes, reserveUsage, requestNotice, replayNotice, type UsageEnv } from "./ai-usage.ts";
 import { attachChecks, recordChecks } from "./draft-quality.ts";
 import type { DraftCheck } from "../../shared/draft-quality.ts";
 import { botVisibility } from "./bot-visibility.ts";
@@ -131,7 +131,7 @@ export type BotRequestSummary = {
   operation: "create_document_draft" | "set_task_status"; state: "pending" | "completed" | "cancelled" | "expired";
   target_status: string | null; created_at: Date; expires_at: Date;
 };
-export type SavedBotRequest = BotRequestSummary & { usage_limited?:true; replayed: boolean; request_mode?: string; due_at?: Date | string | null };
+export type SavedBotRequest = BotRequestSummary & { usage_limited?:true; usage_deferred?:true; usage_day?:string; replayed: boolean; request_mode?: string; due_at?: Date | string | null };
 const SUMMARY = "id::text,source_kind,coalesce(source_task_id,source_document_id)::text AS source_id,operation,state,target_status,created_at,expires_at";
 const stamp = `'YYYY-MM-DD"T"HH24:MI:SS.US'`;
 
@@ -427,7 +427,7 @@ export async function saveOwnerBotRequest(client: Client, owner: { userId: strin
       const usage=owner.usage?.AI_USAGE_ENABLED==="true" ? await reserveUsage(client,owner.usage,userId,"request",
         bytes(instruction)+bytes(snapshot??""),{start:started,output:bytes(JSON.stringify(result.rows[0]))}) : undefined;
       await client.query("RELEASE SAVEPOINT bot_request_insert");
-      return { ...result.rows[0], ...limitNotice(usage), replayed: false } as SavedBotRequest;
+      return { ...result.rows[0], ...requestNotice(usage), replayed: false } as SavedBotRequest;
     } catch (error) {
       await client.query("ROLLBACK TO SAVEPOINT bot_request_insert");
       await client.query("RELEASE SAVEPOINT bot_request_insert");

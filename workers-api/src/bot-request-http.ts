@@ -291,7 +291,7 @@ export async function handleBotRequests(request: Request, env: Env, fetchImpl: t
           wake = "unknown";
         }
       }
-      return json({ request: publicRequest(saved), wake, replayed, ...(saved.usage_limited ? {usage_limited:true} : {}) });
+      return json({ request: publicRequest(saved), wake, replayed, ...(saved.usage_limited ? {usage_limited:true,usage_day:saved.usage_day} : saved.usage_deferred ? {usage_deferred:true} : {}) });
     });
   } catch (error) {
     if (error instanceof BotRequestError) return requestError(error);

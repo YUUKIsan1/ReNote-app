@@ -114,7 +114,7 @@ function sessionFor(owner: "a" | "b") {
   }
 }
 
-async function mount(element: unknown, { usageLimited = false, checkReply = false, holdSave = false, holdCancel = false, holdOwnerA = false, rejectBinding = false, bindingNetworkError = false, bindingError = null as {status:number;code:string} | null, holdBinding = false, pendingElsewhere = "", revealHistoryOnSave = false, assigneesAvailable = true, previewStatus = 200, previewCode = "unavailable", historyStatus = 200, previewBytes = 0, taskBodySupported = true, previewConnections = undefined as Record<string, unknown>[] | undefined, previewConnectionsByOwner = undefined as Record<string, Record<string, unknown>[]> | undefined, savedWake = "reserved", saveError = undefined as { status: number; code: string; message: string } | undefined } = {}) {
+async function mount(element: unknown, { usageLimited = false, usageDay = undefined as string | undefined, checkReply = false, holdSave = false, holdCancel = false, holdOwnerA = false, rejectBinding = false, bindingNetworkError = false, bindingError = null as {status:number;code:string} | null, holdBinding = false, pendingElsewhere = "", revealHistoryOnSave = false, assigneesAvailable = true, previewStatus = 200, previewCode = "unavailable", historyStatus = 200, previewBytes = 0, taskBodySupported = true, previewConnections = undefined as Record<string, unknown>[] | undefined, previewConnectionsByOwner = undefined as Record<string, Record<string, unknown>[]> | undefined, savedWake = "reserved", saveError = undefined as { status: number; code: string; message: string } | undefined } = {}) {
   win.sessionStorage.clear()
   const calls: { path: string; search: string; auth: string; method: string; body: string }[] = []
   const held: Array<() => void> = []
@@ -177,7 +177,7 @@ async function mount(element: unknown, { usageLimited = false, checkReply = fals
       if (saveError) return new Response(JSON.stringify({ error: { code: saveError.code, message: saveError.message } }), { status: saveError.status, headers: { "content-type": "application/json" } })
       if (pendingElsewhere) return new Response(JSON.stringify({ error: { code: "pending_request_exists", message: "この接続には未処理の依頼があります。", details: { source_href: pendingElsewhere } } }), { status: 409, headers: { "content-type": "application/json" } })
       globalThis.__botHistoryReady = true
-      const result = { ...(usageLimited ? {usage_limited:true} : {}), request: { id: requestId, state: "pending", source_href: "/tasks/1", result_href: null }, wake: savedWake, replayed: false }
+      const result = { ...(usageLimited ? {usage_limited:true, usage_day:usageDay} : {}), request: { id: requestId, state: "pending", source_href: "/tasks/1", result_href: null }, wake: savedWake, replayed: false }
       return holdSave ? new Promise(resolve => heldSaves.push(() => resolve(json(result)))) : json(result)
     }
     if (path === "/api/v1/bot/requests/assignees" && method === "PUT") {
@@ -1686,8 +1686,13 @@ for (const mode of ["none","title","body","unknown","expand","normal","refresh",
   }
 })
 
-for (const mode of ["続けて依頼する", "注意点を添えてやり直しを依頼", "出し直す", "旧履歴から出し直す"]) {
-  test("利用上限の通知は履歴の再取得後も本人だけに残る " + mode, async t => {
+const midnightJst = Date.parse("2026-12-30T15:00:00Z")
+for (const [mode,change] of [
+  ["続けて依頼する","利用者"], ["注意点を添えてやり直しを依頼","利用者"], ["出し直す","利用者"], ["旧履歴から出し直す","利用者"],
+  ["続けて依頼する","午前0時"], ["注意点を添えてやり直しを依頼","画面復帰"], ["出し直す","翌日再取得"],
+]) {
+  test("利用上限の通知は履歴の再取得後も本人だけに残る " + mode + change, async t => {
+    if (change !== "利用者") t.mock.timers.enable({apis:["Date","setTimeout"], now:midnightJst-1000})
     const reissue = mode.includes("出し直す")
     const threaded = !mode.startsWith("旧")
     const chosen = "22222222-2222-4222-8222-222222222222"
@@ -1702,7 +1707,7 @@ for (const mode of ["続けて依頼する", "注意点を添えてやり直し�
     globalThis.__botTaskHistoryPage = {requests:[row],truncated:false}
     globalThis.__botHistoryPatch = row
     const ui=await mount(createElement(BotRequestPanel,{sourceKind:"task",sourceId:"1"}),{
-      checkReply:!reissue, usageLimited:true, previewConnections:[{id:chosen, client_name:"候補", can_draft:true}],
+      checkReply:!reissue, usageLimited:true, usageDay:change==="利用者"?undefined:"2026-12-30", previewConnections:[{id:chosen, client_name:"候補", can_draft:true}],
     })
     const notice=/今日の上限に達したため簡易版で動いています/
     try {
@@ -1724,7 +1729,13 @@ for (const mode of ["続けて依頼する", "注意点を添えてやり直し�
       await ui.click(threaded ? "履歴を再取得" : "状態を再確認")
       assert.match(visibleText(ui.container),notice)
       assert.equal(ui.calls.filter(c=>c.method==="POST" && c.path==="/api/v1/bot/requests").length,1)
-      await ui.switchToB()
+      if (change === "利用者") await ui.switchToB()
+      else if (change === "午前0時") await act(async()=>t.mock.timers.tick(1000))
+      else {
+        t.mock.timers.setTime(midnightJst)
+        if (change === "画面復帰") await act(async()=>{window.dispatchEvent(new win.Event("pageshow"))})
+        else await ui.click("履歴を再取得")
+      }
       assert.doesNotMatch(ui.container.textContent??"",notice)
     } finally {
       await ui.close()
@@ -1734,3 +1745,21 @@ for (const mode of ["続けて依頼する", "注意点を添えてやり直し�
     }
   })
 }
+
+for (const late of [false,true]) test("利用上限の通知は新規依頼の日付を越えて表示しない 遅延=" + late, async t => {
+  t.mock.timers.enable({apis:["Date","setTimeout"], now:midnightJst-1000})
+  const ui = await mount(createElement(BotRequestPanel, {sourceKind:"task",sourceId:"1"}), {
+    holdSave:late, usageLimited:true, usageDay:"2026-12-30",
+  })
+  try {
+    await ui.click("Botに頼む")
+    await enterInstruction(ui.container)
+    await ui.click("この内容でBotに依頼する")
+    if (!late) assert.match(visibleText(ui.container),/今日の上限/)
+    t.mock.timers.setTime(midnightJst)
+    if (late) await ui.releaseSave()
+    else await act(async()=>{document.dispatchEvent(new win.Event("visibilitychange"))})
+    assert.match(visibleText(ui.container),/依頼を保存しました/)
+    assert.doesNotMatch(visibleText(ui.container),/今日の上限/)
+  } finally {await ui.close()}
+})

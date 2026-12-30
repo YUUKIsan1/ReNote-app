@@ -1018,7 +1018,7 @@ test("semantic receipts combine the delivered page and pack without tracking a l
   assert.equal(links.filter(r=>r.parent_kind==="memo"&&r.parent_id===extra).length,1);
 });
 
-async function qualityFixture(t, {enabled=true, install=true, pack=true,link=false,memo=false,redo=false,missing="",instruction="必須語：旅費\n見出しを付ける。",body="旅費を公開",change="前稿の「据え置き」を変更しない"}={}) {
+async function qualityFixture(t, {createRequest,enabled=true, install=true, pack=true,link=false,memo=false,redo=false,missing="",instruction="必須語：旅費\n見出しを付ける。",body="旅費を公開",change="前稿の「据え置き」を変更しない"}={}) {
   const f=await semanticFixture(t);
   const {c,owner,page,task,project}=f;
   await c.query(`GRANT INSERT(user_id,project_id,title,excerpt,source_task_id,document_type,document_kind,post_format,publication_status,generated_at,created_at,updated_at)
@@ -1040,7 +1040,7 @@ async function qualityFixture(t, {enabled=true, install=true, pack=true,link=fal
   await f.save({style_document_id:note});
   const memoId=memo?await seedMemo(c,owner.id,{projectId:project,text:"旅費の原本"}):null;
   if (missing) await c.query("UPDATE tasks SET objective='旅費' WHERE id=$1",[task]);
-  let request=await f.create(task,{instruction,...(link?{reference_document_ids:[page]}:{})});
+  let request=createRequest?await createRequest(f,instruction):await f.create(task,{instruction,...(link?{reference_document_ids:[page]}:{})});
   let previous;
   if (redo) {
     previous=await completeDraft(f,request.id,"旅費は据え置き");
@@ -2106,4 +2106,142 @@ test("daily usage MCP keeps only dispatched embeddings across receipt and respon
     await assert.rejects(f.read(input,changed),/Unauthorized/);
     assert.equal((await total()).count,3);
   } finally {peer.release()}
+});
+
+test("daily usage MCP cancellation while committing restores only the unsent reservations",{skip:!READY},async t=>{
+  const f=await semanticFixture(t);
+  await f.c.query(file("add-draft-quality-production.sql"));
+  const usage=await installUsage(f),env={...f.env,...cap({embedding:2})};
+  await f.read(undefined,env);
+  const before=await usage();
+  const controller=new AbortController();
+  const query=f.c.query;
+  let committed=false;
+  f.c.query=async function(sql,...args) {
+    const result=await query.call(this,sql,...args);
+    if(sql==="COMMIT" && !committed) {
+      committed=true;
+      controller.abort();
+    }
+    return result;
+  };
+  try {
+    await assert.rejects(f.as(()=>useBotConnection(f.c,f.token,f.token.scopes,(actor,db)=>
+      queryBotContextPack(db,actor,contextPackSchema.parse({scope:{task_id:f.task},query:"旅費"}),true,env,controller.signal))));
+  } finally { f.c.query=query; }
+  assert.ok(committed);
+  assert.equal(f.inputs.length,1);
+  const after=await usage();
+  for(const kind of ["context","embedding"]) assert.deepEqual(byKind(after,kind).today,byKind(before,kind).today);
+  assert.equal((await f.read(undefined,env)).usage_limited,undefined);
+  assert.equal((await f.read(undefined,env)).usage_limited,true);
+  assert.equal(f.inputs.length,2);
+});
+
+test("daily usage pending request defers inference until its count commits without blocking delivery or counting replays",{skip:!READY},async t=>{
+  const {collectUsage}=await import("../src/ai-usage.ts");
+  let state;
+  const f=await qualityFixture(t,{createRequest:async (fixture,instruction)=>{
+    const usage=await installUsage(fixture);
+    const env={...fixture.env,...cap({request:1}),BOT_DRAFT_CHECKS_ENABLED:"true"};
+    const pending=[];
+    const scope=collectUsage({...env,HYPERDRIVE_WRITER:{connectionString:"mock"}},
+      {waitUntil:p=>pending.push(p)},async(_,run)=>fixture.as(()=>run(fixture.c)));
+    const args={client_operation_id:crypto.randomUUID(),instruction};
+    const create=()=>fixture.create(fixture.task,args,scope.env);
+    const saved=await duringReservation(fixture,"request",async()=>{},create,125);
+    assert.equal(saved.replayed,false);
+    assert.equal(saved.usage_limited,undefined);
+    const read=()=>fixture.read({bot_request_id:saved.id},env);
+    const pack=await read();
+    state={usage,scope,pending,create,saved,pack,replay:await create()};
+    return saved;
+  }});
+  const {usage,scope,create,pending,saved,pack,replay}=state;
+  await f.run({...f.env,...cap({request:1})});
+  assert.ok(pack.items.some(item=>item.id===f.task));
+  assert.deepEqual([f.inputs.length,f.sent.length],[0,0]);
+  assert.equal((await f.inbox()).items.required,"ok");
+  assert.equal((await f.inbox()).usage_limited,undefined);
+  assert.ok(replay.replayed);
+  for(const row of [saved,replay,pack]){
+    assert.equal(row.usage_deferred,true);
+    assert.equal(row.usage_limited,undefined);
+  }
+  scope.flush();scope.flush();
+  await Promise.all(pending);
+  const again=await create();
+  assert.ok(again.replayed);
+  assert.equal(again.usage_limited,true);
+  assert.equal(again.usage_deferred,undefined);
+  assert.equal(again.usage_day,(await usage()).day);
+  assert.equal(byKind(await usage(),"request").today.count,1);
+  assert.equal(f.inputs.length,0);
+});
+
+test("daily usage pending request switches from temporary to actual limit and permits unrelated tasks",{skip:!READY},async t=>{
+  const f=await semanticFixture(t);
+  await f.c.query(file("add-draft-quality-production.sql"));
+  const usage=await installUsage(f);
+  const {collectUsage}=await import("../src/ai-usage.ts");
+  const env={...f.env,...cap({request:1})};
+  const pending=[];
+  const scope=collectUsage({...env,HYPERDRIVE_WRITER:{connectionString:"mock"}},
+    {waitUntil:p=>pending.push(p)},async(_,run)=>f.as(()=>run(f.c)));
+  const request=await duringReservation(f,"request",async()=>{},()=>f.create(f.task,{instruction:"旅費"},scope.env),125);
+  const read=()=>f.read({bot_request_id:request.id},env);
+  const temporary=await read();
+  assert.equal(f.inputs.length,0);
+  assert.equal(temporary.usage_deferred,true);
+  assert.equal(temporary.usage_limited,undefined);
+  await f.read(undefined,env);
+  assert.equal(f.inputs.length,1);
+  scope.flush();await Promise.all(pending);
+  const limited=await read();
+  assert.equal(limited.usage_limited,true);
+  assert.equal(limited.usage_deferred,undefined);
+  assert.equal(f.inputs.length,1);
+  const under=await f.read({bot_request_id:request.id},{...env,...cap({request:2})});
+  assert.equal(under.usage_deferred,undefined);
+  assert.equal(under.usage_limited,undefined);
+  assert.equal(f.inputs.length,2);
+  assert.equal(byKind(await usage(),"request").today.count,1);
+});
+
+test("daily usage pending request survives a lost flush, remains owner-only and drains once on a later report",{skip:!READY},async t=>{
+  const f=await semanticFixture(t);
+  await f.c.query(file("add-draft-quality-production.sql"));
+  const usage=await installUsage(f);
+  const {collectUsage}=await import("../src/ai-usage.ts");
+  const background=[];
+  const scope=()=>collectUsage({...cap({request:5}),HYPERDRIVE_WRITER:{connectionString:"mock"}},
+    {waitUntil:p=>background.push(p)},async(_,run)=>f.as(()=>run(f.c)));
+  const lost=scope();
+  await duringReservation(f,"request",async()=>{},()=>f.create(f.task,{instruction:"会議の準備"},lost.env),125);
+  const other=scope();
+  assert.equal(byKind(await usage({...f.session,subject:f.other.subject},other.env),"request").today.count,0);
+  other.flush();
+  await Promise.all(background);
+  const stored=()=>f.c.query("SELECT calls::int,input_bytes::int FROM ai_usage_request_pending WHERE user_id=$1",[f.owner.id]);
+  const staged=(await stored()).rows[0];
+  assert.equal(staged.calls,1);
+  assert.ok(staged.input_bytes>0);
+  const retry=scope();
+  await usage(f.session,retry.env);
+  retry.flush();
+  await Promise.all(background);
+  assert.deepEqual((await stored()).rows,[{calls:0,input_bytes:0}]);
+  lost.flush();
+  await Promise.all(background);
+  const confirmed=byKind(await usage(),"request").today;
+  assert.equal(confirmed.count,1);
+  assert.equal(confirmed.input_bytes,staged.input_bytes);
+  const late=scope();
+  await duringReservation(f,"request",async()=>{},()=>f.create(f.task,{request_mode:"overnight"},late.env),125);
+  assert.equal((await stored()).rows[0].calls,1);
+  await deleteAccount(f.c,f.owner.subject);
+  late.flush();
+  await Promise.all(background);
+  assert.equal((await stored()).rowCount,0);
+  assert.equal((await f.c.query("SELECT FROM ai_usage_daily WHERE user_id=$1",[f.owner.id])).rowCount,0);
 });

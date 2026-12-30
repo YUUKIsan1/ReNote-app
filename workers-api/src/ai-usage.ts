@@ -43,6 +43,17 @@ export function usageWindow(now = Date.now()) {
 export async function usageReport(c: Client, owner: string, env: UsageEnv): Promise<UsageReport> {
   const window = usageWindow();
   const cap = limits(env, owner);
+  // A worker may have stopped between saving a request and flushing its
+  // aggregates. An owner report can resume those batches, including yesterday's.
+  const queue = pending.get(env);
+  if (queue) {
+    const batches = await optional(c, async () => (await c.query(
+      `SELECT day::text, current_setting('renote.bot_subject',true) AS subject
+         FROM ai_usage_request_pending WHERE user_id=$1 AND day BETWEEN $2 AND $3 AND calls>0 ORDER BY day`,
+      [owner, window.since, window.day],
+    )).rows);
+    for (const row of batches ?? []) enqueueMerge(queue, owner, row.day, row.subject);
+  }
   const { rows } = await c.query(
     `SELECT kind, day=$2::date AS today, sum(calls) AS calls, sum(input_bytes) AS input_bytes,
     sum(output_bytes) AS output_bytes, sum(elapsed_ms) AS elapsed_ms
@@ -83,8 +94,8 @@ async function optional<T>(c: Client, run: () => Promise<T>, busy?: T, retry = f
   }
 }
 
-type Counter = { deferredInput?: number; owner: string; subject: string; kind: UsageKind; day: string };
-type Completion = Counter & { output: number; elapsed: number };
+type Counter = { reservedInput?: number; deferredInput?: number; owner: string; subject: string; kind: UsageKind; day: string };
+type Completion = Counter & { mergeRequests?: boolean; output: number; elapsed: number };
 export type Meter = { limited: boolean; day: string; reset: string; counter?: Counter; start: number; busy?: boolean };
 const pending = new WeakMap<UsageEnv, Completion[]>();
 
@@ -107,7 +118,7 @@ export function collectUsage(env: Env, ctx?: { waitUntil(p: Promise<unknown>): v
             try {
               await c.query("SET LOCAL renote.bot_request_actor='browser'");
               await c.query(
-                queue.some((row) => row.deferredInput !== undefined)
+                queue.some((row) => row.mergeRequests || row.deferredInput !== undefined)
                   ? "SET LOCAL lock_timeout='2s'; SET LOCAL statement_timeout='3s'"
                   : "SET LOCAL lock_timeout='50ms'; SET LOCAL statement_timeout='500ms'",
               );
@@ -128,7 +139,69 @@ export function collectUsage(env: Env, ctx?: { waitUntil(p: Promise<unknown>): v
   };
 }
 
+function enqueueMerge(queue: Completion[], owner: string, day: string, subject: string) {
+  if (!queue.some(row => row.mergeRequests && row.owner === owner && row.day === day)) {
+    queue.push({ owner, day, subject, kind: "request", mergeRequests: true, output: 0, elapsed: 0 });
+  }
+}
+
+// Never wait for the ordinary request row while holding the pending row.
+// Concurrent flushes consume the same day's pending totals at most once.
+async function mergeRequests(c: Client, row: Counter) {
+  const args = [row.owner, row.day];
+  await c.query("SELECT FROM ai_usage_daily WHERE user_id=$1 AND day=$2 AND kind='request' FOR UPDATE", args);
+  await c.query(
+    `WITH batch AS (
+       SELECT * FROM ai_usage_request_pending WHERE user_id=$1 AND day=$2 AND calls>0 FOR UPDATE
+     ), moved AS (
+       INSERT INTO ai_usage_daily AS d(user_id,day,kind,calls,input_bytes,output_bytes,elapsed_ms)
+       SELECT user_id,day,kind,calls,input_bytes,output_bytes,elapsed_ms FROM batch
+       ON CONFLICT (user_id,day,kind) DO UPDATE SET calls=d.calls+excluded.calls,
+         input_bytes=d.input_bytes+excluded.input_bytes,output_bytes=d.output_bytes+excluded.output_bytes,
+         elapsed_ms=d.elapsed_ms+excluded.elapsed_ms RETURNING user_id,day
+     )
+     UPDATE ai_usage_request_pending p SET calls=0,input_bytes=0,output_bytes=0,elapsed_ms=0
+       FROM moved m WHERE p.user_id=m.user_id AND p.day=m.day`,
+    args,
+  );
+}
+
+async function deferRequest(c: Client, env: UsageEnv, row: Counter, input: number, output: number, elapsed: number) {
+  const staged = await optional(c, async () => {
+    await c.query(
+      `INSERT INTO ai_usage_request_pending AS p(user_id,day,kind,calls,input_bytes,output_bytes,elapsed_ms)
+         VALUES ($1,$2,'request',1,$3,$4,$5)
+       ON CONFLICT (user_id,day,kind) DO UPDATE SET calls=p.calls+1,input_bytes=p.input_bytes+excluded.input_bytes,
+         output_bytes=p.output_bytes+excluded.output_bytes,elapsed_ms=p.elapsed_ms+excluded.elapsed_ms`,
+      [row.owner, row.day, input, output, elapsed],
+    );
+    return true;
+  });
+  if (staged) {
+    const queue = pending.get(env);
+    if (queue) enqueueMerge(queue, row.owner, row.day, row.subject);
+    else await optional(c, () => mergeRequests(c, row));
+  }
+  return staged;
+}
+
+// Read the confirmed and pending totals in one snapshot. An interrupted
+// background flush can be picked up by another request, even on another worker.
+async function requestState(c: Client, env: UsageEnv, owner: string, day: string, limit: number) {
+  const state = await optional(c, async () =>
+    (await c.query(
+      `SELECT current_setting('renote.bot_subject',true) AS subject,
+         EXISTS(SELECT FROM ai_usage_daily WHERE user_id=$1 AND day=$2 AND kind='request' AND calls>=$3) AS reached,
+         EXISTS(SELECT FROM ai_usage_request_pending WHERE user_id=$1 AND day=$2 AND calls>0) AS waiting`,
+      [owner, day, limit],
+    )).rows[0], { waiting: true });
+  const queue = pending.get(env);
+  if (queue && state?.waiting && state.subject) enqueueMerge(queue, owner, day, state.subject);
+  return { limited: limit === 0 || state?.reached === true, busy: state?.waiting === true };
+}
+
 async function update(c: Client, row: Completion) {
+  if (row.mergeRequests) return mergeRequests(c, row);
   // The timed-out increment was rolled back. Count only the fallback that
   // actually ran. A delayed completion must never recreate a deleted user.
   if (row.deferredInput !== undefined) {
@@ -206,11 +279,18 @@ export async function reserveUsage(
       // updated count, so the sender sees the same warning on the last slot.
       const limited =
         row.requests_limited || (kind === "request" ? Number(row.calls) >= cap.request : Number(row.calls) > cap[kind]);
-      return { limited, day, reset, start, counter: { owner, day, kind, subject: row.subject } };
+      return { limited, day, reset, start, counter: { owner, day, kind, subject: row.subject, reservedInput: input } };
     },
     { ...blocked, limited: false, busy: true },
   );
-  if (meter && !meter.busy) return meter;
+  if (meter && !meter.busy) {
+    if (options.related || kind === "request") {
+      const state = await requestState(c, env, owner, day, cap.request);
+      meter.limited ||= state.limited;
+      meter.busy = state.busy;
+    }
+    return meter;
+  }
   // A lock timeout is not evidence of a limit. A plain snapshot read can
   // still see committed totals. With an absent table, keep the old service.
   const snapshot = await optional(
@@ -231,7 +311,10 @@ export async function reserveUsage(
   if (!meter?.busy && !snapshot?.busy) return reached ? blocked : undefined;
   const fallback: Meter = { ...blocked, limited: reached, busy: true };
   if (soft && snapshot?.subject) {
-    fallback.counter = { owner, subject: snapshot.subject, day, kind, deferredInput: input };
+    const row = { owner, subject: snapshot.subject, day, kind };
+    if (kind === "request" && await deferRequest(c, env, row, input, options.output ?? 0, Math.max(0, Date.now() - start)))
+      return fallback;
+    fallback.counter = { ...row, deferredInput: input };
     if (options.output !== undefined) await finishUsage(c, env, fallback, options.output);
   }
   return fallback;
@@ -262,22 +345,39 @@ export async function reserveChecked(
   return valid ? meter : null;
 }
 
-// Replays are read-only, including when a response was lost at the cap.
+// The grant transaction has already committed. Undo only numerical increments
+// made by this attempt, even if the client disconnected in the meantime. RLS
+// still requires the same active owner. Never insert a row during compensation.
+export async function cancelPackUsage(c: Client, pack?: Meter, embedding?: Meter) {
+  const counters = [pack?.counter, embedding?.counter].filter((row): row is Counter => row?.reservedInput !== undefined);
+  if (!counters.length) return;
+  await c.query("BEGIN");
+  try {
+    await c.query("SET LOCAL statement_timeout='2s'; SET LOCAL renote.bot_request_actor='bot'");
+    await c.query("SELECT set_config('renote.bot_subject',$1,true)", [counters[0].subject]);
+    for (const row of counters) {
+      await c.query(
+        `UPDATE ai_usage_daily SET calls=calls-1,input_bytes=input_bytes-$4
+         WHERE user_id=$1 AND day=$2 AND kind=$3 AND calls>0 AND input_bytes>=$4`,
+        [row.owner, row.day, row.kind, row.reservedInput],
+      );
+    }
+    await c.query("COMMIT");
+  } catch (error) {
+    await c.query("ROLLBACK");
+    throw error;
+  }
+}
+
+// Replays can finish pending work but never count the insertion again.
 export async function replayNotice(c: Client, env: UsageEnv | undefined, owner: string) {
   if (env?.AI_USAGE_ENABLED !== "true") return {};
-  const { request } = limits(env, owner);
-  const reached =
-    request === 0 ||
-    (await optional(
-      c,
-      async () =>
-        !!(
-          await c.query("SELECT FROM ai_usage_daily WHERE user_id=$1 AND day=$2 AND kind='request' AND calls>=$3", [
-            owner,
-            usageWindow().day,
-            request,
-          ])
-        ).rowCount,
-    ));
-  return reached ? { usage_limited: true as const } : {};
+  const { day } = usageWindow();
+  const state = await requestState(c, env, owner, day, limits(env, owner).request);
+  return requestNotice({ ...state, day });
+}
+
+export function requestNotice(state?: Pick<Meter, "limited" | "busy" | "day">) {
+  if (state?.limited) return { usage_limited: true as const, usage_day: state.day };
+  return state?.busy ? { usage_deferred: true as const } : {};
 }
