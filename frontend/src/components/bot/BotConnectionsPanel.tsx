@@ -109,16 +109,24 @@ export function Connections({ owner }: { owner: string }) {
         credentials: "omit",
         signal: AbortSignal.timeout(15000),
       })
+      setNotice(
+        result.provider_cleanup_pending
+          ? "接続を解除しました。アクセスは拒否済みです。接続先の認証情報の削除は自動で再試行します。"
+          : "接続を解除しました。",
+      )
+      // 接続中が優先されるため、履歴が1件でもあれば接続中はすべて取得済み。
+      if (truncated && history.length === 0) {
+        setConnections(null)
+        setTruncated(false)
+        setLoading(true)
+        await load()
+        return
+      }
       setConnections(
         (current) =>
           current?.map((item) =>
             item.id === connection.id ? { ...item, status: "revoked" } : item,
           ) ?? null,
-      )
-      setNotice(
-        result.provider_cleanup_pending
-          ? "接続を解除しました。アクセスは拒否済みです。接続先の認証情報の削除は自動で再試行します。"
-          : "接続を解除しました。",
       )
     } catch (error) {
       if (

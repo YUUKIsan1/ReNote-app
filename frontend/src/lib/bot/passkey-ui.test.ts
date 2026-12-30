@@ -799,6 +799,77 @@ for (const sameClient of [true, false]) {
   })
 }
 
+function activeConnections(count: number) {
+  return Array.from({ length: count }, (_, i) => ({
+    ...connectionRow(String(i + 1).padStart(8, "0") + request.slice(8), "client-a"),
+    client_name: `接続先${i + 1}`,
+  }))
+}
+
+async function connectionsOverLimit(onRefresh?: () => Promise<void>) {
+  const rows = activeConnections(51)
+  const f = await fixture("connections", { connectionRows: rows.slice(0, 50), connectionsTruncated: true })
+  const api = f.f.api
+  f.f.api = async (...args) => {
+    const response = await api(...args)
+    if (!args[0].endsWith("/connections")) return response
+    await onRefresh?.()
+    // 先頭の1件を解除すると、接続中の残り50件が解除履歴より先に並ぶ。
+    return { connections: rows.slice(1), truncated: true }
+  }
+  return f
+}
+
+test("接続中が51件なら解除後に51件目を表示し、解除済みの接続を残さない", async () => {
+  const f = await connectionsOverLimit()
+  const names = () => [...f.container.querySelectorAll("article h3")].map(h => h.textContent)
+  try {
+    assert.equal(names().length, 50)
+    assert.equal(names().includes("接続先51"), false)
+    await f.click("接続を解除")
+    assert.equal(names().at(-1), "接続先51")
+    assert.equal(names().length, 50)
+    assert.equal(names().includes("接続先1"), false)
+    assert.match(f.container.textContent!, /最大50件/)
+    assert.equal(f.calls.filter(c => c.path.endsWith("/connections")).length, 2)
+    assert.equal(f.calls.filter(c => c.path.endsWith("/revoke")).length, 1)
+  } finally { await f.close() }
+})
+
+test("解除後の再取得中・失敗時は接続なしと表示せず、一覧だけを再試行する", async () => {
+  let fail!: () => void
+  const waiting = new Promise<void>((_, reject) => { fail = () => reject(new Error("Offline")) })
+  let attempts = 0
+  const f = await connectionsOverLimit(async () => {
+    if (++attempts === 1) await waiting
+  })
+  try {
+    await f.click("接続を解除")
+    assert.equal(attempts, 1)
+    assert.match(f.container.textContent!, /接続を解除しました/)
+    assert.match(f.container.textContent!, /Bot接続を確認しています/)
+    assert.doesNotMatch(f.container.textContent!, /接続しているBotはありません/)
+    await act(async () => fail())
+    assert.match(f.container.textContent!, /接続を解除しました/)
+    assert.match(f.container.textContent!, /Bot接続を取得できませんでした/)
+    assert.doesNotMatch(f.container.textContent!, /接続しているBotはありません|接続解除を確認できませんでした/)
+    await f.click("もう一度試す")
+    assert.equal(attempts, 2)
+    assert.match(f.container.textContent!, /接続先51/)
+    assert.doesNotMatch(f.container.textContent!, /Bot接続を取得できませんでした/)
+    assert.equal(f.calls.filter(c => c.path.endsWith("/revoke")).length, 1)
+  } finally { await f.close() }
+})
+
+test("接続中がちょうど50件で打ち切りがなければ解除後も再取得しない", async () => {
+  const f = await fixture("connections", { connectionRows: activeConnections(50) })
+  try {
+    await f.click("接続を解除")
+    assert.equal(f.container.querySelectorAll("article").length, 49)
+    assert.equal(f.calls.filter(c => c.path.endsWith("/connections")).length, 1)
+  } finally { await f.close() }
+})
+
 test("履歴が多い場合も表示中の接続件数と取得上限を混同しない", async () => {
   const f = await fixture("connections", { connectionsTruncated: true, connectionRows: [
     connectionRow(request, "client-a"),
@@ -813,6 +884,10 @@ test("履歴が多い場合も表示中の接続件数と取得上限を混同�
     await f.click("過去の接続")
     assert.equal(f.container.querySelectorAll("article").length, 50)
     assert.match(f.container.textContent!, /50件/)
+    await f.click("過去の接続")
+    await f.click("接続を解除")
+    assert.match(f.container.textContent!, /接続しているBotはありません/)
+    assert.equal(f.calls.filter(c => c.path.endsWith("/connections")).length, 1)
   } finally { await f.close() }
 })
 
