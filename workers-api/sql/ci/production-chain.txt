@@ -38,3 +38,4 @@ add-bot-context-pack-production.sql
 add-context-index-production.sql
 add-draft-quality-production.sql
 add-app-ai-production.sql
+add-ai-usage-production.sql
