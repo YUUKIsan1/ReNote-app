@@ -183,6 +183,7 @@ test("context packs exclude protected, foreign and out-of-scope data under a liv
   const otherTask = await seedTask(c, other.id, { title: "予算" });
   const separate = await seedProject(c, owner.id, "別のスペース");
   const ref = await seedDocument(c, owner.id, { projectId: separate, title: "添付した資料" });
+  await c.query("UPDATE documents SET excerpt='添付した資料の本文' WHERE id=$1", [ref]);
   const outside = await seedDocument(c, owner.id, { projectId: separate, title: "予算 OUTSIDE" });
   const closed = await seedDocument(c, owner.id, { projectId: project, title: "予算 CLOSED" });
   await c.query("UPDATE documents SET closed_at=now() WHERE id=$1", [closed]);
@@ -239,11 +240,115 @@ test("context packs exclude protected, foreign and out-of-scope data under a liv
   await assert.rejects(read(), {code:"target_unavailable"});
 });
 
+async function emptyDocumentFixture(t) {
+  const f = await contextFixture(t);
+  const { c, owner, project } = f;
+  const task = await seedTask(c, owner.id, { projectId: project, title: "予算" });
+  const document = async (body, { title = "予算の資料", updated = "2026-12-01T00:00:00Z" } = {}) => {
+    const id = await seedDocument(c, owner.id, { projectId: project, title });
+    await c.query("UPDATE documents SET excerpt=$2,updated_at=$3 WHERE id=$1", [id, body, updated]);
+    return id;
+  };
+  return { ...f, task, document };
+}
+
+test("context packs exclude empty and whitespace-only documents before applying limits", {skip:!READY}, async t => {
+  const f = await emptyDocumentFixture(t);
+  const { c, task, document } = f;
+  const filled = await document("予算は一万円", { title:"予算の本文あり" });
+  const whitespace = [];
+  for (let i=0; i<=0xffff; i++) {
+    const ch = String.fromCharCode(i);
+    if (ch === "\0") continue;
+    if (ch.trim() === "") whitespace.push(ch);
+  }
+  const bodies = ["", ...whitespace, whitespace.join("")];
+  const empty = [];
+  for (const body of bodies) empty.push(await document(body, { updated:"2026-12-10T00:00:00Z" }));
+
+  const linked = await document(" \n ", { title:"予算の空の下書き", updated:"2026-12-10T00:00:00Z" });
+  await c.query("UPDATE documents SET source_task_id=$2 WHERE id=$1", [linked, task]);
+  const args = { scope:{task_id:task}, query:"予算" };
+  const pack = await f.read({ ...args, limit:2 });
+  assert.deepEqual(pack.items.map(x => [x.kind,x.id]), [["task",task],["document",filled]]);
+  assert.equal(pack.truncated, false);
+  assert.equal(pack.budget.limit, 2);
+  assert.equal(pack.budget.max_chars, 6000);
+  assert.equal(pack.budget.used_chars, [..."予算"].length + [..."予算の本文あり"].length + [..."予算は一万円"].length);
+
+  const request = await f.create(task, { reference_document_ids:[empty[0],empty[1]] });
+  const requested = await f.read({ bot_request_id:request.id });
+  assert.deepEqual(requested.items.map(x => [x.kind,x.id]), [["task",task],["document",filled]]);
+  const browser = await f.as(() => queryBrowserContextPack(c, f.session, contextPackSchema.parse(args), true));
+  assert.deepEqual(browser.items, requested.items);
+
+  // Filling a previously empty document makes it eligible again.
+  await c.query("UPDATE documents SET excerpt='予算の追記' WHERE id=$1", [empty[0]]);
+  assert.ok((await f.read({...args,limit:3})).items.some(x => x.kind === "document" && x.id === empty[0]));
+  const limited = await f.read({...args,limit:2});
+  assert.equal(limited.items.length, 2);
+  assert.equal(limited.truncated, true);
+
+  await protectDoc(c, filled);
+  const hidden = await f.read(args);
+  assert.ok(!hidden.items.some(x => x.kind === "document" && x.id === filled));
+  assert.doesNotMatch(JSON.stringify(hidden), /予算の本文あり|private-fixture/);
+});
+
+test("context packs still return documents with a body as before", {skip:!READY}, async t => {
+  const f = await emptyDocumentFixture(t);
+  const matching = await f.document("前置き\n\n予算は一万円\n\n後書き", {title:"資料"});
+  const titleOnly = await f.document("本文には別の内容がある", {title:"予算の別資料"});
+  const attached = await f.document("　添付した本文\n", {title:"参考"});
+  const request = await f.create(f.task, {reference_document_ids:[attached]});
+  const pack = await f.read({bot_request_id:request.id});
+  const documents = Object.fromEntries(pack.items.filter(x => x.kind === "document").map(x => [x.id,x]));
+  assert.deepEqual(Object.keys(documents).sort(), [matching,titleOnly,attached].sort());
+  assert.equal(documents[matching].excerpt, "予算は一万円");
+  assert.equal(documents[matching].reason, "文字の一致");
+  assert.equal(documents[matching].truncated, false);
+  assert.equal(documents[titleOnly].excerpt, "");
+  assert.equal(documents[titleOnly].reason, "文字の一致");
+  assert.equal(documents[attached].excerpt, "添付した本文");
+  assert.equal(documents[attached].reason, "添付資料");
+});
+
+test("context packs keep the target task when its body is empty or whitespace-only", {skip:!READY}, async t => {
+  const f = await emptyDocumentFixture(t);
+  await f.document("");
+  let pending;
+  for (const body of ["", " \n\t　"]) {
+    await f.c.query("UPDATE tasks SET objective=$2,description=$2 WHERE id=$1", [f.task,body]);
+    const pack = await f.read({scope:{task_id:f.task},query:"予算",limit:1});
+    assert.deepEqual(pack.items.map(x => [x.kind,x.id,x.excerpt]), [["task",f.task,""]]);
+    assert.equal(pack.items[0].reason, "対象のタスク");
+    assert.equal(pack.truncated, false);
+    if (!pending) pending = await f.create(f.task, {});
+    const requested = await f.read({bot_request_id:pending.id});
+    assert.deepEqual(requested.items.map(x => [x.kind,x.id,x.excerpt]), [["task",f.task,""]]);
+  }
+});
+
+test("context packs preserve an empty previous draft", {skip:!READY}, async t => {
+  const f = await semanticFixture(t);
+  const req = await f.create(f.task,{});
+  const draft = await completeDraft(f,req.id,"前稿");
+  await f.c.query("UPDATE documents SET excerpt='' WHERE id=$1",[draft]);
+  await f.c.query("UPDATE bot_requests r SET result_version=d.xmin::text||':'||to_char(d.updated_at,'YYYY-MM-DD\"T\"HH24:MI:SS.US')||'Z' FROM documents d WHERE r.id=$1 AND d.id=$2",[req.id,draft]);
+  const redo = await f.as(() => reviewBrowserBotRequest(f.c,f.session,req.id,
+    {decision:"redo",note:"改稿",client_operation_id:crypto.randomUUID()},{overnight:false,canNotify:()=>false}));
+  const pack = await f.read({bot_request_id:redo.reply.id},{});
+  assert.equal(pack.previous_draft.id,draft);
+  assert.equal(pack.previous_draft.excerpt,"");
+  assert.equal(pack.previous_draft.reason,"前回の下書き");
+});
+
 test("an instruction copied into an overnight request cannot attach a document, even after trimming", {skip:!READY}, async t => {
   const {c, owner, create, read, received} = await contextFixture(t);
   const task = await seedTask(c, owner.id);
   const other = await seedDocument(c, owner.id, {title:"OTHER"});
   const selected = await seedDocument(c, owner.id, {title:"SELECTED"});
+  await c.query("UPDATE documents SET excerpt='選択した資料の本文' WHERE id=$1", [selected]);
   const saved = await create(task, { request_mode:"overnight",
     overnight_note:`確認\n参考資料：[OTHER](/documents/${other})  `, reference_document_ids:[selected] });
   const pack = await read({bot_request_id:saved.id});
@@ -548,6 +653,7 @@ test("semantic protection removes derived results, survives request retention an
   const {c,owner,project}=f;
   const source=await seedDocument(c,owner.id,{projectId:project,title:"宿泊元"});
   const derived=await seedDocument(c,owner.id,{projectId:project,title:"旅費の派生案"});
+  await c.query("UPDATE documents SET excerpt='旅費の派生案の本文' WHERE id=$1",[derived]);
   await f.review(owner,source,derived,f.token.connectionId,null);
   await f.drain();
   assert.ok((await f.read()).items.some(i=>i.id===derived && i.kind==="document"));
@@ -726,6 +832,7 @@ test("semantic withdrawal pauses outgoing tickets and resumes a leased document 
   const f=await semanticFixture(t);
   await f.drain();
   const doc=await seedDocument(f.c,f.owner.id,{projectId:f.project,title:"宿泊を再開"});
+  await f.c.query("UPDATE documents SET excerpt='宿泊を再開' WHERE id=$1",[doc]);
   await f.dispatch();
   const ticket=f.tickets.shift();
   const attempt=await markWithdrawalStarted(f.c,f.owner.subject);
@@ -821,6 +928,7 @@ test("semantic request receipts cover only returned items and are private to the
   const f=await semanticFixture(t);
   const req=await f.create(f.task,{});
   const skipped=await seedDocument(f.c,f.owner.id,{title:"予算",projectId:f.project});
+  await f.c.query("UPDATE documents SET excerpt='予算の本文' WHERE id=$1",[skipped]);
   const brief=await f.read({bot_request_id:req.id,limit:1});
   assert.deepEqual(brief.items.map(x=>x.kind),["task"]);
   assert.ok(brief.truncated);

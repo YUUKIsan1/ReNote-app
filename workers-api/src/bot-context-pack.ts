@@ -127,6 +127,11 @@ const linkedDraft = `(d.source_task_id=a.task_id OR (d.source_task_id IS NULL AN
     AND old.state='completed' AND old.result_id=d.id
     AND old.result_version=d.xmin::text||':'||to_char(d.updated_at,'YYYY-MM-DD"T"HH24:MI:SS.US')||'Z')))`;
 
+// The same characters removed by String.prototype.trim, independent of database locale.
+const documentWhitespaceSql = [0x09,0x0a,0x0b,0x0c,0x0d,0x20,0xa0,0x1680,
+  0x2000,0x2001,0x2002,0x2003,0x2004,0x2005,0x2006,0x2007,0x2008,0x2009,0x200a,
+  0x2028,0x2029,0x202f,0x205f,0x3000,0xfeff].map(code => "chr(" + code + ")").join(" || ");
+
 // Equality intentionally does not group every unassigned record into a single space.
 const materials = (installed: boolean) => `
   SELECT 'task' AS kind, t.id, t.updated_at, t.title, concat_ws(E'\\n', t.objective, t.description) AS body,
@@ -155,6 +160,7 @@ const materials = (installed: boolean) => `
       AND ($7::boolean OR d.id IS DISTINCT FROM s.style_document_id)
       ${installed ? "AND public.context_document_visible(d.user_id,d.id)" : ""}
   ) pages
+  WHERE previous IS TRUE OR btrim(coalesce(pages.body,''),${documentWhitespaceSql})<>''
   UNION ALL
   SELECT 'memo',m.id,m.updated_at,NULL::text,${memoSearchBody},false,
     CASE WHEN m.id=a.source_memo_id THEN 4 ELSE 5 END,
