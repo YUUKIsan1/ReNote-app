@@ -1,5 +1,6 @@
 "use client"
 
+import { TaskAssistant } from "@/components/assistant/TaskAssistant"
 import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useEffect, useMemo, useRef, useState } from "react"
@@ -400,6 +401,7 @@ export function WorkListSurface({ projectId, metadataLoading = false }: { projec
 
   const content = (
     <>
+      <TaskAssistant projectId={projectId} />
       {projectId && (
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <p className="text-sm leading-6 text-text-secondary">

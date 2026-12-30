@@ -1,5 +1,6 @@
 "use client"
 
+import { AppSummary } from "@/components/assistant/AppAI"
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react"
 import { isPostsEnabled } from "@/lib/launch-flags"
 import { ContentProtection, useProtectionExpiry } from "@/components/security/ContentProtection"
@@ -658,6 +659,8 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup, refresh }: D
           </header>
           {document.publication_status !== "published" && <ContentProtection kind="document" id={document.id}
             owner={owner} menuAction={protectionAction} enabled={document.protection_enabled} refresh={refresh} />}
+          {!document.protection_enabled && !document.closed_at && !document.offline_pending && botSection !== "history" &&
+            <AppSummary key={document.updated_at} owner={owner} kind="document" id={document.id} projectId={document.project?.id ?? null} />}
           {!document.protection_enabled && <BotRequestPanel sourceId={document.id} sourceKind="document" section={botSection} onSectionChange={changeBotSection} />}
 
           <div hidden={botSection === "history"}>

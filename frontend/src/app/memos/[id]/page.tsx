@@ -1,5 +1,6 @@
 "use client"
 
+import { AppSummary } from "@/components/assistant/AppAI"
 import { SheetOwner as PrivateOwner } from "@/components/sheets/SheetOwner"
 import { ContentProtection, useProtectionExpiry } from "@/components/security/ContentProtection"
 
@@ -333,6 +334,8 @@ function MemoDetail({ refresh, owner, pendingDraftRef }: {
       </div>
 
       {!isReadOnly && !editing && !savingMemo && draftText === memo.memo_text && <ContentProtection kind="memo" owner={owner} id={memo.id} enabled={memo.protection_enabled} refresh={refresh} />}
+      {!editing && !savingMemo && !memo.is_shared && !memo.offline_pending && !memo.protection_enabled && draftText === memo.memo_text &&
+        <AppSummary owner={owner} kind="memo" id={memo.id} projectId={memo.project_id ?? null} />}
       <section className={isSimpleNote ? "grid gap-6" : "grid gap-6 lg:grid-cols-[minmax(0,1fr)_380px]"}>
         <article className="rounded-xl border border-border-default bg-card p-6">
           <div className="flex items-start justify-between gap-4">

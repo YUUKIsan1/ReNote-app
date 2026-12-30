@@ -1,5 +1,6 @@
 "use client"
 
+import { TaskAssistant } from "@/components/assistant/TaskAssistant"
 import Link from "next/link"
 import { useSearchParams } from "next/navigation"
 import { useTaskCreationKey } from "@/lib/tasks/use-task-creation-key"
@@ -31,6 +32,7 @@ function ProjectTasksContent() {
   const shown = tasks.items.filter((task) => filter === "all" || (filter === "done" ? task.status === "approved" : task.status !== "approved"))
   return <ProjectShell activeView="inbox" projectId={projectId} projectName={project?.name ?? ""} outcome={project?.outcome ?? ""} metadataLoading={!project} canManageInvite={project?.can_manage_invite} statusOptions={project?.status_options}>
     {isDesktop ? <WorkListSurface key={projectId} projectId={projectId} metadataLoading={!project} /> : <div className="space-y-4">
+      <TaskAssistant projectId={projectId} />
       {createdTask && <TaskCreatedNotice taskId={createdTask.id} taskTitle={createdTask.title} task={createdTask} />}
       <div className="flex flex-wrap items-center justify-between gap-2"><div aria-label="タスクの絞り込み" className="flex flex-wrap gap-1">{([
         ["all", "すべて"], ["active", "進行中"], ["done", "完了"],
