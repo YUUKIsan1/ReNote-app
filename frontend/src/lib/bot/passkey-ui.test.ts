@@ -99,6 +99,7 @@ async function fixture(
     requestedScopes = ["tasks:read", "resume:read"],
     availableScopes = ["tasks:read", "resume:read"] as string[] | null | string,
     connectionRows = undefined as BotConnection[] | undefined,
+    connectionsTruncated = false,
     totpMode = "enroll" as "enroll" | "verify",
     passwordFallback = false,
     startError = null as string | null,
@@ -169,7 +170,7 @@ async function fixture(
               status: "active",
             },
           ],
-          truncated: false,
+          truncated: connectionsTruncated,
         }
       if (path.endsWith("/revoke"))
         return { revoked: true, provider_cleanup_pending: false }
@@ -787,10 +788,33 @@ for (const sameClient of [true, false]) {
       assert.deepEqual(f.calls.filter(c => c.path.endsWith("/revoke")).map(c => c.path), [`/api/v1/bot/connections/${second}/revoke`])
       const updated = [...f.container.querySelectorAll("article")]
       assert.match(updated[0].textContent!, /接続中/)
-      assert.match(updated[1].textContent!, /解除済み/)
+      assert.equal(updated.length, 1)
+      assert.equal(f.button("過去の接続")?.getAttribute("aria-expanded"), "false")
+      await f.click("過去の接続")
+      const removed = f.container.querySelectorAll("article")[1]
+      assert.match(removed.textContent!, /解除済み/)
+      assert.match(removed.textContent!, /2222-2222/)
+      assert.equal(removed.querySelectorAll("button").length, 0)
     } finally { await f.close() }
   })
 }
+
+test("履歴が多い場合も表示中の接続件数と取得上限を混同しない", async () => {
+  const f = await fixture("connections", { connectionsTruncated: true, connectionRows: [
+    connectionRow(request, "client-a"),
+    ...Array.from({ length: 49 }, (_, i) => ({
+      ...connectionRow(String(i + 1).padStart(8, "0") + request.slice(8), "client-b"),
+      status: "revoked" as const,
+    })),
+  ] })
+  try {
+    assert.equal(f.container.querySelectorAll("article").length, 1)
+    assert.doesNotMatch(f.container.textContent!, /50件/)
+    await f.click("過去の接続")
+    assert.equal(f.container.querySelectorAll("article").length, 50)
+    assert.match(f.container.textContent!, /50件/)
+  } finally { await f.close() }
+})
 
 test("colliding display prefixes are extended in both the card and confirmation", async () => {
   const second = "11111111-2222-4111-8111-111111111111"
@@ -823,6 +847,9 @@ test("revocation progress uses the same accessible name as the visible busy labe
     assert.equal(button.disabled, true)
     await act(async () => release())
     assert.match(f.container.textContent!, /接続を解除しました/)
+    assert.equal(f.container.querySelectorAll("article").length, 0)
+    assert.match(f.container.textContent!, /接続しているBotはありません/)
+    assert.ok(f.container.querySelector('a[href="#bot-connect-guide"]'))
     assert.equal(f.calls.filter(c => c.path.endsWith("/revoke")).length, 1)
   } finally {
     await act(async () => release())
