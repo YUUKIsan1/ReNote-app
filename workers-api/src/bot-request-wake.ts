@@ -1,3 +1,4 @@
+import { botVisibility } from "./bot-visibility.ts";
 import { inspectReferenceLines } from "../../shared/bot-references.ts";
 import type { PoolClient } from "pg";
 import type { withBotManagementDb } from "./bot-management-db.ts";
@@ -43,11 +44,12 @@ async function claimBotRequestWake(client: Client, session: AuthenticatedSession
       EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('public.bot_requests')
         AND attname='request_mode' AND NOT attisdropped) AS has_mode`);
     if (!storage.rows[0]?.present) return "unconfigured";
+    const visible = await botVisibility(client);
     const request = await client.query(
       `SELECT r.connection_id::text, r.state, ${storage.rows[0].has_mode ? "r.request_mode" : "NULL::text AS request_mode"},
          r.instruction, (c.revoked_at IS NULL AND c.expires_at>clock_timestamp()) AS connection_open
        FROM bot_requests r JOIN bot_connections c ON c.id=r.connection_id
-       WHERE r.id=$1::uuid AND r.user_id=$2::bigint AND r.supabase_subject=$3::uuid`,
+       WHERE r.id=$1::uuid AND r.user_id=$2::bigint AND r.supabase_subject=$3::uuid ${visible.request('r')}`,
       [requestId, userId, session.subject],
     );
     const row = request.rows[0];

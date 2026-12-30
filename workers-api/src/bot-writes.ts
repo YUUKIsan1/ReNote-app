@@ -1,3 +1,4 @@
+import { botVisibility } from "./bot-visibility.ts";
 import { inspectReferenceLines } from "../../shared/bot-references.ts";
 import { recordDocumentRevision } from "./document-revisions.ts";
 import { z } from "zod";
@@ -169,9 +170,10 @@ async function ownedTask(client: Client, session: BotSession, taskId: string) {
   if (!before.rows[0]) throw new BotWriteError("target_unavailable");
   const projectId = before.rows[0].project_id;
   if (projectId) await ownedProject(client, session, projectId);
+  const visible = await botVisibility(client);
   const locked = await client.query(
     `SELECT t.id::text,t.status,t.project_id::text,${VERSION("t")} AS version
-    FROM tasks t WHERE t.id=$1::bigint AND t.user_id=$2::bigint AND t.project_id IS NOT DISTINCT FROM $3::bigint FOR UPDATE`,
+    FROM tasks t WHERE t.id=$1::bigint AND t.user_id=$2::bigint AND t.project_id IS NOT DISTINCT FROM $3::bigint AND ${visible.task("t")} FOR UPDATE`,
     [taskId, session.userId, projectId],
   );
   if (!locked.rows[0]) throw new BotWriteError("target_unavailable");
@@ -284,10 +286,11 @@ export async function runBotWrite(
     if (linkedRequest && (!receipt || "title" in input)) {
       const sourceId = linkedRequest.source_kind === "task" ? linkedRequest.source_task_id : linkedRequest.source_document_id;
       const table = linkedRequest.source_kind === "task" ? "tasks" : "documents";
+      const visible = await botVisibility(client);
       const live = await client.query(
         `SELECT 1 FROM ${table} s WHERE s.id=$1::bigint AND s.user_id=$2::bigint
            AND s.project_id IS NOT DISTINCT FROM $3::bigint
-           ${table === "documents" ? "AND NOT s.protection_enabled AND s.closed_at IS NULL" : ""}
+           AND ${visible.source(linkedRequest.source_kind)}
            AND ($3::bigint IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.id=$3::bigint AND p.user_id=$2::bigint))
            ${"title" in input ? "FOR SHARE OF s" : ""}`,
         [sourceId, session.userId, linkedRequest.project_id],
@@ -300,10 +303,11 @@ export async function runBotWrite(
     else {
       if (receipt) {
         deniedTarget = { type: "document", id: receipt.id };
+        const visible = await botVisibility(client);
         const target = await client.query(
           `SELECT id FROM documents WHERE id=$1::bigint AND user_id=$2::bigint
           AND project_id IS NOT DISTINCT FROM $3::bigint
-          ${linkedRequest ? "AND NOT protection_enabled AND closed_at IS NULL" : ""} FOR SHARE`,
+          AND ${visible.document("documents")} FOR SHARE`,
           [receipt.id, session.userId, input.project_id ?? null],
         );
         if (!target.rows[0]) throw new BotWriteError("target_unavailable");
@@ -482,9 +486,10 @@ export async function runBotAppend(
     if (receipt && (receipt.tool !== tool || receipt.fingerprint !== fingerprint))
       throw new BotWriteError("request_id_conflict");
     // Owner's Document in an owner Project (or unfiled). Anything else is indistinguishable from absent.
+    const visible = await botVisibility(client);
     const owned = await client.query(
       `SELECT d.content_format,d.publication_status FROM documents d
-       WHERE d.id=$1::bigint AND d.user_id=$2::bigint AND NOT d.protection_enabled
+       WHERE d.id=$1::bigint AND d.user_id=$2::bigint AND ${visible.document("d")}
          AND (d.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.id=d.project_id AND p.user_id=$2::bigint))`,
       [receipt ? receipt.id : input.document_id, session.userId],
     );
@@ -528,7 +533,7 @@ export async function runBotAppend(
     } else {
       const locked = await client.query(
         `SELECT ${VERSION("d")} AS version, octet_length(coalesce(d.excerpt,'')) AS body_bytes FROM documents d
-         WHERE d.id=$1::bigint AND d.user_id=$2::bigint AND d.content_format='page' AND d.publication_status='draft' AND NOT d.protection_enabled
+         WHERE d.id=$1::bigint AND d.user_id=$2::bigint AND d.content_format='page' AND d.publication_status='draft' AND ${visible.document("d")}
            AND (d.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.id=d.project_id AND p.user_id=$2::bigint))
          FOR UPDATE OF d`,
         [input.document_id, session.userId],
@@ -541,7 +546,7 @@ export async function runBotAppend(
       // Append only: the stored prefix is concatenated server-side, never re-sent or rewritten.
       const updated = await client.query(
         `UPDATE documents d SET excerpt=coalesce(d.excerpt,'') || $3, updated_at=NOW()
-         WHERE d.id=$1::bigint AND d.user_id=$2::bigint AND d.content_format='page' AND d.publication_status='draft' AND NOT d.protection_enabled
+         WHERE d.id=$1::bigint AND d.user_id=$2::bigint AND d.content_format='page' AND d.publication_status='draft' AND ${visible.document("d")}
          RETURNING ${VERSION("d")} AS version`,
         [input.document_id, session.userId, section],
       );

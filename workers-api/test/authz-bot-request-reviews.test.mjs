@@ -1,3 +1,4 @@
+import { requestContextSql } from "./helpers/authz-context-schema.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -5,6 +6,9 @@ import { authzDbUrl, authzInitOnce, makeAuthzDb, seedUser, seedProject, seedTask
 import { createBrowserBotRequest, queryBotRequests, overnightBotRequestReadSchema } from "../src/bot-requests.ts";
 import { readBrowserBotInbox, reviewBrowserBotRequest, BotReviewError, BotInboxUnavailableError } from "../src/bot-inbox.ts";
 import { useBotConnection } from "../src/bot-connections.ts";
+import { SignJWT } from "jose";
+import { handleBotRequests } from "../src/bot-request-http.ts";
+import { queryDocumentShow } from "../src/documents.ts";
 import { runBotWrite } from "../src/bot-writes.ts";
 
 // owner review on real roles and RLS. Own run-authz group: applies the review SQL to the shared DB.
@@ -33,7 +37,8 @@ const REVIEW_ON = { overnight: true, canNotify: () => false };
 
 async function fixture(t, role = "renote_prod_workers_writer") {
   const { client } = await makeAuthzDb();
-  await authzInitOnce(client, "public._bot_review_fixture", setup + chain.map(file).join("\n"));
+  t.after(async () => { await client.query("ROLLBACK"); await client.query("RESET ROLE"); client.release(); });
+  await authzInitOnce(client, "public._bot_review_fixture", setup + chain.map(file).join("\n") + requestContextSql(file));
   const user = async name => {
     const id = await seedUser(client, name);
     return { id, subject: (await client.query("SELECT supabase_id::text FROM users WHERE id=$1", [id])).rows[0].supabase_id };
@@ -68,9 +73,8 @@ async function fixture(t, role = "renote_prod_workers_writer") {
       crypto.randomUUID(), new AbortController().signal, undefined, { botRequestsEnabled: true }));
     return saved.id;
   };
-  t.after(async () => { await client.query("ROLLBACK"); await client.query("RESET ROLE"); client.release(); });
   return { client, owner, user: async name => { await client.query("RESET ROLE"); try { return await user(name); } finally { await client.query(`SET ROLE ${role}`); } },
-    tasks, documentId, projectId, connectionId, session, admin, version, complete };
+    tasks, documentId, projectId, connectionId, session, admin, version, complete, token };
 }
 
 for (const role of ["renote_workers_writer", "renote_prod_workers_writer"]) test(`${role}: inbox lists completed unreviewed drafts and OK approves the Task once`, { skip: !authzDbUrl() }, async t => {
@@ -323,4 +327,108 @@ test("document inbox keeps the request but hides the title and link of a moved d
   const moved = await card();
   assert.equal(moved.result_id, null);
   assert.equal(moved.result_title, null);
+});
+
+if (process.env.AUTHZ_CONTEXT_SCHEMA==="phase2") test("phase 2 sheet remains a valid source through delivery, history and receipt", {skip: !authzDbUrl()}, async t=>{
+  const f=await fixture(t);
+  const {previewBrowserBotRequest,listBrowserBotRequests,readBrowserBotConversation}=await import("../src/bot-requests.ts");
+  const {createSheetTemplate}=await import("../../shared/document-sheet.ts");
+  const sheet=(await f.admin(`INSERT INTO documents(user_id,project_id,title,document_type,document_kind,post_format,publication_status,content_format,excerpt,generated_at,created_at,updated_at)
+    VALUES($1,$2,'予定','draft','knowledge','article','draft','sheet','',now(),now(),now()) RETURNING id::text`,[f.owner.id,f.projectId])).rows[0].id;
+  await f.admin("INSERT INTO document_sheets(document_id,user_id,data) VALUES($1,$2,$3)",[sheet,f.owner.id,createSheetTemplate("shot-list")]);
+  const source={source_kind:"document",source_id:sheet};
+  assert.ok((await previewBrowserBotRequest(f.client,f.session,source)).version);
+  const id=await f.complete("document",sheet,"シートの結果");
+  const page=await listBrowserBotRequests(f.client,f.session,source,true);
+  assert.equal(page.requests[0].id,id);
+  const result=(await readBrowserBotConversation(f.client,f.session,id)).requests[0];
+  assert.equal(result.result_title,"シートの結果");
+  const card=(await readBrowserBotInbox(f.client,f.session)).items[0];
+  assert.equal(card.result_id,result.result_id);
+  assert.ok(card.result_id);
+  const ok=await reviewBrowserBotRequest(f.client,f.session,id,{decision:"accepted",client_operation_id:crypto.randomUUID()},REVIEW_ON);
+  assert.equal(ok.task_update,"not_applicable");
+  const status=await f.admin("SELECT context_document_visible($1,$2) AS indexable",[f.owner.id,sheet]);
+  assert.equal(status.rows[0].indexable,false);
+});
+
+async function ownerPages(f, requestId) {
+  const env = {
+    BOT_REQUESTS_UI_ENABLED:"true", BOT_REQUEST_CONVERSATIONS_ENABLED:"true", BOT_INBOX_ENABLED:"true",
+    SUPABASE_URL:"https://fixture.supabase.co", SUPABASE_JWT_SECRET:crypto.randomUUID()+crypto.randomUUID(),
+    BOT_OAUTH_ENABLED:"true", OAUTH_KV:{}, BOT_OAUTH_STATE:{}, BOT_OAUTH_RATE:{limit:async()=>({success:true})},
+  };
+  const token=await new SignJWT({role:"authenticated"}).setProtectedHeader({alg:"HS256"})
+    .setSubject(f.owner.subject).setIssuer(env.SUPABASE_URL+"/auth/v1").setAudience("authenticated")
+    .setExpirationTime("5m").sign(new TextEncoder().encode(env.SUPABASE_JWT_SECRET));
+  const get=async path=>{
+    const response=await handleBotRequests(new Request("https://api.example/api/v1/bot/"+path,
+      {headers:{authorization:"Bearer "+token}}),env,fetch,(_,run)=>run(f.client));
+    assert.equal(response.status,200);
+    return response.json();
+  };
+  const inbox=await get("inbox");
+  const history=await get("requests?source_kind=task&source_id="+f.tasks[0]);
+  const entry=history.requests.find(r=>r.id===requestId);
+  const thread=await get("requests?conversation_id="+entry.conversation_id);
+  return [inbox.items.find(i=>i.id===requestId).result_href,entry.result_href,
+    thread.requests.find(i=>i.id===requestId).result_href,history.latest_draft_href];
+}
+
+if (process.env.AUTHZ_CONTEXT_SCHEMA==="phase2") for(const scenario of [
+  "closed","protected","deleted","attachment protected","delivered attachment","delivered previous",
+]) test("phase 2 delivery tracks only returned material through receipt and history: "+scenario,{skip:!authzDbUrl()},async t=>{
+  const f=await fixture(t);
+  const attached=scenario.includes("attachment"), delivered=scenario.startsWith("delivered");
+  const hide=async id=>{
+    if(scenario==="closed") return f.admin("UPDATE documents SET closed_at=now() WHERE id=$1",[id]);
+    if(scenario==="deleted") return f.admin("DELETE FROM documents WHERE id=$1",[id]);
+    return f.admin("UPDATE documents SET protection_enabled=true,excerpt='',excerpt_ciphertext=$2,protection_key_version=1,protected_at=now() WHERE id=$1",[id,"protected-fixture"]);
+  };
+  let requestId,source;
+  if(attached){
+    source=f.documentId;
+    const request=await createBrowserBotRequest(f.client,f.session,{client_operation_id:crypto.randomUUID(),
+      connection_id:f.connectionId,source_kind:"task",source_id:f.tasks[0],expected_source_version:await f.version("task",f.tasks[0]),
+      operation:"create_document_draft",request_mode:"overnight",reference_document_ids:[source]},ON);
+    requestId=request.id;
+    if(!delivered) await hide(source);
+  } else {
+    const first=await f.complete();
+    source=(await readBrowserBotInbox(f.client,f.session)).items[0].result_id;
+    if(!delivered) await hide(source);
+    const redo=await reviewBrowserBotRequest(f.client,f.session,first,
+      {decision:"redo",client_operation_id:crypto.randomUUID(),note:"タスクだけで作り直す"},REVIEW_ON);
+    requestId=redo.reply.id;
+  }
+  const tk=await f.token();
+  const receive=async()=>useBotConnection(f.client,tk,["bot_requests:read"],async(actor,db)=>{
+    const page=await queryBotRequests(db,actor,{view:"pending",mode:"overnight",limit:10},null,ON);
+    return page.items.find(i=>i.id===requestId);
+  });
+  const gotReference=item=>attached?item.instruction.includes("/documents/"+source):item.reply_to_result_id===source;
+  await f.admin(file("add-context-index-production.sql"));
+  assert.equal(gotReference(await receive()),delivered);
+  if(delivered) await hide(source);
+  await f.admin(file("add-context-index-production.sql"));
+  const item=await receive();
+  assert.equal(gotReference(item),false);
+  const write=()=>useBotConnection(f.client,tk,["documents:draft:create"],(actor,db)=>runBotWrite(db,actor,"create_document_draft",
+    {request_id:item.write_request_id,bot_request_id:item.id,project_id:item.project_id,title:"新稿",body:"新しい本文"},
+    crypto.randomUUID(),new AbortController().signal,undefined,{botRequestsEnabled:true}));
+  const result=await write();
+  for(const reapply of [false,true]) {
+    if(reapply) await f.admin(file("add-context-index-production.sql"));
+    const hrefs=await ownerPages(f,requestId);
+    if(delivered) assert.deepEqual(hrefs,[null,null,null,null]);
+    else {
+      assert.deepEqual(hrefs,Array(4).fill("/documents/"+result.id));
+      const opened=await queryDocumentShow(f.client,f.owner.id,hrefs[0].split("/").pop());
+      assert.equal(opened.document.body,"新しい本文");
+      assert.equal((await write()).id,result.id);
+    }
+  }
+  await f.admin("DELETE FROM bot_requests WHERE user_id=$1",[f.owner.id]);
+  const link=await f.admin("SELECT FROM context_index_links WHERE owner_id=$1 AND child_kind='document' AND child_id=$2 AND parent_kind='document' AND parent_id=$3",[f.owner.id,result.id,source]);
+  assert.equal(link.rowCount,Number(delivered));
 });

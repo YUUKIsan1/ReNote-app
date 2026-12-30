@@ -42,3 +42,12 @@ for (const group of [
     {stdio:"inherit",env:process.env});
   if (result.status !== 0) process.exit(result.status ?? 1);
 }
+
+// Reuse the owner contracts after installing both context migrations, with the
+// semantic flag off. A fresh run ID isolates this schema from legacy fixtures.
+const phase2 = spawnSync(process.execPath, [
+  "--experimental-strip-types", "--test", "--test-concurrency=1",
+  "--test-name-pattern=^(task history and conversations|document history and conversation|latest task draft|the owner's inbox|OK only records|document inbox keeps|.*: inbox lists|phase 2 )",
+  path.join(dir,"authz-bot-requests.test.mjs"), path.join(dir,"authz-bot-request-reviews.test.mjs"),
+], { stdio:"inherit", env:{ ...process.env, AUTHZ_TEST_RUN_ID:randomUUID(), AUTHZ_CONTEXT_SCHEMA:"phase2", CONTEXT_SEMANTIC_ENABLED:"false" } });
+if (phase2.status !== 0) process.exit(phase2.status ?? 1);

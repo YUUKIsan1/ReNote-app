@@ -15,7 +15,10 @@ test('Document read input is bounded and defaults to drafts without accepting ow
 });
 
 test('Document list excludes body at SQL and DTO boundaries and applies owner/project filters',async()=>{
-  const calls=[];const client={async query(sql,values){calls.push({sql,values});return {rows:[{...row,body:'must not leave fixture',excerpt:'must not leave fixture'}]};}};
+  const calls=[];const client={async query(sql,values){
+    if (sql.includes("AS lineage")) return { rows: [{lineage:false}] };
+    calls.push({sql,values});
+    return {rows:[{...row,body:'must not leave fixture',excerpt:'must not leave fixture'}]};}};
   const page=await queryBotDocuments(client,session,documentListSchema.parse({}));
   assert.equal(page.items[0].id,'8');assert.equal(page.has_more,false);
   assert.doesNotMatch(calls[0].sql,/excerpt|body/i);assert.match(calls[0].sql,/d\.user_id = \$1/);assert.match(calls[0].sql,/p\.user_id = \$1/);
@@ -33,7 +36,10 @@ test('Document read requires its distinct scope even for a draft-creating connec
 });
 
 test('Document get returns the owner body, masks unavailable targets, and rejects bodies over 64KiB without truncation',async()=>{
-  const calls=[];let rows=[row];const client={async query(sql,values){calls.push({sql,values});return {rows};}};
+  const calls=[];let rows=[row];const client={async query(sql,values){
+    if (sql.includes("AS lineage")) return { rows: [{lineage:false}] };
+    calls.push({sql,values});
+    return {rows};}};
   assert.equal((await queryBotDocument(client,session,{id:'8'})).body,row.body);
   assert.match(calls[0].sql,/CASE WHEN octet_length/);assert.match(calls[0].sql,/d\.user_id = \$1/);assert.match(calls[0].sql,/p\.user_id = \$1/);
   rows=[];await assert.rejects(queryBotDocument(client,session,{id:'9'}),e=>e instanceof BotDocumentError&&e.code==='target_unavailable');

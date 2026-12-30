@@ -45,6 +45,7 @@ test("append_sheet_rows rejects a legacy published sheet before any mutation", a
   // without weakening that constraint in the real database suite.
   const calls = [];
   const client = { async query(sql) {
+    if (sql.includes("AS lineage")) return { rows: [{lineage:false}] };
     calls.push(sql);
     if (sql.includes("SELECT d.content_format")) return { rows: [{ content_format: "sheet", publication_status: "published" }] };
     if (/SAVEPOINT|pg_advisory_xact_lock|FROM bot_write_receipts/.test(sql)) return { rows: [] };

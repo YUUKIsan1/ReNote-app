@@ -1,3 +1,4 @@
+import { botVisibility } from "./bot-visibility.ts";
 import { inspectReferenceLines } from "../../shared/bot-references.ts";
 import { accountContext } from "./bot-connections.ts";
 import { withBotManagementDb } from "./bot-management-db.ts";
@@ -18,6 +19,7 @@ export async function countOvernightRequests(client: Pick<PoolClient, "query">, 
       "SELECT set_config('renote.bot_request_actor','bot',true), set_config('renote.bot_connection_id',$1,true)",
       [connectionId],
     );
+    const visible = await botVisibility(client);
     const result = await client.query<{ instruction: string }>(
       `SELECT r.instruction
        FROM bot_requests r JOIN bot_connections c ON c.id=r.connection_id
@@ -25,7 +27,7 @@ export async function countOvernightRequests(client: Pick<PoolClient, "query">, 
        WHERE r.user_id=$1::bigint AND r.supabase_subject=$2::uuid AND r.connection_id=$3::uuid
          AND c.revoked_at IS NULL AND c.expires_at>clock_timestamp()
          AND c.scopes @> ARRAY['bot_requests:read']::text[]
-         AND r.state='pending' AND r.request_mode='overnight' AND r.expires_at>clock_timestamp()`,
+         ${visible.request("r")} AND r.state='pending' AND r.request_mode='overnight' AND r.expires_at>clock_timestamp()`,
       [userId, subject, connectionId],
     );
     await client.query("COMMIT");

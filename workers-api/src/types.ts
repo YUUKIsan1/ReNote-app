@@ -23,6 +23,15 @@ export interface Env {
   /** "true" only, on top of the write plane. Never adds documents:append to existing connections. */
   MCP_DOCUMENT_APPEND_ENABLED?: string;
   MCP_CONTEXT_PACK_ENABLED?: string;
+  CONTEXT_SEMANTIC_ENABLED?: string;
+  AI?: { run(model: string, input: {text: string[]}): Promise<unknown> };
+  VECTORIZE?: {
+    upsert(rows: {id:string; namespace:string; values:number[]}[]): Promise<unknown>;
+    deleteByIds(ids:string[]): Promise<unknown>;
+    getByIds(ids:string[]): Promise<unknown>;
+    query(vector:number[], options:{namespace:string; topK:number; returnValues:false; returnMetadata:"none"}): Promise<unknown>;
+  };
+  CONTEXT_QUEUE?: { send(body: {revision:string; lease:string}): Promise<unknown> };
   MCP_STYLE_NOTE_ENABLED?: string;
   BOT_REQUEST_MUSE_ENABLED?: string;
   /** Opt-in fixed-field diagnostics; enabled only by generated isolated STG config. */
@@ -135,4 +144,5 @@ export interface BotSession {
   subject: string;
   connectionId: string;
   scopes: BotScope[];
+  expiresAt?: number;
 }

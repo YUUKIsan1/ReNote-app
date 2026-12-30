@@ -43,6 +43,7 @@ test("Bot Task reads require the scope and pass owner filters and hard LIMIT int
   };
   const client = {
     async query(sql, values) {
+      if (sql.includes("AS lineage")) return { rows: [{lineage:false}] };
       calls.push({ sql, values });
       return {
         rows: [
