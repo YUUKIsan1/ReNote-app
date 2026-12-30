@@ -1,3 +1,5 @@
+import { splitOvernightInstruction } from "../../../../shared/bot-overnight.ts"
+import { inspectReferenceLines } from "../../../../shared/bot-references.ts"
 import { botDeadlineErrorMessage } from "../../../../shared/bot-deadline.ts"
 export { formatBotDeadlineJst, botDeadlineErrorMessage } from "../../../../shared/bot-deadline.ts"
 
@@ -12,10 +14,30 @@ export function overnightNoteLength(value: string): number {
 export type ConversationTurn = {
   id: string; conversation_id?: string; reply_to_request_id?: string | null; connection_id?: string
   source_kind: "task" | "document"; source_id?: string; source_href: string
-  connection_disconnected?: boolean; target_status?: string | null
+  reference_needs_edit?: boolean; connection_disconnected?: boolean; target_status?: string | null
   operation: string; state: string; wake_state?: string | null; instruction?: string; created_at: string; expires_at?: string
   request_mode?: string; due_at?: string | null; result_href: string | null
   result_available?: boolean; result_title?: string | null; result_text?: string | null; result_text_truncated?: boolean
+}
+
+// Redos wrap the previous prompt, even when an ordinary request was rescheduled overnight.
+// Keep every correction and the original user text. Only drop the generated overnight template.
+export function reissueDraft(turn: ConversationTurn) {
+  const { text, needsEdit } = inspectReferenceLines(turn.instruction ?? "")
+  const prefix = "やり直し："
+  const redo = text.startsWith(prefix)
+  const parts = redo || turn.request_mode === "overnight" ? splitOvernightInstruction(text) : null
+  const note = parts ? [parts.corrections, parts.note].filter(Boolean).join("\n\n") : text
+  let incomplete = !text.trim()
+  if (redo) {
+    const separator = text.indexOf("\n\n")
+    // Older saves stopped just before a Unicode character would cross 4096 bytes.
+    incomplete = separator < 0 || !text.slice(prefix.length, separator).trim() || !text.slice(separator + 2).trim()
+      || new TextEncoder().encode(text).length > 4096 - 4
+  } else if (turn.request_mode === "overnight" && !parts) {
+    incomplete = true
+  }
+  return { text, note, redo, incomplete, needsEdit: needsEdit || turn.reference_needs_edit }
 }
 
 export function conversationItems<T extends Pick<ConversationTurn, "id" | "conversation_id" | "created_at">>(rows: T[]): T[] {

@@ -43,6 +43,7 @@ const ROUTE_CLASSES = new Map([
   ["/api/v1/calendar/lists/:id/invite", "owner"],
   ["/mcp", "authenticated"],
   ["/api/v1/bot/(management)", "owner"],
+  ["/api/v1/bot/context-pack", "owner"],
   ["/api/v1/bot/style-settings", "owner"],
   ["/up", "internal"],
   ["/api/v1/health", "internal"],
@@ -226,6 +227,10 @@ const ROUTE_CONTRACTS = new Map([
     "authz-calendar-sharing.test.mjs: calendar invite management, simultaneous joins, revocation and repeat joins",
     "authz-http.test.mjs: calendar sharing: real writer preserves hidden labels and the capacity response",
   ]],
+  ["/api/v1/bot/context-pack", [
+    "bot-context-pack.test.mjs: context API enforces browser authentication, origin and strict input",
+    "authz-bot-style.test.mjs: context packs exclude protected, foreign and out-of-scope data under a live grant",
+  ]],
   ["/api/v1/bot/style-settings", [
     "bot-style-http.test.mjs: style routes default hidden and require browser JWT, never cookies/delegated MCP token",
     "bot-style-http.test.mjs: style mutations require Origin, JSON, bounded body and no URL query before touching DB",
@@ -236,6 +241,8 @@ const ROUTE_CONTRACTS = new Map([
     "authz-bot-management.test.mjs: Bot management SQL lists and revokes only the browser owner and rejects account replacement",
   ]],
   ["/mcp", [
+    "bot-mcp.test.mjs: context packs require new consent and request grants before any data SQL",
+    "authz-bot-style.test.mjs: context packs exclude protected, foreign and out-of-scope data under a live grant",
     "bot-mcp.test.mjs: MCP read tools use DTOs and reject missing scopes and extra arguments before data SQL",
     "bot-auth.test.mjs: browser JWT and Bot credential cannot cross the two ingress boundaries",
     "bot-auth.test.mjs: missing or failed verifier stays closed without Supabase/provision fallback",

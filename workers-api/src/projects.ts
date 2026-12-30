@@ -13,7 +13,7 @@ import { logUnhandledError } from "./log.ts";
 import { emitProductEvent } from "./events.ts";
 import { encodeCursor, type Cursor } from "./cursor.ts";
 import { importDocuments, queryImportQuota } from "./document-import.ts";
-import { createDocument, deleteDocument, publishDocument, updateDocument, OwnedProjectNotFoundError, queryDocuments, queryDocumentMarkdown, queryDocumentLinkIndex, queryDocumentShow, queryMeLite, sanitizeSqlLike, DocumentNotFoundError, DocumentConflictError, DocumentValidationError, type DocumentCreateInput, type DocumentListParams, type DocumentUpdateInput } from "./documents.ts";
+import { DOCUMENT_TASK_JOIN, createDocument, deleteDocument, publishDocument, updateDocument, OwnedProjectNotFoundError, queryDocuments, queryDocumentMarkdown, queryDocumentLinkIndex, queryDocumentShow, queryMeLite, sanitizeSqlLike, DocumentNotFoundError, DocumentConflictError, DocumentValidationError, type DocumentCreateInput, type DocumentListParams, type DocumentUpdateInput } from "./documents.ts";
 import { MeValidationError, queryMeFull, queryMeProfile, updateMeProfile } from "./me.ts";
 import { queryDashboard } from "./dashboard.ts";
 import { queryHomeResume, type InvalidVisitedEntry, type VisitedRef } from "./home-resume.ts";
@@ -783,13 +783,13 @@ export class PostgresProjectReader implements ProjectReader {
       LEFT JOIN memos m ON m.id = t.source_memo_id AND ${memoReadableSql("m", "$2")} LEFT JOIN project_status_options o ON o.id = t.project_status_option_id
       WHERE t.project_id = $1 ORDER BY t.board_position ASC, t.created_at DESC`, [id, this.userId]);
     const production = await this.client.query(`SELECT CASE
-        WHEN documents.publication_status = 'published' THEN 'published'
-        WHEN documents.document_kind = 'post' THEN 'ready_to_publish'
-        WHEN tasks.status IN ('waiting_approval', 'revising') THEN 'review_waiting'
+        WHEN d.publication_status = 'published' THEN 'published'
+        WHEN d.document_kind = 'post' THEN 'ready_to_publish'
+        WHEN t.status IN ('waiting_approval', 'revising') THEN 'review_waiting'
         ELSE 'drafts'
       END AS category, COUNT(*)::int AS count, CURRENT_TIMESTAMP AS _read_at
-      FROM documents LEFT JOIN tasks ON tasks.id = documents.source_task_id
-      WHERE documents.user_id = $1 AND documents.project_id = $2 GROUP BY 1`, [this.userId, id]);
+      FROM documents d ${DOCUMENT_TASK_JOIN}
+      WHERE d.user_id = $1 AND d.project_id = $2 GROUP BY 1`, [this.userId, id]);
     const full = projectPayload(row);
     const labels = { ...DEFAULT_LANE_LABELS, ...full.board_settings.lane_labels };
     const counts = Object.fromEntries(STATUSES.map((status) => [status, 0]));

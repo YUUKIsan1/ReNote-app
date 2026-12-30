@@ -33,6 +33,8 @@ test("redo note is 1–500 trimmed code points; bodies match the Worker schema",
   assert.equal(reviewNoteValid("あ".repeat(501)), false)
   assert.deepEqual(redoBody("  短く ", "op"), { decision: "redo", note: "短く", client_operation_id: "op" })
   assert.deepEqual(acceptedBody(item("a", "2026-12-02T19:00:00Z", { status: "pending", version: "1:v" }), "op"), { decision: "accepted", client_operation_id: "op", expected_task_version: "1:v" })
+  const hidden = { ...item("a", "2026-12-02T19:00:00Z", { status: "pending", version: "1:v" }), result_href: null }
+  assert.deepEqual(acceptedBody(hidden, "op"), { decision: "accepted", client_operation_id: "op" })
   assert.deepEqual(acceptedBody(item("a", "2026-12-02T19:00:00Z"), "op"), { decision: "accepted", client_operation_id: "op" })
 })
 
@@ -41,6 +43,8 @@ test("result and error messages", () => {
   assert.match(reviewResultMessage({ ...base, decision: "accepted", task_update: "approved" }), /承認済み/)
   assert.match(reviewResultMessage({ ...base, decision: "accepted", task_update: "skipped", task_message: "タスクは開いて確認してください" }), /タスクは開いて確認してください/)
   assert.match(reviewResultMessage({ ...base, decision: "redo", task_update: null, reply: { id: "b", request_mode: "overnight", due_at: null } }), /朝までに/)
+  assert.match(reviewErrorMessage("reference_ambiguous"), /参照条件/)
+  assert.match(reviewErrorMessage("snapshot_too_large"), /短く/)
   assert.match(reviewErrorMessage("review_exists"), /確認済み/)
   assert.match(reviewErrorMessage(undefined), /再試行/)
 })

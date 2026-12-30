@@ -39,7 +39,8 @@ function fixture(t, count = 2) {
       if (sql.includes("FROM users")) return { rows: [{ id: "7" }] };
       if (sql.includes("FROM bot_requests")) {
         reads.push(params);
-        return { rows: [{ pending: count }] };
+        const texts = Array.isArray(count) ? count : Array(count).fill("確認");
+        return { rows: texts.map(instruction => ({instruction})) };
       }
       return { rows: [] };
     },
@@ -129,4 +130,10 @@ test("DNS refusal, redirect and transport failure stay closed with no same-night
   for (const [key, value] of Object.entries(env)) {
     if (key.startsWith("BOT_REQUESTS_OVERNIGHT_")) assert.ok(!JSON.stringify(logs).includes(value));
   }
+});
+
+test("only actionable instructions count towards the overnight notification", async t => {
+  const {run, posts} = fixture(t, ["通常", "確認\n参考資料：[以前の題名](/documents/1)だけ使用"]);
+  await run();
+  assert.deepEqual(JSON.parse(posts[0].init.body), {event:"bot_request.overnight_ready",count:1});
 });

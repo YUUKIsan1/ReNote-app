@@ -18,7 +18,7 @@ const env = {
 };
 const publicLookup = async () => ["8.8.8.8"];
 
-function database({ stale, claim = false }) {
+function database({ stale, claim = false, instruction = '確認' }) {
   const sql = [];
   return {
     sql,
@@ -26,7 +26,7 @@ function database({ stale, claim = false }) {
       sql.push(text);
       if (text.includes("FROM users")) return { rows: [{ id: "7" }] };
       if (text.includes("to_regclass")) return { rows: [{ present: true }] };
-      if (text.includes("FROM bot_requests")) return { rows: [{ connection_id: connectionId, state: "pending", connection_open: true }] };
+      if (text.includes("FROM bot_requests")) return { rows: [{ connection_id: connectionId, instruction, state: "pending", connection_open: true }] };
       if (text.includes("FROM bot_request_wakeups")) return { rows: [{ state: "reserved", stale }] };
       if (text.includes("SET state='reserved'")) return { rows: claim ? [{ reserved_at: "2026-12-14 13:00:00.123456+00" }] : [] };
       return { rows: [] };
@@ -58,4 +58,11 @@ test("an explicit retry sends only a stale reservation", async () => {
   const stale = database({ stale: true, claim: true });
   assert.equal(await notifySavedBotRequest(stale, session, env, requestId, "retry", fetchImpl, publicLookup), "accepted");
   assert.equal(fetched, 1);
+});
+
+test("a held request never issues a new notification", async () => {
+  const db = database({stale:true,claim:true,instruction:"確認\n参考資料：[旧資料](/documents/22)だけ使用"});
+  const code = await notifySavedBotRequest(db,session,env,requestId,"retry",async ()=>assert.fail("unexpected delivery"),publicLookup);
+  assert.equal(code,"skipped");
+  assert.ok(!db.sql.some(sql=>sql.includes("bot_request_wakeups WHERE")));
 });

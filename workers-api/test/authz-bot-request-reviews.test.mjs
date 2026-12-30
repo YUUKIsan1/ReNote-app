@@ -20,7 +20,7 @@ const setup = `DO $$ DECLARE r text; BEGIN FOREACH r IN ARRAY ARRAY[${roles.map(
  GRANT UPDATE(title) ON documents TO ${writers};
   GRANT INSERT ON product_events TO ${writers};
  GRANT INSERT(task_id,event_type,from_status,to_status,created_at,updated_at) ON task_status_events TO ${writers};
- GRANT INSERT(user_id,project_id,title,excerpt,document_type,document_kind,post_format,publication_status,generated_at,created_at,updated_at) ON documents TO ${writers};
+ GRANT INSERT(user_id,project_id,title,excerpt,source_task_id,document_type,document_kind,post_format,publication_status,generated_at,created_at,updated_at) ON documents TO ${writers};
  GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO ${writers};`;
 const chain = ["create-bot-connections-production.sql","create-bot-writes-production.sql","create-bot-requests-production.sql",
   "create-bot-request-wakeups-production.sql","prune-bot-requests-production.sql","add-bot-assignee-routes-production.sql",
@@ -268,4 +268,59 @@ test("telemetry failure cannot undo a committed review, and a rolled-back approv
   assert.equal(emitted, false);
   assert.deepEqual((await f.admin("SELECT status FROM tasks WHERE id=$1", [f.tasks[1]])).rows[0], beforeTask);
   assert.equal((await f.admin("SELECT owner_review FROM bot_requests WHERE id=$1", [failed])).rows[0].owner_review, null);
+});
+
+test("the owner's inbox retains the review but hides a moved or closed result", {skip: !authzDbUrl()}, async t => {
+  const f = await fixture(t);
+  const id = await f.complete();
+  const card = async () => (await readBrowserBotInbox(f.client,f.session)).items.find(row=>row.id===id);
+  const draft = (await card()).result_id;
+  assert.ok(draft);
+  await f.admin("UPDATE documents SET project_id=NULL WHERE id=$1",[draft]);
+  assert.equal((await card()).result_id,null);
+  assert.equal((await card()).result_title,null);
+  await f.admin("UPDATE tasks SET project_id=NULL WHERE id=$1",[f.tasks[0]]);
+  assert.equal((await card()).result_id,draft);
+  await f.admin("UPDATE documents SET closed_at=now() WHERE id=$1",[draft]);
+  assert.equal((await card()).result_id,null);
+  assert.equal((await card()).result_title,null);
+});
+
+for (const change of ["task", "draft", "both", "closed", "protected"]) {
+  test(`OK only records the review after a change since display: ${change}`, {skip: !authzDbUrl()}, async t => {
+    const f = await fixture(t);
+    const id = await f.complete();
+    const card = async () => (await readBrowserBotInbox(f.client, f.session)).items.find(row => row.id === id);
+    const {result_id: draft, task_version: shown} = await card();
+    assert.ok(draft && shown);
+    if (change === "task" || change === "both") await f.admin("UPDATE tasks SET project_id=NULL WHERE id=$1", [f.tasks[0]]);
+    if (change === "draft" || change === "both") await f.admin("UPDATE documents SET project_id=NULL WHERE id=$1", [draft]);
+    if (change === "closed") await f.admin("UPDATE documents SET closed_at=now() WHERE id=$1", [draft]);
+    if (change === "protected") await f.admin("UPDATE documents SET protection_enabled=true,excerpt='',excerpt_ciphertext='SECRET',protection_key_version=1,protected_at=now() WHERE id=$1", [draft]);
+    const refreshed = await card();
+    assert.equal(refreshed.task_status, null);
+    assert.equal(refreshed.task_version, null);
+    assert.equal(refreshed.result_id, change === "both" ? draft : null);
+    // Even a caller with the fresh version from the destination may not approve via the old request.
+    const expected = change === "draft" || change === "closed" ? shown : await f.version("task", f.tasks[0]);
+    const result = await reviewBrowserBotRequest(f.client, f.session, id, {
+      decision: "accepted", client_operation_id: crypto.randomUUID(), expected_task_version: expected,
+    }, REVIEW_ON);
+    assert.equal(result.task_update, "skipped");
+    assert.equal((await f.admin("SELECT owner_review FROM bot_requests WHERE id=$1", [id])).rows[0].owner_review, "accepted");
+    assert.equal((await f.admin("SELECT status FROM tasks WHERE id=$1", [f.tasks[0]])).rows[0].status, "in_progress");
+    assert.equal((await f.admin("SELECT 1 FROM task_status_events WHERE task_id=$1 AND to_status='approved'", [f.tasks[0]])).rowCount, 0);
+  });
+}
+
+test("document inbox keeps the request but hides the title and link of a moved draft", {skip: !authzDbUrl()}, async t => {
+  const f = await fixture(t);
+  const id = await f.complete("document", f.documentId);
+  const card = async () => (await readBrowserBotInbox(f.client, f.session)).items.find(row => row.id === id);
+  const draft = (await card()).result_id;
+  assert.ok(draft);
+  await f.admin("UPDATE documents SET project_id=NULL,title='移動先の題名' WHERE id=$1", [draft]);
+  const moved = await card();
+  assert.equal(moved.result_id, null);
+  assert.equal(moved.result_title, null);
 });

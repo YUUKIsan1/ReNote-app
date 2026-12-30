@@ -7,7 +7,7 @@ import {
 } from "./bot-oauth-provider.ts";
 import { mcpEnabled } from "./bot-controls.ts";
 import { botManagementReady } from "./bot-management.ts";
-import { availableBotScopes, BOT_DOCUMENT_APPEND_SCOPE, BOT_DOCUMENT_READ_SCOPE, BOT_REQUEST_CREATE_SCOPE, BOT_REQUEST_SCOPE, BOT_SCOPES } from "./bot-auth.ts";
+import { availableBotScopes, BOT_CONTEXT_SCOPE, BOT_DOCUMENT_APPEND_SCOPE, BOT_DOCUMENT_READ_SCOPE, BOT_REQUEST_CREATE_SCOPE, BOT_REQUEST_SCOPE, BOT_SCOPES } from "./bot-auth.ts";
 import { readTextBody } from "./http.ts";
 import { logBotOAuthEvent } from "./bot-oauth-observation.ts";
 import { AuthorizationError } from "@cloudflare/workers-oauth-provider";
@@ -93,7 +93,7 @@ async function oauthRequest(
         !auth.scope.length ||
         auth.scope.length > BOT_SCOPES.length ||
         auth.scope.some((s) => !BOT_SCOPES.includes(s as (typeof BOT_SCOPES)[number])) ||
-        [BOT_REQUEST_SCOPE, BOT_DOCUMENT_READ_SCOPE, BOT_REQUEST_CREATE_SCOPE, BOT_DOCUMENT_APPEND_SCOPE].some(scope => auth.scope.includes(scope) && !offered.includes(scope)) ||
+        [BOT_REQUEST_SCOPE, BOT_DOCUMENT_READ_SCOPE, BOT_REQUEST_CREATE_SCOPE, BOT_DOCUMENT_APPEND_SCOPE, BOT_CONTEXT_SCOPE].some(scope => auth.scope.includes(scope) && !offered.includes(scope)) ||
         new Set(auth.scope).size !== auth.scope.length
       )
         return json({ error: "invalid_scope" }, 400);

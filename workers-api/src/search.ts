@@ -17,6 +17,12 @@ export function parseSearch(params: URLSearchParams): SearchParams | null {
   return { q, types: [...new Set(requested)], limit: Number(limit), knowledgeOnly: kind === "knowledge" };
 }
 
+// Both search surfaces use literal ILIKE and mask protected bodies before matching.
+export const searchPattern = (term: string) => `%${sanitizeSqlLike(term)}%`;
+export const documentSearchBody = (alias: "" | "d." = "") =>
+  `CASE WHEN NOT ${alias}protection_enabled THEN ${alias}excerpt END`;
+export const memoSearchBody = "CASE WHEN NOT m.protection_enabled THEN m.memo_text END";
+
 const projectAccess = `(p.user_id = $1 OR EXISTS (
   SELECT 1 FROM project_memberships pm WHERE pm.project_id = p.id AND pm.user_id = $1
 ))`;
@@ -27,14 +33,14 @@ const sources = {
   document: {
     fields: ["title", "body"],
     sql: `SELECT id, updated_at, title, protection_enabled AS protected,
-        CASE WHEN NOT protection_enabled THEN excerpt END AS body
+        ${documentSearchBody()} AS body
       FROM documents WHERE user_id = $1 AND closed_at IS NULL`,
   },
   memo: {
     fields: ["title", "body", "project_name"],
     sql: `SELECT m.id, m.updated_at, m.protection_enabled AS protected,
         CASE WHEN m.protection_enabled THEN m.protection_label END AS title,
-        CASE WHEN NOT m.protection_enabled THEN m.memo_text END AS body,
+        ${memoSearchBody} AS body,
         CASE WHEN NOT m.protection_enabled THEN p.name END AS project_name,
         CASE WHEN NOT m.protection_enabled THEN left(m.memo_text, 36) END AS preview
       FROM memos m LEFT JOIN projects p ON p.id = m.project_id WHERE ${memoListReadableSql}`,
@@ -88,7 +94,7 @@ function searchSql(type: Kind, knowledgeOnly: boolean) {
 export async function querySearch(client: PoolClient, userId: string, params: SearchParams) {
   const results = [];
   const failed_types: Kind[] = [];
-  const values = [userId, `%${sanitizeSqlLike(params.q)}%`, params.limit, params.q];
+  const values = [userId, searchPattern(params.q), params.limit, params.q];
   // A single reader connection runs independent statements, without a shared transaction.
   for (const type of params.types) {
     try {

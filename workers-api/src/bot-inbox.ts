@@ -1,7 +1,8 @@
+import { inspectReferenceLines, stripReferenceLines } from "../../shared/bot-references.ts";
 import { z } from "zod";
 import type { PoolClient } from "pg";
 import {
-  ASSIGNEE_LABELS, ASSIGNEE_SLOTS, BotRequestError, browser, conversationStorageReady, overnightStorageReady,
+  ASSIGNEE_LABELS, ASSIGNEE_SLOTS, BotRequestError, HISTORY_DRAFT_JOIN, browser, conversationStorageReady, overnightStorageReady,
   saveOwnerBotRequest, type OwnerRequestInput,
 } from "./bot-requests.ts";
 import { botDeadlineWindow, type BotDeadlinePolicy } from "./bot-request-deadlines.ts";
@@ -73,11 +74,14 @@ export function readBrowserBotInbox(client: Client, session: AuthenticatedSessio
          left(coalesce(st.title,sd.title),200) AS source_title,
          d.id::text AS result_id,left(d.title,200) AS result_title,
          ${storage.assignee ? "r.assignee_slot" : "NULL::text AS assignee_slot"},c.client_name,
-         st.status AS task_status,CASE WHEN st.id IS NOT NULL THEN ${VERSION("st")} END AS task_version
+         CASE WHEN d.id IS NOT NULL THEN st.status END AS task_status,
+         CASE WHEN st.id IS NOT NULL AND d.id IS NOT NULL THEN ${VERSION("st")} END AS task_version
        FROM bot_requests r
        LEFT JOIN tasks st ON r.source_kind='task' AND st.id=r.source_task_id AND st.user_id=r.user_id
+         AND st.project_id IS NOT DISTINCT FROM r.project_id
        LEFT JOIN documents sd ON r.source_kind='document' AND sd.id=r.source_document_id AND sd.user_id=r.user_id
-       LEFT JOIN documents d ON d.id=r.result_id AND d.user_id=r.user_id
+         AND sd.project_id IS NOT DISTINCT FROM r.project_id AND sd.closed_at IS NULL AND NOT sd.protection_enabled
+       ${HISTORY_DRAFT_JOIN}
        LEFT JOIN bot_connections c ON c.id=r.connection_id AND c.user_id=r.user_id
        WHERE ${UNREVIEWED}
          AND ($3::timestamptz IS NULL OR (r.completed_at,r.id)<($3::timestamptz,$4::uuid))
@@ -112,15 +116,13 @@ export type ReviewResult = {
 };
 
 export function redoInstruction(note: string, parent: string): string {
-  const full = `やり直し：${note}\n\n${parent}`;
-  const encoder = new TextEncoder();
-  if (encoder.encode(full).length <= 4096) return full;
-  let out = "";
-  for (const ch of full) {
-    if (encoder.encode(out + ch).length > 4096) break;
-    out += ch;
-  }
-  return out.trimEnd();
+  // Validate before adding the prefix, which would otherwise hide a first-line reference.
+  const original = inspectReferenceLines(parent);
+  if (original.needsEdit || stripReferenceLines(note) !== note) throw new BotRequestError("reference_ambiguous");
+  const full = `やり直し：${note}\n\n${original.text}`;
+  // Truncation could remove the owner's restrictions at the end of the request.
+  if (new TextEncoder().encode(full).length > 4096) throw new BotRequestError("snapshot_too_large");
+  return full;
 }
 
 /**
@@ -137,7 +139,7 @@ export async function reviewBrowserBotRequest(client: Client, session: Authentic
     if (!storage.ready) throw new BotInboxUnavailableError();
     const found = await client.query(
       `SELECT r.id::text,r.state,r.operation,r.source_kind,coalesce(r.source_task_id,r.source_document_id)::text AS source_id,
-         r.project_id::text,r.connection_id::text,r.instruction,(r.source_snapshot IS NOT NULL) AS had_snapshot,
+         r.project_id::text,r.result_id::text,r.connection_id::text,r.instruction,(r.source_snapshot IS NOT NULL) AS had_snapshot,
          ${storage.assignee ? "r.assignee_slot" : "NULL::text AS assignee_slot"},
          (r.completed_at>clock_timestamp()-interval '${INBOX_DAYS} days') AS recent,
          r.owner_review,r.owner_reviewed_at,r.owner_review_note,r.owner_review_operation_id::text
@@ -188,7 +190,7 @@ async function findReply(client: Client, userId: string, operationId: string) {
 }
 
 /** Same transition as an owner approval: only from pending/in_progress, only at the version the card showed. */
-async function approveSourceTask(client: Client, userId: string, row: { source_id: string; project_id: string | null }, expected: string | undefined,
+async function approveSourceTask(client: Client, userId: string, row: { source_id: string; project_id: string | null; result_id: string | null }, expected: string | undefined,
   onApproved: (taskId: string, projectId: string | null) => void) {
   if (row.project_id) {
     const project = await client.query("SELECT id FROM projects WHERE id=$1::bigint AND user_id=$2::bigint FOR SHARE", [row.project_id, userId]);
@@ -196,7 +198,10 @@ async function approveSourceTask(client: Client, userId: string, row: { source_i
   }
   const task = await client.query(
     `SELECT t.id::text,t.status,t.project_id::text,t.project_status_option_id::text,${VERSION("t")} AS version
-     FROM tasks t WHERE t.id=$1::bigint AND t.user_id=$2::bigint FOR UPDATE`, [row.source_id, userId]);
+     FROM tasks t JOIN documents d ON d.id=$4::bigint AND d.user_id=t.user_id
+       AND d.project_id IS NOT DISTINCT FROM t.project_id AND d.closed_at IS NULL AND NOT d.protection_enabled
+     WHERE t.id=$1::bigint AND t.user_id=$2::bigint AND t.project_id IS NOT DISTINCT FROM $3::bigint
+     FOR UPDATE OF t FOR SHARE OF d`, [row.source_id, userId, row.project_id, row.result_id]);
   const current = task.rows[0];
   if (!current) return "skipped" as const;
   if (!["pending", "in_progress"].includes(current.status)) return "not_applicable" as const;
@@ -237,6 +242,7 @@ async function saveRedoReply(client: Client, session: AuthenticatedSession, user
   };
   const slot = assigneeStored && row.assignee_slot && (ASSIGNEE_SLOTS as readonly string[]).includes(row.assignee_slot)
     ? row.assignee_slot as (typeof ASSIGNEE_SLOTS)[number] : null;
+  // A redo reuses the prompt, never the previous request's attachment permissions.
   const saved = await saveOwnerBotRequest(client, { userId, subject: session.subject }, input, slot, null, true, canNotify, options.deadlinePolicy);
   return { id: saved.id, request_mode: saved.request_mode ?? (overnight ? "overnight" : "deadline"), due_at: saved.due_at ?? null };
 }

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { PROMPT_SHORTCUTS, BOT_INSTRUCTION_LIMIT, appendInstruction, referenceLine, instructionReferences, removeReference } from "./composer.ts"
+import { PROMPT_SHORTCUTS, BOT_INSTRUCTION_LIMIT, appendInstruction } from "./composer.ts"
+import { referenceLine, stripReferenceLines } from "../../../../shared/bot-references.ts"
 
 test("prompt additions preserve the input and reject overflow instead of truncating", () => {
   assert.equal(BOT_INSTRUCTION_LIMIT, 1000)
@@ -9,23 +10,18 @@ test("prompt additions preserve the input and reject overflow instead of truncat
   assert.equal(appendInstruction("a".repeat(999), ""), "a".repeat(999))
 })
 
-test("multiple reference links round-trip as visible instruction text without bodies or extra fields", () => {
-  const one = { id: "12", title: "仕様[改訂]\\案\n第二行" }
-  const two = { id: "34", title: "比較資料" }
-  const text = `要約してください\n\n${referenceLine(one)}\n\n${referenceLine(two)}`
-  assert.deepEqual(instructionReferences(text), [{ id: "12", title: "仕様[改訂]\\案 第二行" }, two])
-  assert.equal(removeReference(text, "12"), `要約してください\n\n${referenceLine(two)}`)
-  assert.equal(instructionReferences(text + `\n${referenceLine(two)}`).length, 2)
+test("reissuing strips legacy references with escaped titles, whitespace and duplicate links", () => {
+  const one = referenceLine({ id: "12", title: "仕様[改訂]\\案\n第二行" })
+  const two = referenceLine({ id: "34", title: "比較資料" })
+  assert.equal(stripReferenceLines(`要約してください\n\n${one}\n\n${two}\n${two}  `), "要約してください")
   assert.throws(() => referenceLine({ id: "../other", title: "不正" }))
 })
 
-test("reference removal does not delete unrelated instructions or edited free text", () => {
+test("reissuing keeps prose with document paths and inline links", () => {
   const text = "本文を参照してください /documents/12"
-  assert.equal(removeReference(text, "12"), text)
-  assert.deepEqual(instructionReferences("参考資料：[不正](https://other.example/12)"), [])
-  assert.deepEqual(instructionReferences("参考資料：[不正](/documents/../12)"), [])
+  assert.equal(stripReferenceLines(text), text)
   const link = referenceLine({ id: "12", title: "資料" })
-  assert.equal(removeReference(`説明文の中の${link}は残す。\n\n${link}`, "12"), `説明文の中の${link}は残す。`)
+  assert.equal(stripReferenceLines(`説明文の中の${link}は残す。\n\n${link}`), `説明文の中の${link}は残す。`)
 })
 
 test("audience and exclusions insert editable plain text without truncating an existing prompt", () => {
@@ -35,5 +31,17 @@ test("audience and exclusions insert editable plain text without truncating an e
     const original = "あ".repeat(1000 - 2 - text.length)
     assert.equal(appendInstruction(original, shortcut!.text), original + "\n\n" + text)
     assert.equal(appendInstruction(original + "い", shortcut!.text), null)
+  }
+})
+
+test("only old attachment markup is stripped, never the author's reference limits", () => {
+  const rule = "参考資料：[前稿]のみ参照可。他の資料は使わない"
+  const prompt = "要約して\n" + rule
+  const link = referenceLine({ id: "18", title: "内部[資料]\\草稿" })
+  assert.equal(stripReferenceLines(prompt), prompt)
+  assert.equal(stripReferenceLines(prompt + "  "), prompt + "  ")
+  assert.equal(stripReferenceLines(`${prompt}\r\n  ${link}  `), prompt)
+  for (const fragment of ["参考資料：[旧名", "参考資料：[旧名]", "参考資料：[旧名](/do", link.slice(0, -1)]) {
+    assert.equal(stripReferenceLines(prompt + "\n" + fragment), prompt)
   }
 })

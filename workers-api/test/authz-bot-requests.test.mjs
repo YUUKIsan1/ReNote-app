@@ -25,7 +25,7 @@ const setup = `DO $$ DECLARE r text; BEGIN FOREACH r IN ARRAY ARRAY[${roles.map(
  GRANT SELECT ON users,withdrawn_users,withdrawal_storage_cleanups,projects,tasks,documents,project_status_options,task_status_events TO renote_workers_writer,renote_prod_workers_writer;
  GRANT UPDATE(name) ON projects TO renote_workers_writer,renote_prod_workers_writer;
  GRANT UPDATE(title) ON tasks,documents TO renote_workers_writer,renote_prod_workers_writer;
- GRANT INSERT(user_id,project_id,title,excerpt,document_type,document_kind,post_format,publication_status,generated_at,created_at,updated_at) ON documents TO renote_workers_writer,renote_prod_workers_writer;
+ GRANT INSERT(user_id,project_id,title,excerpt,source_task_id,document_type,document_kind,post_format,publication_status,generated_at,created_at,updated_at) ON documents TO renote_workers_writer,renote_prod_workers_writer;
  GRANT UPDATE(status,updated_at,project_status_option_id) ON tasks TO renote_workers_writer,renote_prod_workers_writer;
  GRANT INSERT(task_id,event_type,from_status,to_status,created_at,updated_at) ON task_status_events TO renote_workers_writer,renote_prod_workers_writer;
  GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO renote_workers_writer,renote_prod_workers_writer;`;
@@ -368,6 +368,7 @@ test("linked writes complete the request in the same transaction and do not run 
   const done = (await f.admin("SELECT state, result_id::text, result_status FROM bot_requests WHERE id=$1",[saved.id])).rows[0];
   assert.equal(done.state, "completed");
   assert.equal(done.result_id, created.id);
+  assert.equal((await f.admin("SELECT source_task_id::text FROM documents WHERE id=$1", [created.id])).rows[0].source_task_id, f.taskId);
   assert.equal(done.result_status, "draft");
   assert.equal((await f.admin("SELECT count(*)::int AS n FROM documents WHERE user_id=$1",[f.userId])).rows[0].n, before+1);
   assert.equal((await f.admin("SELECT count(*)::int AS n FROM bot_write_receipts WHERE connection_id=$1",[f.connectionId])).rows[0].n, 1);
@@ -700,6 +701,106 @@ test("listing expires only that owner's past-due pending rows and keeps them",{s
   const liveView = await useBotConnection(f.client, await tokenFor(f, ALL, secondConnection), ["bot_requests:read"], (actor, db) => queryBotRequests(db, actor, botRequestReadSchema.parse({ view: "pending", limit: 20 }), null));
   assert.deepEqual(liveView.items.map(item => item.id), [live.id]);
   await assert.rejects(f.cancel(saved.id), is("request_not_pending"));
+});
+
+test("task history and conversations hide a moved, closed or protected result without dropping its request", {skip:!authzDbUrl()}, async t => {
+  const f = await fixture(t);
+  const root = await f.create();
+  await f.admin("UPDATE documents SET source_task_id=$1,title='題名',excerpt='本文' WHERE id=$2", [f.taskId,f.documentId]);
+  await f.admin(`UPDATE bot_requests SET state='completed',completed_at=clock_timestamp(),result_id=$2,
+    result_status='draft',result_version='1:stamp' WHERE id=$1`, [root.id,f.documentId]);
+  const destination = (await f.admin(`INSERT INTO projects(user_id,name,last_activity_at,created_at,updated_at)
+    VALUES ($1,'移動先',now(),now(),now()) RETURNING id::text`, [f.userId])).rows[0].id;
+  const check = async (visible, title = "題名", excerpt = "本文") => {
+    const source = {source_kind:"task", source_id:f.taskId};
+    const listing = await listBrowserBotRequests(f.client, f.session, source, true);
+    const conversation = await readBrowserBotConversation(f.client, f.session, root.id);
+    for (const page of [listing, await f.list(), conversation]) {
+      assert.deepEqual(page.requests.map(r => [r.id,r.result_id]), [[root.id,visible ? f.documentId : null]]);
+    }
+    const [reply] = conversation.requests;
+    assert.equal(reply.result_available, visible);
+    assert.equal(reply.result_title, visible ? title : null);
+    assert.equal(reply.result_text, visible ? excerpt : null);
+    assert.ok(!reply.result_text_truncated);
+  };
+  await check(true);
+  await f.admin("UPDATE documents SET project_id=$1,title='移動先の題名',excerpt='移動先の本文' WHERE id=$2", [destination,f.documentId]);
+  await check(false);
+  const moveTask = project => f.admin("UPDATE tasks SET project_id=$1 WHERE id=$2", [project,f.taskId]);
+  await moveTask(destination);
+  await check(true, "移動先の題名", "移動先の本文");
+  await moveTask(f.projectId);
+  await check(false);
+  await moveTask(null);
+  await check(false);
+  await f.admin("UPDATE documents SET project_id=NULL WHERE id=$1", [f.documentId]);
+  await check(true, "移動先の題名", "移動先の本文");
+  await f.admin("UPDATE documents SET closed_at=now() WHERE id=$1", [f.documentId]);
+  await check(false);
+  await f.admin("UPDATE documents SET closed_at=NULL,protection_enabled=true,excerpt='',excerpt_ciphertext='SECRET',protection_key_version=1,protected_at=now() WHERE id=$1", [f.documentId]);
+  await check(false);
+});
+
+test("latest task draft follows completion order beyond the first 50 requests and rechecks access", {skip:!authzDbUrl()}, async t => {
+  const f = await fixture(t);
+  const otherConnection = crypto.randomUUID();
+  await f.admin(`INSERT INTO bot_connections(id,user_id,supabase_subject,client_id,provider_grant_id,scopes,expires_at)
+    VALUES($1,$2,$3,'second',$4,$5::text[],clock_timestamp()+interval '1 hour')`,
+    [otherConnection, f.userId, f.subject, crypto.randomUUID(), ALL]);
+  const first = await f.create();
+  const second = await f.create(await f.input({ connection_id: otherConnection }));
+  await f.admin("UPDATE documents SET source_task_id=$1 WHERE id=$2", [f.taskId, f.documentId]);
+  const earlier = (await f.admin(`INSERT INTO documents(user_id,project_id,source_task_id,title,document_type,generated_at,created_at,updated_at)
+    VALUES($1,$2,$3,'早く完了した稿','draft',now(),now(),now()) RETURNING id::text`, [f.userId, f.projectId, f.taskId])).rows[0].id;
+  await f.admin(`UPDATE bot_requests SET state='completed', result_status='draft', result_version='1:stamp',
+      created_at=now()-CASE WHEN id=$1 THEN interval '5 minutes' ELSE interval '4 minutes' END,
+      completed_at=now()-CASE WHEN id=$1 THEN interval '2 minutes' ELSE interval '3 minutes' END,
+      result_id=CASE WHEN id=$1 THEN $3::bigint ELSE $4::bigint END WHERE id IN ($1,$2)`,
+    [first.id, second.id, f.documentId, earlier]);
+  const source = { source_kind: "task", source_id: f.taskId };
+  const history = () => listBrowserBotRequests(f.client, f.session, source, true);
+  const page = await history();
+  assert.deepEqual(page.requests.map(row => row.id), [second.id, first.id]);
+  assert.equal(page.latest_draft_id, f.documentId);
+  const otherProject = (await f.admin(`INSERT INTO projects(user_id,name,last_activity_at,created_at,updated_at)
+    VALUES ($1,'移動先',now(),now(),now()) RETURNING id::text`, [f.userId])).rows[0].id;
+  const moveDraft = project => f.admin("UPDATE documents SET project_id=$1 WHERE id=$2", [project,f.documentId]);
+  const moveTask = project => f.admin("UPDATE tasks SET project_id=$1 WHERE id=$2", [project,f.taskId]);
+  await moveDraft(otherProject);
+  assert.equal((await history()).latest_draft_id, earlier);
+  await moveDraft(f.projectId);
+  await moveTask(otherProject);
+  assert.equal((await history()).latest_draft_id, null);
+  await moveDraft(otherProject);
+  assert.equal((await history()).latest_draft_id, f.documentId);
+  await moveDraft(null);
+  assert.equal((await history()).latest_draft_id, null);
+  await moveTask(null);
+  assert.equal((await history()).latest_draft_id, f.documentId);
+  await moveTask(f.projectId);
+  assert.equal((await history()).latest_draft_id, earlier);
+  await moveDraft(f.projectId);
+  await f.admin(`INSERT INTO bot_requests(id,user_id,supabase_subject,connection_id,client_operation_id,fingerprint,source_kind,source_task_id,
+      project_id,source_version,operation,instruction,write_request_id,state,created_at,cancelled_at)
+    SELECT gen_random_uuid(),$1,$2,$3,gen_random_uuid(),repeat('a',64),'task',$4,$5,'1:stamp','create_document_draft','取消',
+      gen_random_uuid(),'cancelled',now()-interval '1 minute',now() FROM generate_series(1,50)`,
+    [f.userId, f.subject, f.connectionId, f.taskId, f.projectId]);
+  const full = await history();
+  assert.equal(full.truncated, true);
+  assert.equal(full.requests.length, 50);
+  assert.ok(full.requests.every(row => row.state === "cancelled"));
+  assert.equal(full.latest_draft_id, f.documentId);
+  const other = await f.user("draft_neighbor");
+  assert.equal((await listBrowserBotRequests(f.client, { ...f.session, subject: other.subject }, source)).latest_draft_id, null);
+  await f.admin("UPDATE documents SET protection_enabled=true,excerpt='',excerpt_ciphertext='SECRET',protection_key_version=1,protected_at=now() WHERE id=$1", [f.documentId]);
+  assert.equal((await history()).latest_draft_id, earlier);
+  await f.admin("UPDATE documents SET closed_at=now() WHERE id=$1", [earlier]);
+  assert.equal((await history()).latest_draft_id, null);
+  await f.admin("UPDATE documents SET closed_at=NULL,publication_status='published',published_at=now() WHERE id=$1", [earlier]);
+  assert.equal((await history()).latest_draft_id, null);
+  await f.admin("UPDATE documents SET publication_status='draft',published_at=NULL,source_task_id=NULL WHERE id=$1", [earlier]);
+  assert.equal((await history()).latest_draft_id, null);
 });
 
 test("source history returns only that owner's rows for the requested item",{skip:!authzDbUrl()},async t=>{
@@ -1313,8 +1414,8 @@ test("enabled conversations preserve standard create/history/MCP when the legacy
  const f=await fixture(t),statements=[];
  const legacy={async query(sql,params){
   const text=String(sql);statements.push(text);
-  if(text.includes("count(*)=4 AS ready FROM pg_attribute"))return {rows:[{ready:false}]};
-  assert.doesNotMatch(text,/\b(request_mode|due_at|conversation_id|reply_to_request_id)\b/);
+  if(text.includes("AS references_ready"))return {rows:[{ready:false}]};
+  assert.doesNotMatch(text,/\b(request_mode|due_at|conversation_id|reply_to_request_id|reference_document_ids)\b/);
   return f.client.query(sql,params);
  }};
  const saved=await createBrowserBotRequest(legacy,f.session,await f.input(),{conversations:true});
@@ -1325,7 +1426,7 @@ test("enabled conversations preserve standard create/history/MCP when the legacy
  const page=await useBotConnection(f.client,token,["bot_requests:read"],actor=>queryBotRequests(legacy,actor,{view:"pending",limit:10},null,{conversations:true}));
  assert.equal(page.items[0].id,saved.id);assert.equal(Object.hasOwn(page.items[0],"request_mode"),false);
  assert.equal(await readBrowserBotConversation(legacy,f.session,saved.id),null);
- assert.equal(statements.filter(sql=>sql.includes("count(*)=4 AS ready FROM pg_attribute")).length,4);
+ assert.equal(statements.filter(sql=>sql.includes("AS references_ready")).length,4);
  await assert.rejects(createBrowserBotRequest(legacy,f.session,await f.input({request_mode:"immediate"}),{conversations:true}),e=>e.name==="ZodError");
 });
 
@@ -1511,12 +1612,19 @@ test("reply results require a live owned document and the original grant, even i
   const other = await f.user("reply_other");
   await f.client.query("RESET ROLE");
   const project = await seedProject(f.client, other.id);
+  const sameOwner = await seedProject(f.client, f.userId, "Another project");
   await f.client.query(`SET ROLE ${f.role}`);
+  await f.admin("UPDATE documents SET project_id=$1 WHERE id=$2", [sameOwner, f.documentId]);
+  assert.equal((await read()).reply_to_result_id, null);
   await f.admin("UPDATE documents SET project_id=$1 WHERE id=$2", [project, f.documentId]);
   assert.equal((await read()).reply_to_result_id, null);
   await f.admin("UPDATE documents SET user_id=$1 WHERE id=$2", [other.id, f.documentId]);
   assert.equal((await read()).reply_to_result_id, null);
   await f.admin("UPDATE documents SET user_id=$1, project_id=NULL WHERE id=$2", [f.userId, f.documentId]);
+  assert.equal((await read()).reply_to_result_id, null);
+  await f.admin("UPDATE documents SET project_id=$1,closed_at=now() WHERE id=$2", [f.projectId, f.documentId]);
+  assert.equal((await read()).reply_to_result_id, null);
+  await f.admin("UPDATE documents SET closed_at=NULL WHERE id=$1", [f.documentId]);
   assert.equal((await read()).reply_to_result_id, f.documentId);
   await f.admin("DELETE FROM bot_requests WHERE id=$1", [root.id]);
   assert.equal((await read()).reply_to_result_id, null);
@@ -1536,6 +1644,10 @@ test("reply results require a live owned document and the original grant, even i
   assert.equal((await read()).reply_to_result_id, null);
   await f.admin("DELETE FROM bot_requests WHERE id=$1", [root.id]);
   await replace(f.connectionId);
+  assert.equal((await read()).reply_to_result_id, f.documentId);
+  await f.admin("UPDATE documents SET protection_enabled=true,excerpt='',excerpt_ciphertext='SECRET',protection_key_version=1,protected_at=now() WHERE id=$1", [f.documentId]);
+  assert.equal((await read()).reply_to_result_id, null);
+  await f.admin("UPDATE documents SET protection_enabled=false,excerpt_ciphertext=NULL,protection_key_version=NULL,protected_at=NULL WHERE id=$1", [f.documentId]);
   assert.equal((await read()).reply_to_result_id, f.documentId);
   await f.admin("DELETE FROM documents WHERE id=$1", [f.documentId]);
   assert.equal((await read()).reply_to_result_id, null);
@@ -1663,4 +1775,62 @@ test("content protection keeps only titles visible without fresh TOTP", {skip:!a
   assert.equal(await taskCopy(),"edited");
   const cleared = await c.query("SELECT excerpt_ciphertext,memo_text_ciphertext FROM documents,memos WHERE documents.id=$1 AND memos.id=$2",[id,mid]);
   assert.deepEqual(cleared.rows[0],{excerpt_ciphertext:null,memo_text_ciphertext:null});
+});
+
+test("document history and conversation retain only the request across a project boundary", {skip: !authzDbUrl()}, async t => {
+  const f = await fixture(t);
+  const source = {source_kind:"document", source_id:f.documentId};
+  const root = await f.create(await f.input(source));
+  const {write_request_id} = (await f.admin("SELECT write_request_id FROM bot_requests WHERE id=$1", [root.id])).rows[0];
+  const draft = await linked(f, "create_document_draft", {
+    request_id:write_request_id, bot_request_id:root.id, project_id:f.projectId, title:"結果", body:"元の本文",
+  });
+  const check = async visible => {
+    const conversation = await readBrowserBotConversation(f.client, f.session, root.id);
+    for (const page of [await listBrowserBotRequests(f.client, f.session, source, true), await f.list(), conversation]) {
+      assert.deepEqual(page.requests.map(r => [r.id, r.result_id]), [[root.id, visible ? draft.id : null]]);
+    }
+    const [result] = conversation.requests;
+    assert.equal(result.result_available, visible);
+    if (!visible) {
+      assert.equal(result.result_title, null);
+      assert.equal(result.result_text, null);
+      assert.ok(!result.result_text_truncated);
+    }
+  };
+  await check(true);
+  await f.admin("UPDATE documents SET project_id=NULL,title='別の題名',excerpt='別の本文' WHERE id=$1", [draft.id]);
+  await check(false);
+  await f.admin("UPDATE documents SET project_id=NULL WHERE id=$1", [f.documentId]);
+  await check(true);
+  await f.admin("UPDATE documents SET closed_at=now() WHERE id=$1", [f.documentId]);
+  await check(false);
+});
+
+test("sent and received references and linked replays respect draft movement, closure and protection", {skip: !authzDbUrl()}, async t => {
+  const f = await museSenderFixture(t, "renote_prod_workers_writer");
+  await bindAssigneeRoute(f.client, f.session, {slot:"muse", connection_id:f.muse}, {muse:true});
+  const saved = await f.send(f.request);
+  const [pending] = (await f.read(f.receiver, "received", "pending")).items;
+  const args = {request_id:pending.write_request_id, project_id:pending.project_id, title:"結果", body:"本文", bot_request_id:saved.id};
+  const write = () => useBotConnection(f.client, f.receiver, f.receiver.scopes, (actor,db) =>
+    runBotWrite(db, actor, "create_document_draft", args, crypto.randomUUID(), new AbortController().signal, undefined, {botRequestsEnabled:true,assigneesEnabled:true}));
+  const draft = await write();
+  const check = async visible => {
+    assert.deepEqual((await f.read(f.sender,"sent")).items.map(r => r.result_id), visible ? [draft.id] : []);
+    assert.deepEqual((await f.read(f.receiver,"received")).items.map(r => r.result_id), [visible ? draft.id : null]);
+    if (visible) assert.equal((await write()).id, draft.id);
+    else await assert.rejects(write(), isWrite("target_unavailable"));
+  };
+  await check(true);
+  const destination = (await f.admin(`INSERT INTO projects(user_id,name,last_activity_at,created_at,updated_at)
+    VALUES ($1,'移動先',now(),now(),now()) RETURNING id::text`, [f.userId])).rows[0].id;
+  await f.admin("UPDATE documents SET project_id=$1 WHERE id=$2", [destination,draft.id]);
+  await check(false);
+  await f.admin("UPDATE documents SET project_id=$1,closed_at=now() WHERE id=$2", [f.projectId,draft.id]);
+  await check(false);
+  await f.admin("UPDATE documents SET closed_at=NULL WHERE id=$1", [draft.id]);
+  await check(true);
+  await f.admin("UPDATE documents SET protection_enabled=true,excerpt='',excerpt_ciphertext='SECRET',protection_key_version=1,protected_at=now() WHERE id=$1", [draft.id]);
+  await check(false);
 });

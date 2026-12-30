@@ -99,6 +99,38 @@ test("a pending request response points only at the owner's own item", async () 
   assert.equal((await external.json()).error.details, undefined);
 });
 
+test("task history publishes only the latest available draft path even when that request is outside the page", async () => {
+  const headers = { authorization: `Bearer ${await jwt()}` };
+  for (const truncated of [false, true]) {
+    const client = { async query(sql) {
+      if (sql.includes("FROM users")) return { rows: [{ id: "42" }] };
+      if (!sql.includes("FROM bot_requests r")) return { rows: [] };
+      assert.match(sql, /d\.project_id IS NOT DISTINCT FROM t\.project_id/);
+      const rows = Array.from({ length: truncated ? 51 : 2 }, (_, i) => ({
+        id: crypto.randomUUID(), source_kind: "task", source_id: "12", operation: "create_document_draft",
+        instruction: i === 0 ? "確認\n参考資料：[途中の非公開名](/d" : "確認\n参考資料：[前稿]のみ参照可",
+        state: "completed", result_id: !truncated && i === 1 ? "99" : "50", latest_draft_id: "99",
+        created_at: "2026-11-14T00:00:00Z", expires_at: "2099-01-01T00:00:00Z",
+      }));
+      return { rows };
+    }};
+    const response = await handleBotRequests(new Request("https://api.example/api/v1/bot/requests?source_kind=task&source_id=12", { headers }),
+      enabled, fetch, async (_env, run) => run(client));
+    assert.equal(response.status, 200);
+    const page = await response.json();
+    assert.equal(page.latest_draft_href, "/documents/99");
+    assert.equal(page.requests[0].instruction, "確認");
+    assert.equal(page.requests[0].reference_needs_edit, true);
+    assert.equal(page.requests[1].instruction, "確認\n参考資料：[前稿]のみ参照可");
+    assert.equal(page.requests[1].reference_needs_edit, undefined);
+    assert.doesNotMatch(JSON.stringify(page), /途中の非公開名/);
+    assert.equal(page.truncated, truncated);
+    assert.equal(page.requests.length, truncated ? 50 : 2);
+    assert.equal(page.requests[0].result_href, "/documents/50");
+    assert.equal(Object.hasOwn(page.requests[0], "latest_draft_id"), false);
+  }
+});
+
 test("listing keeps a past-due request and expires only the signed-in user's pending rows", async () => {
   const updates = [];
   const queries = [];
@@ -225,6 +257,28 @@ test("conversation detail reuses the private request-list route without acceptin
  assert.deepEqual(await response.json(),page);
 });
 
+test("hidden task results keep the request without a link, title or excerpt in both browser views", async () => {
+  const headers = {authorization:`Bearer ${await jwt()}`};
+  const id = crypto.randomUUID();
+  const row = {id, source_kind:"task", source_id:"12", state:"completed", operation:"create_document_draft",
+    instruction:"元の依頼", created_at:new Date(0), expires_at:new Date(), result_id:null};
+  for (const thread of [false,true]) {
+    const url = thread ? `conversation_id=${id}` : "source_kind=task&source_id=12";
+    const page = {truncated:false, requests:[thread
+      ? {...row, result_id:"99", result_available:false, result_title:"移動先の題名", result_text:"移動先の本文", result_text_truncated:true}
+      : row]};
+    const response = await handleBotRequests(new Request(`https://api.example/api/v1/bot/requests?${url}`, {headers}),
+      {...enabled,BOT_REQUEST_CONVERSATIONS_ENABLED:"true"}, fetch, async () => page);
+    assert.equal(response.status, 200);
+    const [result] = (await response.json()).requests;
+    assert.equal(result.instruction, row.instruction);
+    assert.equal(result.result_href, null);
+    assert.equal(result.result_available, false);
+    assert.doesNotMatch(JSON.stringify(result), /移動先|documents\/99|result_id/);
+    if (thread) assert.equal(result.result_text_truncated, false);
+  }
+});
+
 test("conversation detail returns the same 404 as flag-off when storage is not ready", async()=>{
  const headers={authorization:`Bearer ${await jwt()}`},queries=[];
  const request=()=>new Request(`https://api.example/api/v1/bot/requests?conversation_id=${crypto.randomUUID()}`,{headers});
@@ -235,7 +289,7 @@ test("conversation detail returns the same 404 as flag-off when storage is not r
   if(sql==="BEGIN")inTransaction=true;
   if(sql==="COMMIT"||sql==="ROLLBACK")inTransaction=false;
   if(sql.includes("FROM users"))return {rows:[{id:"42"}]};
-  if(sql.includes("count(*)=4 AS ready FROM pg_attribute")){assert.equal(inTransaction,true);return {rows:[{ready:false}]};}
+  if(sql.includes("AS references_ready")){assert.equal(inTransaction,true);return {rows:[{ready:false}]};}
   if(sql.includes("FROM bot_requests"))throw Object.assign(Error("private database detail"),{code:"42703"});
   return {rows:[]};
  }};
@@ -449,7 +503,7 @@ function taskRequestFixture(t, mode) {
         if (sql.includes("SELECT project_id::text FROM tasks")) return { rows: [{ project_id: null }] };
         if (sql.includes("FROM tasks s")) return { rows: [{ title: "Task", version: input.expected_source_version }] };
         if (sql.includes("INSERT INTO bot_requests ")) {
-          state.stored = { ...row, fingerprint: params[5] };
+          state.stored = { ...row, fingerprint: params[5], instruction: params[12] };
           return { rows: [row] };
         }
         if (sql.includes("to_regclass")) return { rows: [{ present: true, has_mode: Boolean(mode) }] };
@@ -483,7 +537,7 @@ function taskRequestFixture(t, mode) {
     }, db, context);
     return response.json();
   }
-  return { save, config, state, id };
+  return { save, config, state, id, input };
 }
 
 test("a task save returns after commit and reservation while a slow wake completes separately", async t => {
@@ -615,4 +669,53 @@ test("immediate pilot saves still deliver exactly the saved event", async t => {
   await Promise.all(state.jobs);
   assert.equal(state.sends, 1);
   assert.deepEqual(state.payload, { event: "bot_request.saved" });
+});
+
+for (const mode of [undefined,"overnight","redo"]) test(`reference restrictions survive ${mode ?? "regular"} saves but ambiguous input cannot be sent`, async t => {
+  const { save, state, config, input } = taskRequestFixture(t, mode ? "overnight" : undefined);
+  config.BOT_REQUESTS_WEBHOOK_ENABLED = "false";
+  const op = crypto.randomUUID();
+  const post = text => mode === "redo"
+    ? save(undefined, null, `/${op}/review`, {decision:"redo", note:text, client_operation_id:crypto.randomUUID()})
+    : save(undefined, null, "", {...input, [mode ? "overnight_note" : "instruction"]:text});
+  const invalid = await post("参考資料：[以前の名前](/docu");
+  assert.equal(invalid.error?.code, "reference_ambiguous");
+  assert.doesNotMatch(JSON.stringify(invalid), /以前の名前/);
+  assert.equal(state.stored, null);
+  const restriction = "参考資料：[前稿]のみ参照可。他の資料は使わない";
+  const valid = await post(restriction);
+  assert.equal(valid.error, undefined);
+  assert.ok(state.stored.instruction.includes(restriction));
+  assert.equal(state.sends,0);
+});
+
+test("acceptance rechecks the saved project and locks the still-visible draft before approving", async () => {
+  const { reviewBrowserBotRequest } = await import("../src/bot-inbox.ts");
+  const id = crypto.randomUUID(), version = "1:2026-12-01T00:00:00.000000Z";
+  let recorded = false;
+  const db = { async query(sql, params) {
+    if (sql.includes("FROM users")) return {rows:[{id:"42"}]};
+    if (sql.includes("pg_attribute")) return {rows:[{ready:true,assignee:true}]};
+    if (sql.includes("FROM bot_requests r")) return {rows:[{id,operation:"create_document_draft",state:"completed",recent:true,
+      source_kind:"task",source_id:"3",project_id:"4",result_id:"5"}]};
+    if (sql.includes("FROM projects")) return {rows:[{id:"4"}]};
+    if (sql.includes("FROM tasks t")) {
+      assert.match(sql,/t\.project_id IS NOT DISTINCT FROM \$3::bigint/);
+      assert.match(sql,/d\.project_id IS NOT DISTINCT FROM t\.project_id/);
+      assert.match(sql,/d\.closed_at IS NULL AND NOT d\.protection_enabled/);
+      assert.match(sql,/FOR UPDATE OF t FOR SHARE OF d/);
+      assert.deepEqual(params,["3","42","4","5"]);
+      return {rows:[]};
+    }
+    if (sql.includes("UPDATE bot_requests SET owner_review")) {
+      recorded = true;
+      return {rows:[{owner_reviewed_at:new Date()}]};
+    }
+    assert.doesNotMatch(sql,/UPDATE tasks|INSERT INTO (task_status_events|product_events)/);
+    return {rows:[]};
+  }};
+  const result = await reviewBrowserBotRequest(db,{kind:"browser",subject:crypto.randomUUID()},id,
+    {decision:"accepted",client_operation_id:crypto.randomUUID(),expected_task_version:version},{overnight:false,canNotify:()=>false});
+  assert.equal(result.task_update,"skipped");
+  assert.ok(recorded);
 });

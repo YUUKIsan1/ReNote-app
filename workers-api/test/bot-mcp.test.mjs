@@ -512,6 +512,7 @@ test("bot request tools stay hidden unless the dedicated flag and scope are both
   assert.deepEqual(await names(enabled.env, enabled.run), ["list_tasks", "list_bot_requests", "create_document_draft"]);
   const requestTool=(await message(await handleBotMcp(rpc("tools/list"),enabled.env,enabled.run))).result.tools.find(tool=>tool.name==="list_bot_requests");
   assert.match(requestTool.description, /受信.*view=completed.*result_id.*result_status/);
+  assert.match(requestTool.description, /移動.*閉鎖.*保護/);
   assert.match(requestTool.description, /result_statusは依頼完了時点の値/);
   assert.match(requestTool.description,/Task本文は目的・判断\/問題\/成果・作成時の説明だけ/);
   assert.match(requestTool.description,/関連資料は含まない/);
@@ -801,9 +802,12 @@ test("draft guidance checks reference limits before style and verifies unchanged
   assert.equal(f.calls.length, 0);
 });
 
-test("task and resume reads respect reference limits without document access", async () => {
-  for (const scope of ["tasks:read", "resume:read"]) {
-    const { instructions, tools } = await discover(workflowFixture(["bot_requests:read", scope]));
+test("task, resume and context reads respect reference limits without document access", async () => {
+  for (const scope of ["tasks:read", "resume:read", "context:read"]) {
+    const f = workflowFixture(["bot_requests:read", scope]);
+    if (scope === "context:read") f.env.MCP_CONTEXT_PACK_ENABLED = "true";
+    const { instructions, tools } = await discover(f);
+    assert.equal(tools.some(tool => tool.name === "get_context_pack"), scope === "context:read");
     const requests = tools.find(tool => tool.name === "list_bot_requests");
     for (const text of [instructions, requests.description]) {
       assert.match(text, /範囲外の資料は一覧も本文も取得しない/);
@@ -899,4 +903,42 @@ test("write and append failures preserve the code, with safe operation-specific 
   await check("append_document_section", { ...section, body: "あ".repeat(5500) }, "document_too_large", /16KiB.*64KiB/);
   await check("append_sheet_rows", rows, "version_conflict", /get_document.*revision.*同じrequest_id/);
   await check("append_sheet_rows", rows, "invalid_rows", /get_document.*sheet.columns.*列ID.*型.*選択肢/);
+});
+
+test("context packs require new consent and request grants before any data SQL", async () => {
+  const invoke = async (f, args) => message(await handleBotMcp(rpc("tools/call",
+    { name: "get_context_pack", arguments: args }), f.env, f.run));
+  const direct = { scope: { task_id: "7" } };
+  for (const [scopes, flag] of [[["documents:read", "tasks:read", "bot_requests:read"], "true"], [["tasks:read", "context:read"], "false"]]) {
+    const f = workflowFixture(scopes);
+    f.env.MCP_CONTEXT_PACK_ENABLED = flag;
+    const { instructions, tools } = await discover(f);
+    assert.ok(!tools.some(t => t.name === "get_context_pack"));
+    assert.doesNotMatch(instructions, /get_context_pack/);
+    const denied = await invoke(f, direct);
+    assert.ok(denied.error || denied.result?.isError);
+    assert.equal(f.calls.length, 0);
+  }
+  const f = workflowFixture(["context:read"]);
+  f.env.MCP_CONTEXT_PACK_ENABLED = "true";
+  const { tools } = await discover(f);
+  assert.equal(tools.find(t => t.name === "get_context_pack")?.annotations.readOnlyHint, true);
+  for (const args of [{ bot_request_id: crypto.randomUUID() }, { ...direct, document_ids: ["42"] }, {}, { scope: { project_id: "5" } }]) {
+    const denied = await invoke(f, args);
+    assert.ok(denied.error || denied.result?.isError);
+    assert.equal(f.calls.length, 0);
+  }
+  const received = workflowFixture(["context:read", "bot_requests:read"]);
+  received.env.MCP_CONTEXT_PACK_ENABLED = "true";
+  assert.match((await discover(received)).instructions, /list_bot_requests[\s\S]*参照範囲[\s\S]*get_context_pack[\s\S]*bot_request_id/);
+  const missing = await invoke(received, { bot_request_id: crypto.randomUUID() });
+  assert.equal(missing.result.isError, true);
+  assert.equal(received.calls.length, 1);
+  assert.ok(received.calls[0].values.includes(connectionId));
+  assert.ok(received.calls[0].values.includes(subject));
+  f.client.query = async sql => ({ rows: sql.includes("AS match_rank") ? [
+    { kind: "task", id: "7", title: "記事", body: "記事の目的", updated_at: "2026-12-01T01:00:00Z", task_id: "7" },
+  ] : [{ title: "記事", task_id: "7" }] });
+  const result = await invoke(f, direct);
+  assert.equal(JSON.parse(result.result.content[0].text).items[0].excerpt, "記事の目的");
 });

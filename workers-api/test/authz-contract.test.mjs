@@ -186,7 +186,36 @@ test("task: owner and project member can read; outsider gets not-found", { skip:
   const taskId = await seedTask(client, owner, { projectId });
   assert.equal((await queryTaskShow(client, owner, taskId)).task.id, taskId);
   assert.equal((await queryTaskShow(client, member, taskId)).task.id, taskId);
+  const draft = await seedDocument(client, owner, { projectId, title: "非公開の下書き" });
+  await client.query("UPDATE documents SET source_task_id=$1 WHERE id=$2", [taskId, draft]);
+  assert.deepEqual((await queryTaskShow(client, owner, taskId)).task.related_documents.map(d => d.id), [draft]);
+  assert.deepEqual((await queryTaskShow(client, member, taskId)).task.related_documents, []);
   await assert.rejects(queryTaskShow(client, outsider, taskId), notFound);
+});
+
+test("task related documents follow both current projects, including two unassigned rows", { skip: !DB_READY }, async t => {
+  const { client, owner } = await seededDb(t);
+  const original = await seedProject(client, owner, "Original");
+  const destination = await seedProject(client, owner, "Destination");
+  const task = await seedTask(client, owner, { projectId: original });
+  const draft = await seedDocument(client, owner);
+  const related = async () => (await queryTaskShow(client, owner, task)).task.related_documents.map(d => d.id);
+  const moveDraft = project => client.query("UPDATE documents SET project_id=$1 WHERE id=$2", [project,draft]);
+  const moveTask = project => client.query("UPDATE tasks SET project_id=$1 WHERE id=$2", [project,task]);
+  await linkTaskDocument(client, owner, task, draft);
+  assert.deepEqual(await related(), [draft]);
+  await moveDraft(destination);
+  assert.deepEqual(await related(), []);
+  await moveTask(destination);
+  assert.deepEqual(await related(), [draft]);
+  await moveTask(original);
+  assert.deepEqual(await related(), []);
+  await moveTask(null);
+  assert.deepEqual(await related(), []);
+  await moveDraft(null);
+  assert.deepEqual(await related(), [draft]);
+  await moveTask(original);
+  assert.deepEqual(await related(), []);
 });
 
 test("task: outsider cannot update, transition, or delete", { skip: !DB_READY }, async (t) => {
@@ -864,4 +893,37 @@ test("project timeline: a removed member cannot edit a deadline even as the task
   await assert.rejects(updateTask(client, member, id, { expected_project_id: project, scheduled_at: "2027-01-01T00:00:00Z" }), notFound);
   assert.equal((await client.query("SELECT scheduled_at FROM tasks WHERE id=$1", [id])).rows[0].scheduled_at, null);
   assert.equal((await new PostgresProjectReader(client, member).timeline()).tasks.length, 0);
+});
+
+test("document metadata, export and project counts follow both sides of a task link", {skip: !DB_READY}, async t => {
+  const {client, owner} = await seededDb(t);
+  const first = await seedProject(client, owner, "First");
+  const second = await seedProject(client, owner, "Second");
+  const task = await seedTask(client, owner, {projectId:first});
+  const draft = await seedDocument(client, owner, {projectId:first});
+  await client.query("UPDATE documents SET source_task_id=$1 WHERE id=$2", [task,draft]);
+  const reader = new PostgresProjectReader(client, owner);
+  const check = async (project, visible) => {
+    const listing = await reader.listDocuments({paginate:false});
+    const detail = await reader.getDocument(draft);
+    for (const doc of [listing.documents.find(d => d.id === draft), detail.document]) {
+      if (visible) assert.equal(doc.source_task.title, "改名後のタスク");
+      else assert.equal(doc.source_task, null);
+    }
+    const {markdown} = await reader.getDocumentMarkdown(draft);
+    assert.equal(markdown.includes("改名後のタスク"), visible);
+    assert.equal(markdown.includes("source_task_id: null"), !visible);
+    if (project) assert.equal((await reader.inbox(project)).progress.production.review_waiting, visible ? 1 : 0);
+  };
+  await client.query("UPDATE documents SET project_id=$1 WHERE id=$2", [second,draft]);
+  await client.query("UPDATE tasks SET title='改名後のタスク',status='waiting_approval' WHERE id=$1", [task]);
+  await check(second, false);
+  await client.query("UPDATE tasks SET project_id=$1 WHERE id=$2", [second,task]);
+  await check(second, true);
+  await client.query("UPDATE tasks SET project_id=NULL WHERE id=$1", [task]);
+  await check(second, false);
+  await client.query("UPDATE documents SET project_id=NULL WHERE id=$1", [draft]);
+  await check(null, true);
+  await client.query("UPDATE tasks SET project_id=$1 WHERE id=$2", [first,task]);
+  await check(null, false);
 });

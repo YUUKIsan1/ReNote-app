@@ -1,3 +1,4 @@
+import { inspectReferenceLines } from "../../shared/bot-references.ts";
 import { recordDocumentRevision } from "./document-revisions.ts";
 import { z } from "zod";
 import type { PoolClient } from "pg";
@@ -226,7 +227,7 @@ export async function runBotWrite(
       const loadRequest = async (filter: string) => {
         const requestSql =
           `SELECT operation, source_kind, source_task_id::text, source_document_id::text, project_id::text, source_version, target_status,
-            write_request_id::text, state, expires_at > clock_timestamp() AS actionable
+            write_request_id::text, state, instruction, expires_at > clock_timestamp() AS actionable
            FROM bot_requests WHERE id=$1::uuid AND user_id=$2::bigint AND connection_id=$3::uuid${filter}`;
         // Update policies expose only pending rows, so a completed replay is not visible FOR UPDATE.
         const locked = await client.query(`${requestSql} FOR UPDATE`, [botRequestId, session.userId, session.connectionId]);
@@ -251,7 +252,8 @@ export async function runBotWrite(
         loaded = await loadRequest("");
       }
       const request = loaded.request;
-      if (!request || (request.state === "pending" && !loaded.pendingVisible)) throw new BotWriteError("request_unavailable");
+      if (!request || (request.state === "pending" && (!loaded.pendingVisible || inspectReferenceLines(request.instruction ?? "").needsEdit)))
+        throw new BotWriteError("request_unavailable");
       linkedRequest = request;
       if (request.write_request_id !== input.request_id) throw new LinkedRequestIdMismatch();
       if (request.operation !== tool)
@@ -277,13 +279,17 @@ export async function runBotWrite(
       throw new BotWriteError("request_id_conflict");
     if (!receipt && linkedRequest && linkedRequest.state !== "pending") throw new BotWriteError("request_unavailable");
     if (!receipt && linkedRequest && !linkedRequest.actionable) throw new BotWriteError("request_expired");
-    if (!receipt && linkedRequest) {
+    // Lock the project before its source task, matching task moves and deletion.
+    if ("title" in input && input.project_id) await ownedProject(client, session, input.project_id);
+    if (linkedRequest && (!receipt || "title" in input)) {
       const sourceId = linkedRequest.source_kind === "task" ? linkedRequest.source_task_id : linkedRequest.source_document_id;
       const table = linkedRequest.source_kind === "task" ? "tasks" : "documents";
       const live = await client.query(
         `SELECT 1 FROM ${table} s WHERE s.id=$1::bigint AND s.user_id=$2::bigint
            AND s.project_id IS NOT DISTINCT FROM $3::bigint
-           AND ($3::bigint IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.id=$3::bigint AND p.user_id=$2::bigint))`,
+           ${table === "documents" ? "AND NOT s.protection_enabled AND s.closed_at IS NULL" : ""}
+           AND ($3::bigint IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.id=$3::bigint AND p.user_id=$2::bigint))
+           ${"title" in input ? "FOR SHARE OF s" : ""}`,
         [sourceId, session.userId, linkedRequest.project_id],
       );
       if (!live.rows[0]) throw new BotWriteError("request_unavailable");
@@ -292,13 +298,12 @@ export async function runBotWrite(
     if ("task_id" in input)
       current = await ownedTask(client, session, input.task_id);
     else {
-      if (input.project_id)
-        await ownedProject(client, session, input.project_id);
       if (receipt) {
         deniedTarget = { type: "document", id: receipt.id };
         const target = await client.query(
           `SELECT id FROM documents WHERE id=$1::bigint AND user_id=$2::bigint
-          AND project_id IS NOT DISTINCT FROM $3::bigint FOR SHARE`,
+          AND project_id IS NOT DISTINCT FROM $3::bigint
+          ${linkedRequest ? "AND NOT protection_enabled AND closed_at IS NULL" : ""} FOR SHARE`,
           [receipt.id, session.userId, input.project_id ?? null],
         );
         if (!target.rows[0]) throw new BotWriteError("target_unavailable");
@@ -348,10 +353,11 @@ export async function runBotWrite(
     } else if ("title" in input) {
       const inserted = await client.query(
         `INSERT INTO documents AS d
-        (user_id,project_id,title,excerpt,document_type,document_kind,post_format,publication_status,generated_at,created_at,updated_at)
-        VALUES ($1::bigint,$2::bigint,$3,$4,'draft','knowledge','article','draft',NOW(),NOW(),NOW())
+        (user_id,project_id,title,excerpt,source_task_id,document_type,document_kind,post_format,publication_status,generated_at,created_at,updated_at)
+        VALUES ($1::bigint,$2::bigint,$3,$4,$5::bigint,'draft','knowledge','article','draft',NOW(),NOW(),NOW())
         RETURNING d.id::text,d.publication_status AS status,${VERSION("d")} AS version`,
-        [session.userId, input.project_id ?? null, input.title, input.body],
+        [session.userId, input.project_id ?? null, input.title, input.body,
+          linkedRequest?.source_kind === "task" ? linkedRequest.source_task_id : null],
       );
       result = dto(tool, inserted.rows[0]);
       summary = { connection_id: session.connectionId, changed: true };
@@ -490,11 +496,12 @@ export async function runBotAppend(
     }
     if (botRequestId) {
       const request = await client.query(
-        `SELECT state, expires_at > clock_timestamp() AS actionable FROM bot_requests
+        `SELECT state, instruction, expires_at > clock_timestamp() AS actionable FROM bot_requests
          WHERE id=$1::uuid AND user_id=$2::bigint AND connection_id=$3::uuid`,
         [botRequestId, session.userId, session.connectionId],
       );
-      if (!request.rows[0] || request.rows[0].state !== "pending") throw new BotWriteError("request_unavailable");
+      if (!request.rows[0] || request.rows[0].state !== "pending" || inspectReferenceLines(request.rows[0].instruction ?? "").needsEdit)
+        throw new BotWriteError("request_unavailable");
       if (!request.rows[0].actionable) throw new BotWriteError("request_expired");
     }
     const format = tool === "append_sheet_rows" ? "sheet" : "page";

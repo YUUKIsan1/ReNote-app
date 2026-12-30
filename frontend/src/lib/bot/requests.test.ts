@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { botRequestDeadlineOptions, canRetryWake, wakeMessage, type BotRequestPreview } from "./requests.ts"
+import { historyStateLabel, botRequestDeadlineOptions, canRetryWake, wakeMessage, type BotRequestPreview } from "./requests.ts"
 
 test("a webhook acceptance is not a completed request", () => {
   assert.equal(wakeMessage("accepted").includes("完了ではありません"), true)
@@ -36,4 +36,10 @@ test("manual connection selection uses its own server window in either direction
   assert.deepEqual(botRequestDeadlineOptions({ ...preview, request_options: { enabled: true, max_due_at }, connections: [{ ...polling, deadline_window: undefined }] }, polling.id), { enabled: true, max_due_at })
   assert.equal(botRequestDeadlineOptions({ ...preview, request_options: undefined }, polling.id), undefined)
   assert.equal(botRequestDeadlineOptions({ ...preview, request_options: { enabled: false, max_due_at } }, polling.id)?.enabled, false)
+})
+
+test("the owner sees why a stored instruction is on hold until it is cancelled", () => {
+  const request = {state:"pending",reference_needs_edit:true}
+  assert.match(historyStateLabel(request), /要修正/)
+  assert.equal(historyStateLabel({...request,state:"cancelled"}), "取り消しました")
 })
