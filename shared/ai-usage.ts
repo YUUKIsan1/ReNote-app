@@ -17,3 +17,4 @@ export type UsageReport = {
   items: { kind: UsageKind; limit: number; today: UsageTotals; last30: UsageTotals }[]
 }
 export const usageNotice = "今日の上限に達したため簡易版で動いています。"
+export const usageDeferredNotice = "混み合っているため、一時的に簡易版で動いています。"

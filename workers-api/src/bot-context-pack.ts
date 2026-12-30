@@ -1,4 +1,4 @@
-import {bytes, reserveUsage, finishUsage, limitNotice} from "./ai-usage.ts";
+import { bytes, reserveUsage, reserveChecked, skipInference, finishUsage, limitNotice, type Meter } from "./ai-usage.ts";
 import { passageReceipt, recordCheck } from "./draft-quality.ts";
 import { splitOvernightInstruction } from "../../shared/bot-overnight.ts";
 import { inspectReferenceLines, stripReferenceLines } from "../../shared/bot-references.ts";
@@ -205,7 +205,7 @@ function search(installed: boolean, hybrid: boolean) {
       ${installed ? "AND (a.document_id IS NULL OR public.context_document_visible($1,a.document_id)) AND (a.task_id IS NULL OR public.context_task_visible($1,a.task_id))" : ""}`;
 }
 
-async function readPack(client: Client, owner: string, subject: string, connection: string | null, input: Input,
+async function preparePack(client: Client, owner: string, subject: string, connection: string | null, input: Input,
   style: boolean, env: ContextBindings, expiresAt?: number) {
   const args = [owner, input.bot_request_id ?? null, subject, connection, input.scope?.task_id ?? null, input.scope?.project_id ?? null];
   const first = await client.query(`SELECT left(title,200) AS title,instruction,request_mode,document_id::text,task_id::text,source_version,request_version,
@@ -221,20 +221,38 @@ async function readPack(client: Client, owner: string, subject: string, connecti
   }
   const terms = input.query ? [input.query] : termsFor(source.title, source.instruction ?? "", source.request_mode);
   const query=input.query ?? terms.join(" ");
-  const measuring = env.AI_USAGE_ENABLED==="true";
-  const packUsage = measuring ? await reserveUsage(client,env,owner,"context",bytes(query),{related:!!input.bot_request_id}) : undefined;
-  const semantic=installed && enabled(env) && query.trim() && !packUsage?.limited;
-  const embedUsage = semantic && measuring ? await reserveUsage(client,env,owner,"embedding",bytes(Array.from(query).slice(0,640).join(""))) : undefined;
-  if (semantic && !embedUsage?.limited && env.AI_USAGE_ENABLED==="true") {
-    const valid=await client.query(`SELECT FROM (${anchor}) a WHERE a.source_version=$7
-      AND a.request_version IS NOT DISTINCT FROM $8::text
-      AND (a.document_id IS NULL OR public.context_document_visible($1,a.document_id))
-      AND (a.task_id IS NULL OR public.context_task_visible($1,a.task_id))`,[...args,source.source_version,source.request_version]);
-    if (!valid.rowCount || (expiresAt!==undefined && expiresAt*1000<=Date.now())) throw new BotRequestError("target_unavailable");
+  const semantic = !!(installed && enabled(env) && query.trim());
+  let packUsage:Meter|undefined;
+  let embedUsage:Meter|undefined;
+  if (env.AI_USAGE_ENABLED==="true") {
+    const slot=await reserveChecked(client,async()=>{
+      packUsage=await reserveUsage(client,env,owner,"context",bytes(query),{related:!!input.bot_request_id});
+      if (semantic && !skipInference(packUsage))
+        return reserveUsage(client,env,owner,"embedding",bytes(Array.from(query).slice(0,640).join("")));
+    },async()=>{
+      const valid=await client.query(`SELECT FROM (${anchor}) a WHERE a.source_version=$7
+        AND a.request_version IS NOT DISTINCT FROM $8::text
+        ${installed ? "AND (a.document_id IS NULL OR public.context_document_visible($1,a.document_id)) AND (a.task_id IS NULL OR public.context_task_visible($1,a.task_id))" : ""}`,
+        [...args,source.source_version,source.request_version]);
+      return !!valid.rowCount && (expiresAt===undefined || expiresAt*1000>Date.now());
+    });
+    if (slot===null) throw new BotRequestError("target_unavailable");
+    embedUsage=slot;
   }
-  let vectorBytes = 0;
-  const matches = semantic && !embedUsage?.limited
-    ? await findSimilar(env,owner,query, size => {vectorBytes=size;}) : [];
+  return {owner,connection,input,style,env,expiresAt,args,source,installed,terms,query,packUsage,embedUsage,
+    dispatch:semantic && !skipInference(packUsage) && !skipInference(embedUsage)};
+}
+
+type Plan=Awaited<ReturnType<typeof preparePack>>;
+
+async function matchPack({dispatch,env,owner,query}:Plan) {
+  let vectorBytes=0;
+  const matches=dispatch ? await findSimilar(env,owner,query,size=>{vectorBytes=size;}) : [];
+  return {matches,vectorBytes};
+}
+
+async function deliverPack(client:Client,plan:Plan,{matches,vectorBytes}:Awaited<ReturnType<typeof matchPack>>) {
+  const {owner,connection,input,style,env,expiresAt,args,source,installed,terms,packUsage,embedUsage}=plan;
   if (embedUsage) await finishUsage(client,env,embedUsage,vectorBytes);
   const params = [...args, style && input.include_style, terms.map(searchPattern), input.limit + 1, terms,
     source.source_version, source.request_version];
@@ -257,19 +275,32 @@ async function readPack(client: Client, owner: string, subject: string, connecti
   }
   if(packUsage) await finishUsage(client,env,packUsage,bytes(JSON.stringify(pack)));
   return {
-    ...limitNotice(packUsage), ...limitNotice(embedUsage),
+    ...limitNotice(skipInference(packUsage) ? packUsage : embedUsage),
     ...pack,
     request: current.request_id ? { id: current.request_id, operation: current.operation } : null,
     scope: { task_id: current.task_id, project_id: current.project_id },
   };
 }
 
-export function queryBrowserContextPack(client: Client, session: AuthenticatedSession, input: Input, style: boolean, env: ContextBindings = {}) {
-  return browser(client, session, false, owner => readPack(client, owner, session.subject, null, contextPackSchema.parse(input), style, env));
+export async function queryBrowserContextPack(client: Client, session: AuthenticatedSession, input: Input, style: boolean, env: ContextBindings = {}) {
+  const prepare=(owner:string)=>preparePack(client,owner,session.subject,null,contextPackSchema.parse(input),style,env);
+  if (env.AI_USAGE_ENABLED!=="true" || !enabled(env)) return browser(client,session,false,async owner=>{
+    const plan=await prepare(owner);
+    return deliverPack(client,plan,await matchPack(plan));
+  });
+  // Commit the validated dispatch before calling the provider. A stale
+  // result or a failed receipt cannot give back an already spent slot.
+  const plan=await browser(client,session,false,prepare);
+  const matches=await matchPack(plan);
+  return browser(client,session,false,owner=>{
+    if (owner!==plan.owner) throw new BotRequestError("target_unavailable");
+    return deliverPack(client,plan,matches);
+  });
 }
 
 export async function queryBotContextPack(client: Client, session: BotSession, input: Input, style: boolean, env: ContextBindings = {}) {
   if (session.kind !== "bot" || !session.connectionId || !session.scopes.includes("context:read")
     || (input.bot_request_id && !session.scopes.includes("bot_requests:read"))) throw new AuthenticationError("Unauthorized");
-  return readPack(client, session.userId, session.subject, session.connectionId, contextPackSchema.parse(input), style, env, session.expiresAt);
+  const plan=await preparePack(client, session.userId, session.subject, session.connectionId, contextPackSchema.parse(input), style, env, session.expiresAt);
+  return deliverPack(client,plan,await matchPack(plan));
 }

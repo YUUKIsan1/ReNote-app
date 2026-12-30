@@ -1,6 +1,6 @@
 "use client"
 
-import { usageNotice } from "../../../../shared/ai-usage.ts"
+import { usageDeferredNotice, usageNotice } from "../../../../shared/ai-usage.ts"
 
 import { useLayoutEffect, useRef, useState } from "react"
 import { createTask } from "@/lib/api/tasks"
@@ -214,12 +214,13 @@ function Entry({ session, projects }: { session: Session; projects: LineProject[
     setBusy(true)
     setHints(undefined)
     try {
-      const result = await request<OptionalFields & { usage_limited?: boolean }>({
+      const result = await request<OptionalFields & { usage_limited?: boolean; usage_deferred?: boolean }>({
         action: "parse",
         line,
         version: preference?.version,
       })
       if (result.usage_limited) return setMessage(usageNotice)
+      if (result.usage_deferred) return setMessage(usageDeferredNotice)
       const changes = Object.fromEntries(
         Object.entries(result).filter(
           ([k, value]) =>

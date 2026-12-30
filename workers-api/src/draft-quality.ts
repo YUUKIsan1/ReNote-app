@@ -1,4 +1,4 @@
-import { bytes, reserveUsage, finishUsage, type Meter } from "./ai-usage.ts";
+import { bytes, reserveUsage, reserveChecked, skipInference, finishUsage, type Meter } from "./ai-usage.ts";
 import type { PoolClient } from "pg";
 import type { DraftCheck } from "../../shared/draft-quality.ts";
 import { withBotManagementDb } from "./bot-management-db.ts";
@@ -170,9 +170,12 @@ export async function processDraftCheck(c:Client, env:Env) {
     await actor();
     const row = (await c.query(authorized(true)+" AND q.lease=$2",args)).rows[0];
     if (!row || env.AI_USAGE_ENABLED!=="true") return row;
-    meter=await reserveUsage(c,env,row.owner_id,"quality",
-      bytes(row.instruction)+bytes(row.body)+bytes(JSON.stringify(row.passages)),{related:true});
-    return (await c.query(authorized(false)+" AND q.lease=$2",args)).rowCount ? row : undefined;
+    const slot=await reserveChecked(c,()=>reserveUsage(c,env,row.owner_id,"quality",
+      bytes(row.instruction)+bytes(row.body)+bytes(JSON.stringify(row.passages)),{related:true}),
+      async()=>!!(await c.query(authorized(false)+" AND q.lease=$2",args)).rowCount);
+    if(slot===null) return;
+    meter=slot;
+    return row;
   });
   const input:DraftInput = {instruction:data?.instruction??"",body:data?.body??"",style:[],sources:[]};
   let remaining = 6000;
@@ -184,7 +187,7 @@ export async function processDraftCheck(c:Client, env:Env) {
     if (part.kind==="style_note") input.style.push(excerpt);
     else input.sources.push(excerpt);
   }
-  const ai = !meter?.limited && contextPacksEnabled(env) && mcpBotRequestsEnabled(env)
+  const ai = !skipInference(meter) && contextPacksEnabled(env) && mcpBotRequestsEnabled(env)
     && (!input.style.length || env.MCP_STYLE_NOTE_ENABLED==="true") && env.DRAFT_CHECK_MODEL && env.AI;
   const items = data ? await assessDraft(input,ai?env:{}) : {};
   const retry = ai && input.body.length<=8000 && job.attempts<3 &&

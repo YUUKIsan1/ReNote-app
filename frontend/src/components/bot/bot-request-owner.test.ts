@@ -114,7 +114,7 @@ function sessionFor(owner: "a" | "b") {
   }
 }
 
-async function mount(element: unknown, { checkReply = false, holdSave = false, holdCancel = false, holdOwnerA = false, rejectBinding = false, bindingNetworkError = false, bindingError = null as {status:number;code:string} | null, holdBinding = false, pendingElsewhere = "", revealHistoryOnSave = false, assigneesAvailable = true, previewStatus = 200, previewCode = "unavailable", historyStatus = 200, previewBytes = 0, taskBodySupported = true, previewConnections = undefined as Record<string, unknown>[] | undefined, previewConnectionsByOwner = undefined as Record<string, Record<string, unknown>[]> | undefined, savedWake = "reserved", saveError = undefined as { status: number; code: string; message: string } | undefined } = {}) {
+async function mount(element: unknown, { usageLimited = false, checkReply = false, holdSave = false, holdCancel = false, holdOwnerA = false, rejectBinding = false, bindingNetworkError = false, bindingError = null as {status:number;code:string} | null, holdBinding = false, pendingElsewhere = "", revealHistoryOnSave = false, assigneesAvailable = true, previewStatus = 200, previewCode = "unavailable", historyStatus = 200, previewBytes = 0, taskBodySupported = true, previewConnections = undefined as Record<string, unknown>[] | undefined, previewConnectionsByOwner = undefined as Record<string, Record<string, unknown>[]> | undefined, savedWake = "reserved", saveError = undefined as { status: number; code: string; message: string } | undefined } = {}) {
   win.sessionStorage.clear()
   const calls: { path: string; search: string; auth: string; method: string; body: string }[] = []
   const held: Array<() => void> = []
@@ -177,7 +177,7 @@ async function mount(element: unknown, { checkReply = false, holdSave = false, h
       if (saveError) return new Response(JSON.stringify({ error: { code: saveError.code, message: saveError.message } }), { status: saveError.status, headers: { "content-type": "application/json" } })
       if (pendingElsewhere) return new Response(JSON.stringify({ error: { code: "pending_request_exists", message: "この接続には未処理の依頼があります。", details: { source_href: pendingElsewhere } } }), { status: 409, headers: { "content-type": "application/json" } })
       globalThis.__botHistoryReady = true
-      const result = { request: { id: requestId, state: "pending", source_href: "/tasks/1", result_href: null }, wake: savedWake, replayed: false }
+      const result = { ...(usageLimited ? {usage_limited:true} : {}), request: { id: requestId, state: "pending", source_href: "/tasks/1", result_href: null }, wake: savedWake, replayed: false }
       return holdSave ? new Promise(resolve => heldSaves.push(() => resolve(json(result)))) : json(result)
     }
     if (path === "/api/v1/bot/requests/assignees" && method === "PUT") {
@@ -1685,3 +1685,52 @@ for (const mode of ["none","title","body","unknown","expand","normal","refresh",
     delete globalThis.__botHistoryPatch
   }
 })
+
+for (const mode of ["続けて依頼する", "注意点を添えてやり直しを依頼", "出し直す", "旧履歴から出し直す"]) {
+  test("利用上限の通知は履歴の再取得後も本人だけに残る " + mode, async t => {
+    const reissue = mode.includes("出し直す")
+    const threaded = !mode.startsWith("旧")
+    const chosen = "22222222-2222-4222-8222-222222222222"
+    if (reissue) assigneeEntry(t, { connection_id:null, connection_stale:true })
+    const row = item("前稿だけ参照する", {
+      ...(threaded ? {conversation_id:requestId} : {}), source_id:"1", connection_id:chosen, source_attachment:"title",
+      ...(reissue ? {connection_disconnected:true} : {
+        state:"completed", result_href:"/documents/99", result_available:true, result_title:"前稿",
+        draft_check:{state:"done",items:{heading:"attention"}},
+      }),
+    })
+    globalThis.__botTaskHistoryPage = {requests:[row],truncated:false}
+    globalThis.__botHistoryPatch = row
+    const ui=await mount(createElement(BotRequestPanel,{sourceKind:"task",sourceId:"1"}),{
+      checkReply:!reissue, usageLimited:true, previewConnections:[{id:chosen, client_name:"候補", can_draft:true}],
+    })
+    const notice=/今日の上限に達したため簡易版で動いています/
+    try {
+      await ui.click("履歴一覧")
+      if (threaded) await act(async()=>ui.container.querySelector("li button").click())
+      else await ui.click("依頼の履歴")
+      await ui.click(reissue ? "出し直す" : mode)
+      if (reissue) {
+        const select=ui.container.querySelector('select[name="task_bot"]')!
+        await act(async()=>{select.value=chosen; select.dispatchEvent(new win.Event("change",{bubbles:true}))})
+      }
+      await enterInstruction(ui.container, "確認してからやり直す")
+      const count=()=>ui.calls.filter(c=>c.method==="GET" && c.path==="/api/v1/bot/requests").length
+      const before=count()
+      await ui.click("この内容でBotに依頼する")
+      assert.ok(count()>before)
+      assert.equal(ui.container.querySelector("li textarea"),null)
+      assert.match(visibleText(ui.container),notice)
+      await ui.click(threaded ? "履歴を再取得" : "状態を再確認")
+      assert.match(visibleText(ui.container),notice)
+      assert.equal(ui.calls.filter(c=>c.method==="POST" && c.path==="/api/v1/bot/requests").length,1)
+      await ui.switchToB()
+      assert.doesNotMatch(ui.container.textContent??"",notice)
+    } finally {
+      await ui.close()
+      delete globalThis.__botTaskHistoryPage
+      delete globalThis.__botHistoryPatch
+      delete globalThis.__botHistoryReady
+    }
+  })
+}

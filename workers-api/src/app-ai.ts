@@ -1,4 +1,13 @@
-import { bytes, reserveUsage, finishUsage, limitNotice, usageReport, type Meter } from "./ai-usage.ts";
+import {
+  bytes,
+  reserveUsage,
+  reserveChecked,
+  skipInference,
+  finishUsage,
+  limitNotice,
+  usageReport,
+  type Meter,
+} from "./ai-usage.ts";
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import { parseTaskLine, tokyoDay, type LineProject, type OptionalFields } from "../../shared/task-line.ts";
@@ -152,12 +161,20 @@ export async function runAppAI(c: Client, session: AuthenticatedSession, input: 
     const projects = await read(async (owner) => {
       if (!(await permitted(owner))) return null;
       const rows = await ownedProjects(c, owner);
-      if (env.AI_USAGE_ENABLED === "true" && parseTaskLine(req.line, rows).unresolved.length)
-        meter = await reserveUsage(c, env, owner, "parse", bytes(req.line));
+      if (env.AI_USAGE_ENABLED === "true" && parseTaskLine(req.line, rows).unresolved.length) {
+        const slot = await reserveChecked(
+          c,
+          () => reserveUsage(c, env, owner, "parse", bytes(req.line)),
+          async () =>
+            (await permitted(owner)) && JSON.stringify(await ownedProjects(c, owner)) === JSON.stringify(rows),
+        );
+        if (slot === null) return null;
+        meter = slot;
+      }
       return rows;
     });
     if (!projects) return null;
-    const hints = meter?.limited ? limitNotice(meter) : await parseHints(env, projects, req.line);
+    const hints = skipInference(meter) ? limitNotice(meter) : await parseHints(env, projects, req.line);
     return read(async (owner) => {
       if (!(await permitted(owner))) return null;
       if (meter) await finishUsage(c, env, meter, bytes(JSON.stringify(hints)));
@@ -170,9 +187,14 @@ export async function runAppAI(c: Client, session: AuthenticatedSession, input: 
     const input = await load(owner);
     if (!input || req.check || !input.choices.length || env.AI_USAGE_ENABLED !== "true") return input;
     const data = input.kind === "summary" ? input.choices : input.choices.map((item) => item.reason);
-    meter = await reserveUsage(c, env, owner, req.action, bytes(JSON.stringify(data)));
-    // Reject changed material even if it was edited while waiting for a slot.
-    return JSON.stringify(await load(owner)) === JSON.stringify(input) ? input : null;
+    const slot = await reserveChecked(
+      c,
+      () => reserveUsage(c, env, owner, req.action, bytes(JSON.stringify(data))),
+      async () => (await permitted(owner)) && JSON.stringify(await load(owner)) === JSON.stringify(input),
+    );
+    if (slot === null) return null;
+    meter = slot;
+    return input;
   });
   if (!snapshot) return null;
   if (req.check) return (await stamp(snapshot)) === req.check ? { valid: true } : null;
@@ -181,7 +203,7 @@ export async function runAppAI(c: Client, session: AuthenticatedSession, input: 
   const data = snapshot.kind === "summary" ? snapshot.choices : snapshot.choices.map((item) => item.reason);
   const instruction = snapshot.kind === "summary" ? "要点を伝える文" : "優先して取り組む項目";
   // At the cap, keep the first eligible sentences or the database's task order.
-  const raw = meter?.limited
+  const raw = skipInference(meter)
     ? { picks: data.slice(0, 3).map((_, i) => i) }
     : await infer(env, instruction + 'を1〜3件選び、0から始まる番号を {"picks":[0]} の形で返してください。', data);
   const result = z

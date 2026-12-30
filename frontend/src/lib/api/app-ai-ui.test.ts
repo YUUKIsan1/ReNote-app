@@ -177,6 +177,7 @@ async function mount(t: TestContext, name: string, enabled = true, mode = "ok") 
               : [{ id: "3", title: "資料を直す", reason: "今日が期限" }],
         stamp: "test-stamp",
         usage_limited: f.mode === "limited",
+        usage_deferred: f.mode === "busy",
       }
     },
     async save(...args: unknown[][]) {
@@ -631,4 +632,20 @@ test("daily usage rejects a late response after the active user changes", async 
   f.mode = "ok"
   await act(async () => f.release())
   assert.doesNotMatch(box.textContent!, /14回/)
+})
+
+test("daily usage temporarily busy keeps manual editing without a daily limit warning", async (t) => {
+  const { f, box, input, click, saved } = await reviewLine(t)
+  f.hints = { usage_deferred: true }
+  await click("AIで候補を補う")
+  assert.match(box.textContent!, /一時的に簡易版/)
+  assert.doesNotMatch(box.textContent!, /今日の上限/)
+  await input("優先度", "中")
+  await click("タスクを追加")
+  assert.equal(saved.length, 1)
+  f.mode = "busy"
+  await click("次のタスクを提案")
+  assert.match(box.textContent!, /一時的に簡易版/)
+  assert.doesNotMatch(box.textContent!, /今日の上限/)
+  assert.match(box.textContent!, /資料を直す/)
 })

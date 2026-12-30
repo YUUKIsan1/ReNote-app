@@ -200,7 +200,7 @@ export function BotRequestComposer({ referenceSelection, active = true, agentPic
   </>
 }
 
-function BotRequestForm({ referenceSelection, active = true, agentPicker, historyInList = false, initialPreferences, onPreferencesChange, embedded = false, reissue, replyToRequestId, replyConnectionId, replyAttachment, otherPending = false, onPreviewTitle, onChangeSource, owner, sourceKind, sourceId, status, instruction, initialOperationId, onBusyChange, onInstructionChange, onClose, onSaved }: { referenceSelection: ReferenceSelection; active?: boolean; agentPicker?: BotAgentPickerControl; historyInList?: boolean; onChangeSource?: () => void; initialPreferences?: BotRequestPreferences; onPreferencesChange?: (value: BotRequestPreferences) => void; embedded?: boolean; reissue?: ConversationTurn; replyToRequestId?: string; replyConnectionId?: string; replyAttachment?: ConversationTurn["source_attachment"]; otherPending?: boolean; onPreviewTitle?: (kind: SourceKind, id: string, title: string) => void; owner: string; sourceKind: SourceKind; sourceId: string; status?: string; instruction: string; initialOperationId?: string; onBusyChange?: (busy: boolean) => void; onInstructionChange: (text: string) => void; onClose: () => void; onSaved: () => void }) {
+function BotRequestForm({ referenceSelection, active = true, agentPicker, historyInList = false, initialPreferences, onPreferencesChange, embedded = false, reissue, replyToRequestId, replyConnectionId, replyAttachment, otherPending = false, onPreviewTitle, onChangeSource, owner, sourceKind, sourceId, status, instruction, initialOperationId, onBusyChange, onInstructionChange, onClose, onSaved }: { referenceSelection: ReferenceSelection; active?: boolean; agentPicker?: BotAgentPickerControl; historyInList?: boolean; onChangeSource?: () => void; initialPreferences?: BotRequestPreferences; onPreferencesChange?: (value: BotRequestPreferences) => void; embedded?: boolean; reissue?: ConversationTurn; replyToRequestId?: string; replyConnectionId?: string; replyAttachment?: ConversationTurn["source_attachment"]; otherPending?: boolean; onPreviewTitle?: (kind: SourceKind, id: string, title: string) => void; owner: string; sourceKind: SourceKind; sourceId: string; status?: string; instruction: string; initialOperationId?: string; onBusyChange?: (busy: boolean) => void; onInstructionChange: (text: string) => void; onClose: () => void; onSaved: (limited: boolean) => void }) {
   const sourceState = useContext(BotRequestSourceStateContext)
   const [previewRevision, setPreviewRevision] = useState(sourceState.revision)
   const sourceReady = !sourceState.blockedReason && previewRevision === sourceState.revision
@@ -385,7 +385,7 @@ function BotRequestForm({ referenceSelection, active = true, agentPicker, histor
       })
       if (!replyToRequestId && !reissue) rememberBotChoice(owner, connection.id, rememberedRoute)
       setSaved(result)
-      onSaved()
+      onSaved(result.usage_limited === true)
     } catch (cause) {
       const failure = requestFailure(cause)
       setError(failure)
@@ -595,7 +595,19 @@ function BotRequestForm({ referenceSelection, active = true, agentPicker, histor
   }
 }
 
+// A saved reply closes its form immediately. The owner of the history
+// retains only the notice while fresh rows replace the previous conversation.
+export function useHistoryLimit(owner: string) {
+  const [limitedOwner, setLimitedOwner] = useState<string | null>(null)
+  if (limitedOwner && limitedOwner !== owner) setLimitedOwner(null)
+  return {
+    saved: (limited: boolean) => setLimitedOwner(limited ? owner : null),
+    notice: limitedOwner === owner && <p role="status" className="text-sm leading-6 text-text-secondary">{usageNotice}</p>,
+  }
+}
+
 export function BotRequestHistory({ owner, sourceKind, sourceId, revision, onBusyChange, blocked = false, showGuide = true, active = true }: { active?: boolean; showGuide?: boolean; owner: string; sourceKind: SourceKind; sourceId: string; revision: number; onBusyChange?: (busy: boolean) => void; blocked?: boolean }) {
+  const limit = useHistoryLimit(owner)
   const [history, setHistory] = useState<(HistoryPage & { version: number }) | null>(null)
   const items = history?.requests ?? null
   const truncated = history?.truncated ?? false
@@ -658,13 +670,14 @@ export function BotRequestHistory({ owner, sourceKind, sourceId, revision, onBus
   const draftLink = sourceKind === "task" && typeof latestDraft === "string" && /^\/documents\/[1-9]\d*$/.test(latestDraft) && (
     <Link className="action-secondary" href={latestDraft}>最新の下書きを開く</Link>
   )
-  if (threaded && items) return <>{draftLink}<BotConversationHistory showGuide={showGuide} owner={owner} rows={items} truncated={truncated} error={notice} revision={version} resultsCurrent={resultsCurrent} blocked={blocked || refreshing} onBusyChange={onBusyChange} onRefresh={refresh} renderReply={(turn, done, busy, close) => <ConversationReply key={turn.id} owner={owner} sourceKind={sourceKind} sourceId={sourceId} turn={turn} onClose={close} onSaved={done} onBusyChange={busy} />} /></>
+  if (threaded && items) return <>{limit.notice}{draftLink}<BotConversationHistory showGuide={showGuide} owner={owner} rows={items} truncated={truncated} error={notice} revision={version} resultsCurrent={resultsCurrent} blocked={blocked || refreshing} onBusyChange={onBusyChange} onRefresh={refresh} renderReply={(turn, done, busy, close) => <ConversationReply key={turn.id} owner={owner} sourceKind={sourceKind} sourceId={sourceId} turn={turn} onClose={close} onSaved={limited => { limit.saved(limited); done() }} onBusyChange={busy} />} /></>
   const pendingItems = items?.filter(item => requestIsOpen(item.state, item.expires_at)) ?? []
   const reachable = pendingItems.filter(item => !item.reference_needs_edit && !requestDisconnected(item))
   const locked = blocked || saving || Boolean(pending) || refreshing
   const summary = !items ? null : items.length === 0 ? "この項目への依頼はまだありません" : pendingItems.some(item => item.reference_needs_edit) ? "参照条件の修正が必要な依頼があります。" : pendingItems.some(requestDisconnected) ? "接続切れの依頼があります。履歴から出し直してください。" : reachable.length ? "未処理の依頼があります" : `最新の依頼: ${historyStateLabel(items[0])}`
   return (
     <section aria-busy={refreshing} className="space-y-3">
+      {limit.notice}
       {notice}
       {draftLink}
       {summary && (!error || items?.length) ? <p className="text-sm leading-6 text-text-secondary">{summary}</p> : null}
@@ -709,7 +722,7 @@ export function BotRequestHistory({ owner, sourceKind, sourceId, revision, onBus
                 </div>
                 {disconnected && reissuing === item.id && <ConversationReply owner={owner} sourceKind={sourceKind} sourceId={sourceId}
                   turn={item} onClose={() => setReissuing(null)} onBusyChange={changeSaving}
-                  onSaved={() => { setReissuing(null); setReissued(item.id); refresh() }} />}
+                  onSaved={limited => { limit.saved(limited); setReissuing(null); setReissued(item.id); refresh() }} />}
               </li>
             )
           })}
@@ -762,7 +775,7 @@ export function BotRequestHistory({ owner, sourceKind, sourceId, revision, onBus
 
 export function ConversationReply({ owner, sourceKind, sourceId, turn, onSaved, onBusyChange, onClose }: {
   owner: string; sourceKind: SourceKind; sourceId: string; turn: ConversationTurn
-  onSaved: () => void; onBusyChange: (value: boolean) => void; onClose: () => void
+  onSaved: (limited: boolean) => void; onBusyChange: (value: boolean) => void; onClose: () => void
 }) {
   const reissue = turn.connection_disconnected === true && turn.state === "pending"
   const correction = draftCorrection(turn)

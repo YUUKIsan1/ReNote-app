@@ -1875,3 +1875,171 @@ test("daily usage applies the same owner override for dispatch and the settings 
   assert.equal(byKind(peer,"summary").limit,5);
   assert.doesNotMatch(JSON.stringify(peer),/by_user/);
 });
+
+// Start from a committed daily row. The second connection holds the row and
+// commits the source change only after the owner's UPSERT is in flight.
+async function duringReservation(f,kind,change,run,wait=0) {
+  const {client:peer}=await makeAuthzDb();
+  const key=[f.owner.id,kind];
+  const original=f.c.query;
+  let release;
+  try {
+    await peer.query(`INSERT INTO ai_usage_daily(user_id,kind,day)
+      VALUES($1,$2,(now() AT TIME ZONE 'Asia/Tokyo')::date) ON CONFLICT DO NOTHING`,key);
+    await peer.query("BEGIN");
+    await peer.query("SELECT FROM ai_usage_daily WHERE user_id=$1 AND kind=$2 FOR UPDATE",key);
+    await change(peer);
+    f.c.query=function(sql,...args) {
+      const result=original.call(this,sql,...args);
+      if(!release && typeof sql==="string" && sql.includes("INSERT INTO ai_usage_daily") && args[0][2]===kind){
+        release=(async()=>{
+          if(wait) await new Promise(resolve=>setTimeout(resolve,wait));
+          await peer.query("COMMIT");
+        })();
+      }
+      return result;
+    };
+    const result=await run();
+    assert.ok(release,"reservation attempted");
+    return result;
+  } finally {
+    f.c.query=original;
+    if(release) await release;
+    else await peer.query("ROLLBACK");
+    peer.release();
+  }
+}
+
+const emptyTotals={count:0,input_bytes:0,output_bytes:0,elapsed_ms:0};
+
+test("daily usage race discards pre-dispatch summary, suggestion and consent changes without spending slots",{skip:!READY},async t=>{
+  const f=await appFixture(t), usage=await installUsage(f);
+  const env={...f.env,...cap({summary:1,suggest:1,parse:1})};
+  const {version}=await f.consent();
+  const call=data=>f.call({...data,version},env);
+  const suggest={action:"suggest",projectId:f.project};
+  assert.equal(await duringReservation(f,"summary",c=>protectDoc(c,f.page),()=>call(f.summary())),null);
+  assert.equal(await duringReservation(f,"suggest",c=>c.query("UPDATE tasks SET title='更新' WHERE id=$1",[f.task]),()=>call(suggest)),null);
+  const report=await usage();
+  assert.deepEqual(f.sent,[]);
+  for(const kind of ["summary","suggest"]) assert.deepEqual(byKind(report,kind).today,emptyTotals);
+  for(const item of [f.summary(f.memo,"memo"),suggest]){
+    const next=await call(item);
+    assert.ok(next.items.length);
+    assert.equal(next.usage_limited,undefined);
+  }
+  assert.equal(f.sent.length,2);
+  const parse={action:"parse",line:"急ぎの確認"};
+  assert.equal(await duringReservation(f,"parse",c=>c.query("UPDATE app_ai_settings SET enabled=false,version=gen_random_uuid() WHERE user_id=$1",[f.owner.id]),()=>call(parse)),null);
+  assert.equal(f.sent.length,2);
+  assert.deepEqual(byKind(await usage(),"parse").today,emptyTotals);
+});
+
+test("daily usage race rolls back protected check input and keeps a slot for another draft",{skip:!READY},async t=>{
+  const f=await qualityFixture(t), usage=await installUsage(f);
+  const env={...f.env,...cap({quality:1})};
+  await duringReservation(f,"quality",c=>protectDoc(c,f.page),()=>f.run(env));
+  assert.deepEqual(f.sent,[]);
+  assert.equal(await f.inbox(),undefined);
+  assert.deepEqual(byKind(await usage(),"quality").today,emptyTotals);
+  const task=await seedTask(f.c,f.owner.id,{projectId:f.project,title:"次の旅費"});
+  await f.c.query("UPDATE tasks SET objective='旅費の確認' WHERE id=$1",[task]);
+  const next=await f.create(task,{instruction:"旅費の確認"});
+  const item=(await f.as(()=>useBotConnection(f.c,f.token,["bot_requests:read"],
+    (actor,c)=>queryBotRequests(c,actor,{view:"pending",limit:10},null,{draftChecks:true,conversations:true})))).items[0];
+  await f.read({bot_request_id:next.id},f.env);
+  const {runBotWrite}=await import("../src/bot-writes.ts");
+  await f.as(()=>useBotConnection(f.c,f.token,["documents:draft:create"],(actor,c)=>runBotWrite(c,actor,"create_document_draft",
+    {request_id:item.write_request_id,bot_request_id:item.id,project_id:f.project,title:"次の下書き",body:"旅費を確認"},
+    crypto.randomUUID(),new AbortController().signal,undefined,{botRequestsEnabled:true,draftChecks:true})));
+  await f.run(env);
+  assert.equal(f.sent.length,1);
+  assert.equal(byKind(await usage(),"quality").today.count,1);
+});
+
+test("daily usage race keeps dispatched browser embeddings even if the pack version changed",{skip:!READY},async t=>{
+  const f=await semanticFixture(t);
+  await f.c.query(file("add-draft-quality-production.sql"));
+  const usage=await installUsage(f);
+  const {client:peer}=await makeAuthzDb();
+  const env={...f.env,...cap({embedding:1}),AI:{run:async(...args)=>{
+    await peer.query("UPDATE tasks SET title='新しい旅費' WHERE id=$1",[f.task]);
+    return f.env.AI.run(...args);
+  }}};
+  const read=()=>f.as(()=>queryBrowserContextPack(f.c,f.session,contextPackSchema.parse({scope:{task_id:f.task},query:"旅費"}),true,env));
+  try {
+    await assert.rejects(duringReservation(f,"embedding",c=>c.query("UPDATE tasks SET title='変更' WHERE id=$1",[f.task]),read),{code:"target_unavailable"});
+    assert.deepEqual(f.inputs,[]);
+    assert.deepEqual(byKind(await usage(),"embedding").today,emptyTotals);
+    await assert.rejects(read(),{code:"target_unavailable"});
+    assert.equal(byKind(await usage(),"embedding").today.count,1);
+    const pack=await read();
+    assert.equal(pack.usage_limited,true);
+    assert.ok(pack.items.some(i=>i.id===f.task));
+    assert.equal(f.inputs.length,1);
+  }finally{peer.release()}
+});
+
+test("daily usage race transient contention neither persists nor reports a daily limit",{skip:!READY},async t=>{
+  const f=await qualityFixture(t),usage=await installUsage(f);
+  const env={...f.env,...usageOn};
+  const used=c=>c.query("UPDATE ai_usage_daily SET calls=1 WHERE user_id=$1 AND kind='quality'",[f.owner.id]);
+  await duringReservation(f,"quality",used,()=>f.run(env),110);
+  assert.equal(f.sent.length,0);
+  for(const read of [f.inbox,f.history,f.thread,f.received]){
+    const check=await read();
+    assert.equal(check.items.required,"ok");
+    assert.equal(check.usage_limited,undefined);
+  }
+  assert.equal(byKind(await usage(),"quality").today.count,2);
+  const pack=await duringReservation(f,"context",async()=>{},()=>f.read(undefined,env),110);
+  assert.equal(pack.usage_limited,undefined);
+  assert.equal(pack.usage_deferred,true);
+  assert.ok(pack.items.length);
+  assert.equal(byKind(await usage(),"context").today.count,1);
+
+  // The HTTP path flushes after responding. A known exhausted cap remains
+  // distinguishable even if its counter cannot be incremented immediately.
+  const {collectUsage}=await import("../src/ai-usage.ts");
+  const pending=[];
+  const scope=collectUsage({...env,...cap({context:1}),HYPERDRIVE_WRITER:{connectionString:"mock"}},
+    {waitUntil:p=>pending.push(p)},async(_,run)=>f.as(()=>run(f.c)));
+  const limited=await duringReservation(f,"context",async()=>{},()=>f.read(undefined,scope.env),110);
+  assert.equal(limited.usage_limited,true);
+  assert.equal(limited.usage_deferred,undefined);
+  scope.flush();
+  scope.flush();
+  await Promise.all(pending);
+  assert.equal(byKind(await usage(),"context").today.count,2);
+});
+
+test("daily usage race counts two concurrent successful packs exactly once each",{skip:!READY},async t=>{
+  const f=await semanticFixture(t);
+  await f.c.query(file("add-draft-quality-production.sql"));
+  const usage=await installUsage(f);
+  const {client:peer}=await makeAuthzDb();
+  let entered,release;
+  const ready=new Promise(resolve=>entered=resolve),hold=new Promise(resolve=>release=resolve);
+  let calls=0;
+  const env={...f.env,...usageOn,AI:{run:async(...args)=>{
+    if(++calls===1){entered();await hold}
+    return f.env.AI.run(...args);
+  }}};
+  const read=c=>queryBrowserContextPack(c,f.session,contextPackSchema.parse({scope:{task_id:f.task},query:"旅費"}),true,env);
+  try {
+    await peer.query("SET ROLE renote_prod_workers_writer");
+    const first=f.as(()=>read(f.c));
+    await Promise.race([ready,first.then(()=>assert.fail("missing dispatch"))]);
+    const second=read(peer);
+    const timer=setTimeout(release,130);
+    const both=await Promise.all([first,second]);
+    clearTimeout(timer);
+    for(const pack of both){
+      assert.ok(pack.items.length);
+      assert.equal(pack.usage_limited,undefined);
+    }
+    const report=await usage();
+    assert.equal(byKind(report,"context").today.count,2);
+    assert.equal(byKind(report,"embedding").today.count,calls);
+  } finally {release();await peer.query("RESET ROLE");peer.release()}
+});

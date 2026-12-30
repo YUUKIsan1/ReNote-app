@@ -66,11 +66,11 @@ export async function usageReport(c: Client, owner: string, env: UsageEnv): Prom
 
 // All callers hold a transaction with an authenticated account or a validated
 // background job. A missing migration or a busy counter must not abort it.
-async function optional<T>(c: Client, run: () => Promise<T>, busy?: T) {
+async function optional<T>(c: Client, run: () => Promise<T>, busy?: T, retry = false) {
   await c.query("SAVEPOINT daily_usage");
   try {
     const previous = (await c.query("SHOW lock_timeout")).rows[0].lock_timeout;
-    await c.query("SET LOCAL lock_timeout='50ms'");
+    await c.query(retry ? "SET LOCAL lock_timeout='1500ms'" : "SET LOCAL lock_timeout='50ms'");
     const value = await run();
     await c.query("SELECT set_config('lock_timeout',$1,true)", [previous]);
     return value;
@@ -83,7 +83,7 @@ async function optional<T>(c: Client, run: () => Promise<T>, busy?: T) {
   }
 }
 
-type Counter = { owner: string; subject: string; kind: UsageKind; day: string };
+type Counter = { deferredInput?: number; owner: string; subject: string; kind: UsageKind; day: string };
 type Completion = Counter & { output: number; elapsed: number };
 export type Meter = { limited: boolean; day: string; reset: string; counter?: Counter; start: number; busy?: boolean };
 const pending = new WeakMap<UsageEnv, Completion[]>();
@@ -105,8 +105,11 @@ export function collectUsage(env: Env, ctx?: { waitUntil(p: Promise<unknown>): v
           db(env, async (c) => {
             await c.query("BEGIN");
             try {
+              await c.query("SET LOCAL renote.bot_request_actor='browser'");
               await c.query(
-                "SET LOCAL lock_timeout='50ms'; SET LOCAL statement_timeout='500ms'; SET LOCAL renote.bot_request_actor='browser'",
+                queue.some((row) => row.deferredInput !== undefined)
+                  ? "SET LOCAL lock_timeout='2s'; SET LOCAL statement_timeout='3s'"
+                  : "SET LOCAL lock_timeout='50ms'; SET LOCAL statement_timeout='500ms'",
               );
               for (const row of queue) {
                 await c.query("SELECT set_config('renote.bot_subject',$1,true)", [row.subject]);
@@ -126,6 +129,19 @@ export function collectUsage(env: Env, ctx?: { waitUntil(p: Promise<unknown>): v
 }
 
 async function update(c: Client, row: Completion) {
+  // The timed-out increment was rolled back. Count only the fallback that
+  // actually ran. A delayed completion must never recreate a deleted user.
+  if (row.deferredInput !== undefined) {
+    await c.query(
+      `INSERT INTO ai_usage_daily AS d(user_id,day,kind,calls,input_bytes,output_bytes,elapsed_ms)
+      SELECT u.id,$2::date,$3,1,$4,$5,$6 FROM users u WHERE u.id=$1
+        AND u.supabase_id::text=current_setting('renote.bot_subject',true)
+      ON CONFLICT (user_id,day,kind) DO UPDATE SET calls=d.calls+1,input_bytes=d.input_bytes+excluded.input_bytes,
+        output_bytes=d.output_bytes+excluded.output_bytes,elapsed_ms=d.elapsed_ms+excluded.elapsed_ms`,
+      [row.owner, row.day, row.kind, row.deferredInput, row.output, row.elapsed],
+    );
+    return;
+  }
   await c.query(
     `UPDATE ai_usage_daily SET output_bytes=output_bytes+$4,elapsed_ms=elapsed_ms+$5
     WHERE user_id=$1 AND day=$2 AND kind=$3`,
@@ -138,7 +154,7 @@ export async function finishUsage(c: Client, env: UsageEnv, meter: Meter | undef
   const row = { ...meter.counter, output, elapsed: Math.max(0, Date.now() - meter.start) };
   const queue = pending.get(env);
   if (queue) queue.push(row);
-  else await optional(c, () => update(c, row));
+  else await optional(c, () => update(c, row), undefined, row.deferredInput !== undefined);
 }
 
 // Count completed request inserts, authorized packs and rule checks even when
@@ -192,30 +208,58 @@ export async function reserveUsage(
         row.requests_limited || (kind === "request" ? Number(row.calls) >= cap.request : Number(row.calls) > cap[kind]);
       return { limited, day, reset, start, counter: { owner, day, kind, subject: row.subject } };
     },
-    { ...blocked, busy: true },
+    { ...blocked, limited: false, busy: true },
   );
-  if (meter) return meter;
-  // A partial rollout may allow reading a cap while denying an increment.
-  // Never dispatch past a known limit. A missing table keeps the old service.
-  if (cap[kind] === 0 || (options.related && cap.request === 0)) return blocked;
-  const reached = await optional(
+  if (meter && !meter.busy) return meter;
+  // A lock timeout is not evidence of a limit. A plain snapshot read can
+  // still see committed totals. With an absent table, keep the old service.
+  const snapshot = await optional(
     c,
     async () =>
-      !!(
+      (
         await c.query(
-          `SELECT FROM ai_usage_daily
-    WHERE user_id=$1 AND day=$2 AND ((kind=$3 AND calls>=$4)
-      OR ($5 AND kind='request' AND calls>=$6)) LIMIT 1`,
+          `SELECT current_setting('renote.bot_subject',true) AS subject, EXISTS (
+       SELECT FROM ai_usage_daily WHERE user_id=$1 AND day=$2
+         AND ((kind=$3 AND calls>=$4) OR ($5 AND kind='request' AND calls>=$6))
+     ) AS reached`,
           [owner, day, kind, cap[kind], !!options.related, cap.request],
         )
-      ).rowCount,
-    true,
+      ).rows[0],
+    { busy: true },
   );
-  return reached ? blocked : undefined;
+  const reached = cap[kind] === 0 || (!!options.related && cap.request === 0) || snapshot?.reached === true;
+  if (!meter?.busy && !snapshot?.busy) return reached ? blocked : undefined;
+  const fallback: Meter = { ...blocked, limited: reached, busy: true };
+  if (soft && snapshot?.subject) {
+    fallback.counter = { owner, subject: snapshot.subject, day, kind, deferredInput: input };
+    if (options.output !== undefined) await finishUsage(c, env, fallback, options.output);
+  }
+  return fallback;
+}
+
+export function skipInference(meter?: Meter) {
+  return !!(meter?.limited || meter?.busy);
 }
 
 export function limitNotice(meter?: Meter) {
-  return meter?.limited ? { usage_limited: true as const } : {};
+  if (meter?.limited) return { usage_limited: true as const };
+  return meter?.busy ? { usage_deferred: true as const } : {};
+}
+
+// While the daily row is locked the source, consent or connection can change.
+// Null means the operation itself was rejected. Undefined means metering was
+// unavailable, but the caller still has a freshly validated input.
+export async function reserveChecked(
+  c: Client,
+  reserve: () => Promise<Meter | undefined>,
+  current: () => Promise<boolean>,
+): Promise<Meter | undefined | null> {
+  await c.query("SAVEPOINT before_dispatch");
+  const meter = await reserve();
+  const valid = await current();
+  if (!valid) await c.query("ROLLBACK TO SAVEPOINT before_dispatch");
+  await c.query("RELEASE SAVEPOINT before_dispatch");
+  return valid ? meter : null;
 }
 
 // Replays are read-only, including when a response was lost at the cap.

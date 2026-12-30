@@ -1,6 +1,6 @@
 "use client"
 
-import { usageNotice } from "../../../../shared/ai-usage.ts"
+import { usageDeferredNotice, usageNotice } from "../../../../shared/ai-usage.ts"
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { SheetOwner } from "@/components/sheets/SheetOwner"
 import { apiFetchForOwner, readFreshBrowserSessionUserId } from "@/lib/api/client"
@@ -203,7 +203,7 @@ function Settings({ session }: { session: Session }) {
 
 type Source = { kind: "document" | "memo" | "task"; id: string; projectId: string | null }
 type Suggestion = { id: string; title: string; reason: string }
-type Output = { usage_limited?: boolean; items: (string | Suggestion)[]; stamp: string }
+type Output = { usage_limited?: boolean; usage_deferred?: boolean; items: (string | Suggestion)[]; stamp: string }
 
 export function AppSummary({ owner, ...source }: Source & { owner?: string }) {
   return (
@@ -300,9 +300,9 @@ export function AssistantResult({
           <p className="text-xs text-text-secondary">
             {summary ? "保存済みの内容から抜粋" : "候補を選ぶとタスクを開きます。状態は変わりません。"}
           </p>
-          {state.usage_limited && (
+          {(state.usage_limited || state.usage_deferred) && (
             <p role="status" className="text-sm text-text-primary">
-              {usageNotice}
+              {state.usage_limited ? usageNotice : usageDeferredNotice}
             </p>
           )}
           {!state.items.length && <p>{summary ? "要約できる内容がありません。" : "対象のタスクがありません。"}</p>}

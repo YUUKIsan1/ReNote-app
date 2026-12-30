@@ -1,4 +1,4 @@
-import { bytes, reserveUsage, finishUsage } from "./ai-usage.ts";
+import { bytes, reserveUsage, skipInference, finishUsage } from "./ai-usage.ts";
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import { withBotManagementDb } from "./bot-management-db.ts";
@@ -250,11 +250,11 @@ async function applyJob(c: Client, env: ContextBindings, job: Job) {
     if (env.AI_USAGE_ENABLED==="true") {
       await c.query("SELECT set_config('renote.bot_subject',$1,true)",[row.subject]);
       meter=await reserveUsage(c,env,owner_id,"embedding",bytes(texts.join("")));
-      if (meter?.limited) {
+      if (meter && skipInference(meter)) {
         // No dispatch for this lease. Preserve prior uncertain writes, spans and retry budget.
         await c.query(`UPDATE context_index_jobs SET lease=NULL,written=position,attempts=greatest(0,attempts-1),
           next_at=CASE WHEN $2 THEN clock_timestamp()+interval '1 minute' ELSE $3::timestamptz END
-          WHERE revision=$1`,[revision,!!meter.busy,meter.reset]);
+          WHERE revision=$1`,[revision,!meter.limited,meter.reset]);
         return;
       }
     }
