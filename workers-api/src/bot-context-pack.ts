@@ -8,7 +8,8 @@ import { enabled, findSimilar, type ContextBindings } from "./context-embeddings
 import { AuthenticationError } from "./auth.ts";
 import { BotRequestError, browser, recordDeliveredSources } from "./bot-requests.ts";
 import { documentSearchBody, memoSearchBody, searchPattern } from "./search.ts";
-import type { AuthenticatedSession, BotSession } from "./types.ts";
+import type { ConnectedBotSession } from "./bot-connections.ts";
+import type { AuthenticatedSession } from "./types.ts";
 
 type Client = Pick<PoolClient, "query">;
 const id = z.string().regex(/^[1-9]\d{0,18}$/).refine(v => /^[1-9]\d{0,18}$/.test(v) && BigInt(v) <= 9223372036854775807n);
@@ -206,7 +207,7 @@ function search(installed: boolean, hybrid: boolean) {
 }
 
 async function preparePack(client: Client, owner: string, subject: string, connection: string | null, input: Input,
-  style: boolean, env: ContextBindings, expiresAt?: number) {
+  style: boolean, env: ContextBindings, expiresAt?: number, signal?: AbortSignal) {
   const args = [owner, input.bot_request_id ?? null, subject, connection, input.scope?.task_id ?? null, input.scope?.project_id ?? null];
   const first = await client.query(`SELECT left(title,200) AS title,instruction,request_mode,document_id::text,task_id::text,source_version,request_version,
     to_regprocedure('public.context_document_visible(bigint,bigint)') IS NOT NULL AS installed
@@ -234,7 +235,7 @@ async function preparePack(client: Client, owner: string, subject: string, conne
         AND a.request_version IS NOT DISTINCT FROM $8::text
         ${installed ? "AND (a.document_id IS NULL OR public.context_document_visible($1,a.document_id)) AND (a.task_id IS NULL OR public.context_task_visible($1,a.task_id))" : ""}`,
         [...args,source.source_version,source.request_version]);
-      return !!valid.rowCount && (expiresAt===undefined || expiresAt*1000>Date.now());
+      return !signal?.aborted && !!valid.rowCount && (expiresAt===undefined || expiresAt*1000>Date.now());
     });
     if (slot===null) throw new BotRequestError("target_unavailable");
     embedUsage=slot;
@@ -298,9 +299,16 @@ export async function queryBrowserContextPack(client: Client, session: Authentic
   });
 }
 
-export async function queryBotContextPack(client: Client, session: BotSession, input: Input, style: boolean, env: ContextBindings = {}) {
+export async function queryBotContextPack(client: Client, session: ConnectedBotSession, input: Input, style: boolean, env: ContextBindings = {}, signal?: AbortSignal) {
   if (session.kind !== "bot" || !session.connectionId || !session.scopes.includes("context:read")
     || (input.bot_request_id && !session.scopes.includes("bot_requests:read"))) throw new AuthenticationError("Unauthorized");
-  const plan=await preparePack(client, session.userId, session.subject, session.connectionId, contextPackSchema.parse(input), style, env, session.expiresAt);
+  const plan=await preparePack(client, session.userId, session.subject, session.connectionId, contextPackSchema.parse(input), style, env, session.expiresAt, signal);
+  signal?.throwIfAborted();
+  if (plan.dispatch && plan.embedUsage?.counter) {
+    if (!session.dispatchEmbedding) throw new BotRequestError("target_unavailable");
+    const matches = await session.dispatchEmbedding(() => matchPack(plan));
+    signal?.throwIfAborted();
+    return deliverPack(client, plan, matches);
+  }
   return deliverPack(client,plan,await matchPack(plan));
 }

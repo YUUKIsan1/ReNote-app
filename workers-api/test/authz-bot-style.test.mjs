@@ -2043,3 +2043,67 @@ test("daily usage race counts two concurrent successful packs exactly once each"
     assert.equal(byKind(report,"embedding").today.count,calls);
   } finally {release();await peer.query("RESET ROLE");peer.release()}
 });
+
+test("daily usage MCP keeps only dispatched embeddings across receipt and response failures",{skip:!READY},async t=>{
+  const f=await semanticFixture(t);
+  await f.c.query(file("add-draft-quality-production.sql"));
+  const usage=await installUsage(f);
+  const readWithLimit=n=>({...f.env,...cap({embedding:n})});
+  const env=readWithLimit(1);
+  const request=await f.create(f.task,{instruction:"旅費を確認"});
+  const input={bot_request_id:request.id};
+  const total=async()=>byKind(await usage(),"embedding").today;
+
+  await assert.rejects(duringReservation(f,"embedding",peer=>peer.query(
+    "UPDATE tasks SET title='旅費を確認' WHERE id=$1",[f.task]),()=>f.read(input,env)),{code:"target_unavailable"});
+  assert.equal(f.inputs.length,0);
+  assert.deepEqual(await total(),emptyTotals);
+
+  // Fail the delivery statement inside the real transaction, after inference.
+  const query=f.c.query;
+  let attempted=false;
+  f.c.query=function(sql,...args) {
+    if (sql.includes("INSERT INTO context_request_sources")) {
+      attempted=true;
+      return query.call(this,"SELECT 1/0");
+    }
+    return query.call(this,sql,...args);
+  };
+  try {
+    await assert.rejects(f.read(input,env),{code:"22012"});
+  } finally { f.c.query=query; }
+  assert.ok(attempted);
+  assert.equal(f.inputs.length,1);
+  assert.equal((await total()).count,1);
+  const fallback=await f.read(input,env);
+  assert.equal(fallback.usage_limited,true);
+  assert.ok(fallback.items.some(item=>item.id===f.task));
+  assert.equal(f.inputs.length,1);
+
+  // Loss of the MCP response after selection must not refund the next slot.
+  const next=readWithLimit(2);
+  await assert.rejects(f.as(()=>useBotConnection(f.c,f.token,f.token.scopes,async(actor,db)=>{
+    await queryBotContextPack(db,actor,contextPackSchema.parse(input),true,next);
+    throw new Error("response dropped");
+  })),/response dropped/);
+  assert.equal((await total()).count,2);
+  assert.equal((await f.read(input,next)).usage_limited,true);
+  assert.equal(f.inputs.length,2);
+  assert.equal((await total()).count,2);
+
+  // The owner can disconnect during inference. Do not return the sources
+  // even though the provider was called and the slot is retained.
+  const {client:peer}=await makeAuthzDb();
+  try {
+    const changed={...readWithLimit(3),AI:{run:async(...args)=>{
+      const result=await f.env.AI.run(...args);
+      await peer.query("UPDATE bot_connections SET revoked_at=clock_timestamp() WHERE id=$1",[f.token.connectionId]);
+      return result;
+    }}};
+    await assert.rejects(f.read(input,changed),/Unauthorized/);
+    assert.equal(f.inputs.length,3);
+    assert.equal((await total()).count,3);
+    await assert.rejects(f.read(input,changed),/Unauthorized/);
+    assert.equal((await total()).count,3);
+  } finally {peer.release()}
+});
