@@ -1,5 +1,6 @@
 import { ReviewShareError } from "./document-review-shares.ts";
 import { TemplateError, type TemplateAction } from "./project-templates.ts";
+import { handleAppAI } from "./app-ai.ts";
 import { parseSearch } from "./search.ts";
 import { reviewRange } from "./journal-review.ts";
 import { ProtectionError, requireProtectionAccess } from "./content-protection.ts";
@@ -231,6 +232,7 @@ function migratedReadError(error: unknown): Response | null {
 async function route(request: Request, env: Env, readerFactory?: ReaderFactory, accountDelete: AccountDelete = deleteAccountWithWriter, accountRejoin: AccountRejoin = rejoinAccountWithWriter, ctx?: WaitUntilContext): Promise<Response> {
   const { pathname } = new URL(request.url);
 
+  if (pathname === "/api/v1/app_ai" && request.method !== "OPTIONS") return handleAppAI(request, env);
   if (pathname === "/api/v1/bot/style-settings" && request.method !== "OPTIONS") return handleBotStyleSettings(request, env);
   if ((pathname === "/api/v1/bot/context-pack" || BOT_REQUEST_PATH.test(pathname)) && request.method !== "OPTIONS") return handleBotRequests(request, env, undefined, undefined, ctx);
   if (BOT_MANAGEMENT_PATH.test(pathname) && request.method !== "OPTIONS") return handleBotManagement(request, env);

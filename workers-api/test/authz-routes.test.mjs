@@ -84,6 +84,7 @@ const ROUTE_CLASSES = new Map([
   ["/api/v1/notifications/mark_all_read", "owner"],
   ["/api/v1/notifications/:id", "owner"],
   ["/api/v1/search", "member"],
+  ["/api/v1/app_ai", "owner"],
   ["/api/v1/journal_review", "owner"],
   ["/api/v1/journal_entries(?:/:id)?", "owner"],
   ["/api/v1/journal_reminder_preference", "owner"],
@@ -382,6 +383,11 @@ const ROUTE_CONTRACTS = new Map([
   ]],
   ["/api/v1/search", [
     "authz-search.test.mjs: search respects ownership, membership and content protection",
+  ]],
+  ["/api/v1/app_ai", [
+    "app-ai.test.mjs: app AI requires authenticated browser, origin, strict input and private responses",
+    "authz-bot-style.test.mjs: app AI consent is private and required before inference, including after withdrawal",
+    "authz-bot-style.test.mjs: app AI excludes protected, derived, redacted, foreign and out-of-project sources",
   ]],
   ["/api/v1/journal_review", [
     "authz-journal-review.test.mjs: journal review scopes Tokyo aggregates and document metadata to the owner",

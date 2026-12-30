@@ -1410,3 +1410,170 @@ async function checkTimedRequest(t,redo,note,body,expected) {
   await protectDoc(f.c,f.previous??f.draft.id);
   for (const read of readers) assert.equal(await read(),undefined);
 }
+
+async function appFixture(t) {
+  const f=await semanticFixture(t);
+  const {c,page,owner,task,project,session}=f;
+  await c.query(file("add-draft-quality-production.sql"));
+  await c.query("GRANT SELECT ON focus_sessions TO renote_prod_workers_writer");
+  for(let i=0;i<2;i++) await c.query(file("add-app-ai-production.sql"));
+  assert.ok(Object.values((await c.query(file("verify-app-ai-production.sql"))).rows[0]).every(x=>x===true));
+  const { runAppAI }=await import("../src/app-ai.ts");
+  const sent=[];
+  const env={APP_AI_ENABLED:"true",APP_AI_MODEL:"@cf/test/small",AI:{run:async(_,input)=>{
+    sent.push(JSON.stringify(input));
+    return {response:'{"picks":[0]}'};
+  }}};
+  const call=(data,options=env,who=session)=>f.as(()=>runAppAI(c,who,data,options));
+  const consent=async(enabled=true,version=null)=>call({action:"configure",enabled,version});
+  const summary=(id=page,kind="document",projectId=project)=>({action:"summary",kind,id,projectId});
+  const memo=await seedMemo(c,owner.id,{projectId:project,text:"連絡は午後に。"});
+  await c.query("UPDATE documents SET excerpt='会場は東京。集合は朝。',source_task_id=$2 WHERE id=$1",[page,task]);
+  return {...f,env,sent,call,consent,summary,memo};
+}
+
+test("app AI consent is private and required before inference, including after withdrawal", {skip:!READY},async t=>{
+  const f=await appFixture(t);
+  const {env,call,c,owner,other,summary}=f;
+  const state=await call({action:"settings"});
+  assert.deepEqual(state,{enabled:false,available:true,version:null});
+  assert.equal(await call({...summary(),version:crypto.randomUUID()}),null);
+  const {version}=await f.consent();
+  assert.equal((await call({action:"settings"},env,{...f.session,subject:other.subject})).enabled,false);
+  assert.equal(await call({...summary(),version},env,{...f.session,subject:other.subject}),null);
+  assert.equal(await call({...summary(),version},{...env,APP_AI_ENABLED:"false"}),null);
+  assert.equal(await call({...summary(),version},{...env,AI:undefined}),null);
+  assert.equal(await call({...summary(),version},{...env,APP_AI_MODEL:undefined}),null);
+  assert.equal(await f.consent(true,null),null);
+  const off=await f.consent(false,version);
+  assert.equal(await call({...summary(),version}),null);
+  assert.equal(await call({...summary(),version:off.version}),null);
+  assert.deepEqual(f.sent,[]);
+  assert.deepEqual(await f.as(async()=> (await c.query("SELECT * FROM app_ai_settings")).rows),[]);
+  assert.equal(await deleteAccount(c,owner.subject),true);
+  assert.equal((await c.query("SELECT FROM app_ai_settings WHERE user_id=$1",[owner.id])).rowCount,0);
+});
+
+test("app AI excludes protected, derived, redacted, foreign and out-of-project sources", {skip:!READY},async t=>{
+  const f=await appFixture(t);
+  const {call,c,owner,project,task,summary,memo,page,foreign,sent}=f;
+  const elsewhere=await seedProject(c,owner.id,"別");
+  const otherDoc=await seedDocument(c,owner.id,{projectId:elsewhere});
+  const {version}=await f.consent();
+  const ask=async data=>call({...data,version});
+  for(const data of [summary(foreign),summary(otherDoc),summary(page,"document",elsewhere),summary(memo,"memo",null)])
+    assert.equal(await ask(data),null);
+  await c.query("INSERT INTO context_index_links VALUES($1,'document',$2,'memo',$3) ON CONFLICT DO NOTHING",[owner.id,page,memo]);
+  await c.query("UPDATE memos SET protection_enabled=true,memo_text='',memo_text_ciphertext='hidden',protection_label='private',protection_key_version=1,protected_at=now() WHERE id=$1",[memo]);
+  assert.equal(await ask(summary(memo,"memo")),null);
+  assert.equal(await ask(summary()),null);
+  await c.query("UPDATE tasks SET source_memo_text_redacted=true WHERE id=$1",[task]);
+  assert.equal(await ask(summary(task,"task")),null);
+  assert.deepEqual((await ask({action:"suggest",projectId:project})).items,[]);
+  assert.deepEqual(sent,[]);
+});
+
+test("app AI returns only eligible excerpts and explained choices, never writes tasks", {skip:!READY},async t=>{
+  const f=await appFixture(t);
+  const {call,c,owner,task,page,summary,memo,project,sent}=f;
+  const {version}=await f.consent();
+  const ask=async data=>call({...data,version});
+  const fromMemo=await ask(summary(memo,"memo"));
+  assert.deepEqual(fromMemo.items,["連絡は午後に。"]);
+  assert.deepEqual(await ask({...summary(memo,"memo"),check:fromMemo.stamp}),{valid:true});
+  assert.equal(sent.length,1);
+  assert.ok((await ask(summary())).items[0].includes("会場"));
+  await c.query("UPDATE tasks SET source_memo_text='NEVER_SEND',description='訪問内容',status='in_progress' WHERE id=$1",[task]);
+  await seedTask(c,owner.id,{title:"NEVER_SEND"});
+  await ask(summary(task,"task"));
+  assert.match(sent.at(-1),/会場/);
+  await protectDoc(c,page);
+  await ask(summary(task,"task"));
+  assert.doesNotMatch(sent.at(-1),/会場|スタイル/);
+  const next=await ask({action:"suggest",projectId:project});
+  assert.equal(next.items[0].id,task);
+  assert.match(next.items[0].reason,/進行中/);
+  assert.doesNotMatch(JSON.stringify(sent),/NEVER_SEND|hidden|private-fixture/);
+  assert.equal((await c.query("SELECT status FROM tasks WHERE id=$1",[task])).rows[0].status,"in_progress");
+});
+
+for(const change of ["protect","move","edit","delete","disable","withdraw"]) test("app AI discards in-flight and visible results after "+change,{skip:!READY},async t=>{
+  const f=await appFixture(t);
+  const {c,call,owner,page,summary,env}=f;
+  const {version}=await f.consent();
+  const request={...summary(),version};
+  const {stamp}=await call(request);
+  const mutate=async()=>{
+    if(change==="protect") return protectDoc(c,page);
+    if(change==="move") return c.query("UPDATE documents SET project_id=NULL WHERE id=$1",[page]);
+    if(change==="edit") return c.query("UPDATE documents SET excerpt='new' WHERE id=$1",[page]);
+    if(change==="delete") return c.query("DELETE FROM documents WHERE id=$1",[page]);
+    if(change==="withdraw") return c.query("INSERT INTO withdrawn_users(supabase_id,email) VALUES($1,'test@example.invalid')",[owner.subject]);
+    return f.consent(false,version);
+  };
+  let mutated=false;
+  const result=await call(request,{...env,AI:{run:async()=>{
+    await c.query("RESET ROLE");
+    try {await mutate();mutated=true;} finally {await c.query("SET ROLE renote_prod_workers_writer")}
+    return {response:'{"picks":[0]}'};
+  }}}).catch(()=>null);
+  assert.equal(mutated,true);
+  assert.equal(result,null);
+  assert.equal(await call({...request,check:stamp}).catch(()=>null),null);
+});
+
+test("app AI parses only unresolved fields and rejects arbitrary model output", {skip:!READY},async t=>{
+  const f=await appFixture(t);
+  const {call,env,sent}=f;
+  const {version}=await f.consent();
+  const parse=(line,options=env)=>call({action:"parse",line,version},options);
+  assert.deepEqual(await parse("金曜までに LP 直す #P !高"),{});
+  assert.equal(sent.length,0);
+  const answer=response=>({...env,AI:{run:async()=>({response})}});
+  assert.deepEqual(await parse("明日 急ぎで対応",answer('{"priority":"高"}')),{priority:"高"});
+  for(const json of ['{"priority":"高","id":"1"}','{"priority":"極"}','{"date":"2000-02-31"}',"not-json"])
+    assert.deepEqual(await parse("明日 急ぎで対応",answer(json)),{});
+  assert.deepEqual(await parse("明日 急ぎで対応",{...env,AI:{run:async()=>{throw Error("not logged")}}}),{});
+});
+
+test("app AI prioritizes due tasks and scopes recent activity and artifacts to one project", {skip:!READY},async t=>{
+  const f=await appFixture(t);
+  const {c,project,owner,other,task,call,sent}=f;
+  const {version}=await f.consent();
+  const another=await seedProject(c,owner.id,"Private");
+  await seedTask(c,owner.id,{projectId:another,title:"OTHER_PROJECT"});
+  const due=await seedTask(c,owner.id,{projectId:project,title:"今日の作業"});
+  await c.query("UPDATE tasks SET scheduled_at=(now() AT TIME ZONE 'UTC') WHERE id=$1",[due]);
+  await c.query("UPDATE tasks SET updated_at=now()-interval '10 days' WHERE id=$1",[task]);
+  const foreign=await seedProject(c,other.id,"OTHER_OWNER");
+  const options={action:"suggest",projectId:project,version};
+  assert.equal(await call({...options,projectId:foreign}),null);
+  assert.equal(sent.length,0);
+  const result=await call(options);
+  assert.equal(result.items[0].id,due);
+  assert.match(result.items[0].reason,/今日/);
+  assert.match(sent[0],/7日/);
+  assert.match(sent[0],/関連資料/);
+  assert.doesNotMatch(sent[0],/OTHER_PROJECT|OTHER_OWNER|会場|スタイル/);
+  await c.query("UPDATE tasks SET project_id=$2 WHERE id=$1",[due,another]);
+  assert.equal(await call({...options,check:result.stamp}),null);
+  assert.equal(sent.length,1);
+  await assert.rejects(call(options,{...f.env,AI:{run:async()=>({response:'{"picks":[999]}'})}}),/unavailable/);
+});
+
+test("app AI rejects re-enabled stale consent and checks linked material before displaying", {skip:!READY},async t=>{
+  const f=await appFixture(t);
+  const {page,memo,project,owner,c,call,consent,summary}=f;
+  const {version}=await consent();
+  const req={...summary(),version};
+  const first=await call(req);
+  const off=await consent(false,version);
+  const on=await consent(true,off.version);
+  assert.equal(await call({...req,check:first.stamp}),null);
+  assert.equal(await call(req),null);
+  const another=await seedProject(c,owner.id,"Other");
+  await c.query("INSERT INTO context_index_links VALUES($1,'document',$2,'memo',$3) ON CONFLICT DO NOTHING",[owner.id,page,memo]);
+  await c.query("UPDATE memos SET project_id=$2 WHERE id=$1",[memo,another]);
+  assert.equal(await call({...summary(page,"document",project),version:on.version}),null);
+  assert.equal(f.sent.length,1);
+});

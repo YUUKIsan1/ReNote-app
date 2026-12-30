@@ -24,6 +24,8 @@ export interface Env {
   MCP_DOCUMENT_APPEND_ENABLED?: string;
   MCP_CONTEXT_PACK_ENABLED?: string;
   CONTEXT_SEMANTIC_ENABLED?: string;
+  APP_AI_ENABLED?: string;
+  APP_AI_MODEL?: string;
   BOT_DRAFT_CHECKS_ENABLED?: string;
   DRAFT_CHECK_MODEL?: string;
   AI?: { run(model: string, input: {text: string[]} | {

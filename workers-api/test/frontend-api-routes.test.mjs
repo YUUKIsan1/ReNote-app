@@ -12,7 +12,7 @@ const config = { workersUrl: 'https://workers.invalid' };
 const worker = createWorker(() => { throw new DatabaseUnavailableError(); });
 // No credentials or live bindings: private routes stop at auth; public reads
 // use the throwing reader above. Enable feature gates only for the local route inventory.
-const env = { FRONTEND_URLS: 'https://frontend.invalid', BOT_REQUESTS_UI_ENABLED: 'true', MCP_STYLE_NOTE_ENABLED: 'true',
+const env = { FRONTEND_URLS: 'https://frontend.invalid', APP_AI_ENABLED: 'true', BOT_REQUESTS_UI_ENABLED: 'true', MCP_STYLE_NOTE_ENABLED: 'true',
   MCP_ENABLED: 'true', MCP_READ_ENABLED: 'true', MCP_DOCUMENT_READ_ENABLED: 'true', MCP_CONTEXT_PACK_ENABLED: 'true' };
 
 async function assertWorkerRoute(path, method, context) {
