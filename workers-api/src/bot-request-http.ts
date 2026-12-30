@@ -128,7 +128,7 @@ function publicReview(result: ReviewResult) {
     replayed: result.replayed,
     task_update: result.task_update,
     ...(result.task_update === "skipped" ? { task_message: "タスクは開いて確認してください" } : {}),
-    reply: result.reply ? { id: result.reply.id, request_mode: result.reply.request_mode, due_at: iso(result.reply.due_at) } : null,
+    reply: result.reply ? { ...(result.reply.usage_limited ? {usage_limited:true} : {}), id: result.reply.id, request_mode: result.reply.request_mode, due_at: iso(result.reply.due_at) } : null,
   };
 }
 function reviewError(error: BotReviewError): Response {
@@ -255,7 +255,7 @@ export async function handleBotRequests(request: Request, env: Env, fetchImpl: t
       if (!botInboxEnabled(env)) return fail(404, "not_found", "見つかりません。");
       if (!uuid.safeParse(review[1]).success) return fail(400, "invalid_request", "リクエストが無効です。");
       const result = await db(env, client => reviewBrowserBotRequest(client, session, review[1], body, {
-        overnight: botRequestOvernightEnabled(env), canNotify: id => pilotWake(env, session.subject, id), deadlinePolicy: botDeadlinePolicy(env),
+        overnight: botRequestOvernightEnabled(env), canNotify: id => pilotWake(env, session.subject, id), usage: env, deadlinePolicy: botDeadlinePolicy(env),
       }));
       // A redo reply is a normal saved request; wake it like a create. Failure never undoes the review.
       if (result.reply && result.reply.request_mode !== "overnight" && !result.replayed) {
@@ -275,7 +275,7 @@ export async function handleBotRequests(request: Request, env: Env, fetchImpl: t
       const { replayed, ...saved } = await createBrowserBotRequest(client, session, body, {
         assignees: botRequestAssigneesEnabled(env), muse: botRequestMuseEnabled(env), conversations,
         overnight: botRequestOvernightEnabled(env), canNotify: id => pilotWake(env, session.subject, id),
-        deadlinePolicy: botDeadlinePolicy(env),
+        usage: env, deadlinePolicy: botDeadlinePolicy(env),
       });
       // The save is committed. Skip ineligible destinations without a second
       // transaction. The wake claim independently verifies the stored connection.
@@ -291,7 +291,7 @@ export async function handleBotRequests(request: Request, env: Env, fetchImpl: t
           wake = "unknown";
         }
       }
-      return json({ request: publicRequest(saved), wake, replayed });
+      return json({ request: publicRequest(saved), wake, replayed, ...(saved.usage_limited ? {usage_limited:true} : {}) });
     });
   } catch (error) {
     if (error instanceof BotRequestError) return requestError(error);

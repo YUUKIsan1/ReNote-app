@@ -13,7 +13,7 @@ export const draftReasons = {
 
 export type Rule = keyof typeof draftReasons
 export type Assessments = Partial<Record<Rule, "ok" | "attention" | "unchecked">>
-export type DraftCheck = { state: "pending" | "done" | "failed"; items: Assessments }
+export type DraftCheck = { usage_limited?: boolean; state: "pending" | "done" | "failed"; items: Assessments }
 
 export function checkEntries(check?: DraftCheck) {
   if (check?.state !== "done") return []

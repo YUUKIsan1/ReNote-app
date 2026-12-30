@@ -1,3 +1,4 @@
+import { replayNotice, type UsageEnv } from "./ai-usage.ts";
 import { attachChecks } from "./draft-quality.ts";
 import type { DraftCheck } from "../../shared/draft-quality.ts";
 import { botVisibility } from "./bot-visibility.ts";
@@ -118,7 +119,7 @@ export const botReviewSchema = z.strictObject({
 export type ReviewResult = {
   request_id: string; decision: "accepted" | "redo"; reviewed_at: Date | string; replayed: boolean;
   task_update: "approved" | "skipped" | "not_applicable" | null;
-  reply: { id: string; request_mode: string; due_at: Date | string | null } | null;
+  reply: { usage_limited?:true; id: string; request_mode: string; due_at: Date | string | null } | null;
 };
 
 export function redoInstruction(note: string, parent: string): string {
@@ -136,7 +137,7 @@ export function redoInstruction(note: string, parent: string): string {
  * (same target, connection and assignee). Any failure rolls back both. Undo is client-side (delayed send).
  */
 export async function reviewBrowserBotRequest(client: Client, session: AuthenticatedSession, rawId: string, raw: unknown,
-  options: { overnight: boolean; canNotify: (connectionId: string) => boolean; deadlinePolicy?: BotDeadlinePolicy }): Promise<ReviewResult> {
+  options: { usage?: UsageEnv; overnight: boolean; canNotify: (connectionId: string) => boolean; deadlinePolicy?: BotDeadlinePolicy }): Promise<ReviewResult> {
   const requestId = z.uuid().parse(rawId).toLowerCase();
   const input = botReviewSchema.parse(raw);
   const completion: { value: { userId: string; taskId: string; projectId: string | null } | null } = { value: null };
@@ -160,7 +161,7 @@ export async function reviewBrowserBotRequest(client: Client, session: Authentic
       if (row.owner_review_operation_id !== input.client_operation_id || row.owner_review !== input.decision
           || (row.owner_review_note ?? undefined) !== input.note) throw new BotReviewError("review_exists");
       return { request_id: row.id, decision: row.owner_review, reviewed_at: row.owner_reviewed_at, replayed: true,
-        task_update: null, reply: input.decision === "redo" ? await findReply(client, userId, input.client_operation_id) : null };
+        task_update: null, reply: input.decision === "redo" ? await findReply(client, userId, input.client_operation_id, options.usage) : null };
     }
     if (row.state !== "completed" || row.operation !== "create_document_draft" || row.recent !== true) throw new BotReviewError("review_not_allowed");
 
@@ -188,12 +189,12 @@ export async function reviewBrowserBotRequest(client: Client, session: Authentic
   return result;
 }
 
-async function findReply(client: Client, userId: string, operationId: string) {
+async function findReply(client: Client, userId: string, operationId: string, usage?: UsageEnv) {
   const result = await client.query(
     `SELECT id::text,request_mode,due_at FROM bot_requests WHERE user_id=$1::bigint AND client_operation_id=$2::uuid`,
     [userId, operationId],
   );
-  return result.rows[0] ? { id: result.rows[0].id, request_mode: result.rows[0].request_mode, due_at: result.rows[0].due_at ?? null } : null;
+  return result.rows[0] ? { ...await replayNotice(client, usage, userId), id: result.rows[0].id, request_mode: result.rows[0].request_mode, due_at: result.rows[0].due_at ?? null } : null;
 }
 
 /** Same transition as an owner approval: only from pending/in_progress, only at the version the card showed. */
@@ -229,7 +230,7 @@ async function approveSourceTask(client: Client, userId: string, row: { source_i
 async function saveRedoReply(client: Client, session: AuthenticatedSession, userId: string,
   row: { id: string; source_kind: "task" | "document"; source_id: string; connection_id: string; instruction: string; source_attachment: "none"|"title"|"body"; assignee_slot: string | null },
   note: string, operationId: string, assigneeStored: boolean,
-  options: { overnight: boolean; canNotify: (connectionId: string) => boolean; deadlinePolicy?: BotDeadlinePolicy }) {
+  options: { usage?: UsageEnv; overnight: boolean; canNotify: (connectionId: string) => boolean; deadlinePolicy?: BotDeadlinePolicy }) {
   const table = row.source_kind === "task" ? "tasks" : "documents";
   const source = await client.query(`SELECT ${VERSION("s")} AS version FROM ${table} s WHERE s.id=$1::bigint AND s.user_id=$2::bigint`, [row.source_id, userId]);
   if (!source.rows[0]) throw new BotRequestError("target_unavailable");
@@ -251,6 +252,6 @@ async function saveRedoReply(client: Client, session: AuthenticatedSession, user
   const slot = assigneeStored && row.assignee_slot && (ASSIGNEE_SLOTS as readonly string[]).includes(row.assignee_slot)
     ? row.assignee_slot as (typeof ASSIGNEE_SLOTS)[number] : null;
   // A redo reuses the prompt, never the previous request's attachment permissions.
-  const saved = await saveOwnerBotRequest(client, { userId, subject: session.subject }, input, slot, null, true, canNotify, options.deadlinePolicy);
-  return { id: saved.id, request_mode: saved.request_mode ?? (overnight ? "overnight" : "deadline"), due_at: saved.due_at ?? null };
+  const saved = await saveOwnerBotRequest(client, { userId, subject: session.subject, usage:options.usage }, input, slot, null, true, canNotify, options.deadlinePolicy);
+  return { ...(saved.usage_limited ? {usage_limited:true as const}:{}), id: saved.id, request_mode: saved.request_mode ?? (overnight ? "overnight" : "deadline"), due_at: saved.due_at ?? null };
 }

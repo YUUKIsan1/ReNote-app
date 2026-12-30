@@ -1,3 +1,4 @@
+import { collectUsage } from "./ai-usage.ts";
 import { ReviewShareError } from "./document-review-shares.ts";
 import { TemplateError, type TemplateAction } from "./project-templates.ts";
 import { handleAppAI } from "./app-ai.ts";
@@ -2038,9 +2039,12 @@ async function handleRequest(request: Request, env: Env, readerFactory?: ReaderF
   let response: Response;
   try {
     const limited = await rateLimitGate(request, env);
+    const usage = !limited && /^\/(?:mcp$|api\/v1\/(?:app_ai$|bot\/))/.test(new URL(request.url).pathname)
+      ? collectUsage(env,ctx) : undefined;
     response = limited
       ? withCors(limited, request, env, performance.now() - startedAt)
-      : withCors(await route(request, env, readerFactory, accountDelete, accountRejoin ?? rejoinAccountWithWriter, ctx), request, env, performance.now() - startedAt);
+      : withCors(await route(request, usage?.env ?? env, readerFactory, accountDelete, accountRejoin ?? rejoinAccountWithWriter, ctx), request, env, performance.now() - startedAt);
+    usage?.flush();
   } catch {
     response = withCors(errorResponse("internal_error", "Internal Server Error", 500), request, env, performance.now() - startedAt);
   }

@@ -91,6 +91,21 @@ test("app AI requires authenticated browser, origin, strict input and private re
     assert.equal(response.status, status);
     assert.equal(response.headers.get("cache-control"), "private, no-store");
   }
+  const usageEnv = { ...env, APP_AI_ENABLED: undefined, AI_USAGE_ENABLED: "true" };
+  assert.equal((await handleAppAI(request({ action: "usage" }), { ...env, APP_AI_ENABLED: undefined })).status, 404);
+  for (const [req, status] of [
+    [request({ action: "usage" }, { authorization: "" }), 401],
+    [request({ action: "usage" }, { origin: "https://other.example" }), 403],
+    [request({ action: "usage", user_id: "42" }), 400],
+    [request({ action: "usage" }, {}, "?owner=1"), 400],
+    [request({ action: "settings" }), 404],
+  ]) {
+    const result = await handleAppAI(req, usageEnv, async () => {
+      calls++;
+    });
+    assert.equal(result.status, status);
+    assert.equal(result.headers.get("cache-control"), "private, no-store");
+  }
   assert.equal(calls, 0);
 });
 

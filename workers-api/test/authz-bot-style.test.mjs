@@ -166,12 +166,12 @@ async function contextFixture(t, isolated=false) {
     (session, client) => queryBotContextPack(client, session, contextPackSchema.parse(args), true)));
   const received = () => f.as(() => useBotConnection(c, token, ["bot_requests:read"],
     (session, client) => queryBotRequests(client, session, {view:"pending", limit:20}, null)));
-  const create = async (task, fields) => {
+  const create = async (task, fields, usage) => {
     const version = (await c.query(`SELECT xmin::text||':'||to_char(updated_at,'YYYY-MM-DD"T"HH24:MI:SS.US')||'Z' AS version FROM tasks WHERE id=$1`, [task])).rows[0].version;
     return f.as(() => createBrowserBotRequest(c, f.session, {
       client_operation_id: crypto.randomUUID(), connection_id: token.connectionId, operation: "create_document_draft",
       source_kind: "task", source_id: task, expected_source_version: version, ...(fields.request_mode === "overnight" ? {} : {instruction:"予算の確認"}), ...fields,
-    }, {conversations:true,overnight:true}));
+    }, {conversations:true,overnight:true,usage}));
   };
   return {...f, contextToken:token, scopes, read, received, create};
 }
@@ -1576,4 +1576,302 @@ test("app AI rejects re-enabled stale consent and checks linked material before 
   await c.query("UPDATE memos SET project_id=$2 WHERE id=$1",[memo,another]);
   assert.equal(await call({...summary(page,"document",project),version:on.version}),null);
   assert.equal(f.sent.length,1);
+});
+
+const usageOn = { AI_USAGE_ENABLED:"true" };
+const cap = values => ({...usageOn,AI_USAGE_DAILY_LIMITS:JSON.stringify(values)});
+async function installUsage(f) {
+  for(let i=0;i<2;i++) await f.c.query(file("add-ai-usage-production.sql"));
+  assert.ok(Object.values((await f.c.query(file("verify-ai-usage-production.sql"))).rows[0]).every(Boolean));
+  const {runAppAI}=await import("../src/app-ai.ts");
+  return (who=f.session,env=usageOn)=>f.as(()=>runAppAI(f.c,who,{action:"usage"},env));
+}
+const byKind = (result,kind) => result.items.find(i=>i.kind===kind);
+
+test("daily usage keeps app calls separate, drops denied sources and checks, and falls back at caps",{skip:!READY},async t=>{
+  const f=await appFixture(t), usage=await installUsage(f);
+  const {call,summary,sent,env,foreign,c,page,project}=f;
+  const opts={...env,...cap({parse:1,suggest:1,summary:1})};
+  opts.AI={run:async(_,data)=>{
+    sent.push(1);
+    return {response:JSON.stringify(data.messages[1].content.includes("unresolved")?{priority:"高"}:{picks:[0]})};
+  }};
+  const {version}=await f.consent();
+  const ask=data=>call({...data,version},opts);
+  await ask({action:"parse",line:"明日 入力 !高"});
+  assert.equal(await ask(summary(foreign)),null);
+  assert.equal((await ask({action:"parse",line:"急ぎの確認"})).priority,"高");
+  assert.equal((await ask({action:"parse",line:"急ぎの確認"})).usage_limited,true);
+  for(const data of [summary(),{action:"suggest",projectId:project}]){
+    const first=await ask(data);
+    assert.ok(first.items.length);
+    assert.deepEqual(await ask({...data,check:first.stamp}),{valid:true});
+    const fallback=await ask(data);
+    assert.equal(fallback.usage_limited,true);
+    assert.ok(fallback.items.length);
+    assert.deepEqual(await ask({...data,check:fallback.stamp}),{valid:true});
+  }
+  assert.equal(sent.length,3);
+  await protectDoc(c,page);
+  assert.equal(await ask(summary()),null);
+  const report=await usage(f.session,opts);
+  for(const kind of ["summary","suggest","parse"]){
+    const stats=byKind(report,kind);
+    assert.equal(stats.limit,1);
+    assert.equal(stats.today.count,1);
+    assert.ok(stats.today.input_bytes>0 && stats.today.output_bytes>0 && stats.today.elapsed_ms>=0);
+  }
+  assert.doesNotMatch(JSON.stringify(report),/急ぎ|東京|user_id|subject|title|instruction/);
+});
+
+test("daily usage enforces owner RLS, midnight, 30-day totals and account erasure",{skip:!READY},async t=>{
+  const f=await appFixture(t),usage=await installUsage(f);
+  const {c,owner,other,session}=f;
+  const {day}=await usage();
+  await c.query(`INSERT INTO ai_usage_daily(user_id,day,kind,calls,input_bytes,output_bytes,elapsed_ms)
+    SELECT $1,$2::date-offset_days,'summary',2,8,4,5 FROM unnest(ARRAY[-1,0,29,30]) offset_days`,[owner.id,day]);
+  const report=await usage();
+  assert.equal(report.items.length,7);
+  const entry=byKind(report,"summary");
+  assert.equal(entry.today.count,2);
+  assert.deepEqual(entry.last30,{count:4,input_bytes:16,output_bytes:8,elapsed_ms:10});
+  assert.ok((await usage({...session,subject:other.subject})).items.every(x=>x.last30.count===0));
+  await f.as(async()=>{
+    assert.equal((await c.query("SELECT * FROM ai_usage_daily")).rowCount,0);
+    const {browser}=await import("../src/bot-requests.ts");
+    await browser(c,{...session,subject:other.subject},false,async()=>{
+      assert.equal((await c.query("SELECT * FROM ai_usage_daily")).rowCount,0);
+      assert.equal((await c.query("UPDATE ai_usage_daily SET calls=0")).rowCount,0);
+    });
+  });
+  assert.equal(await deleteAccount(c,owner.subject),true);
+  assert.equal((await c.query("SELECT * FROM ai_usage_daily WHERE user_id=$1",[owner.id])).rowCount,0);
+  await assert.rejects(usage());
+});
+
+test("daily usage serializes the final slot across connections without blocking other owners",{skip:!READY},async t=>{
+  const f=await appFixture(t),usage=await installUsage(f);
+  const {runAppAI}=await import("../src/app-ai.ts");
+  const {version}=await f.consent();
+  const {client:peer}=await makeAuthzDb();
+  try{
+    await peer.query("SET ROLE renote_prod_workers_writer");
+    const env={...f.env,...cap({summary:1})};
+    const data={...f.summary(),version};
+    const results=await Promise.all([f.call(data,env),runAppAI(peer,f.session,data,env)]);
+    assert.equal(f.sent.length,1);
+    assert.equal(results.filter(r=>r.usage_limited).length,1);
+    assert.equal(byKind(await usage(),"summary").today.count,1);
+    assert.equal(byKind(await usage({...f.session,subject:f.other.subject}),"summary").today.count,0);
+  }finally{await peer.query("RESET ROLE");peer.release()}
+});
+
+test("daily usage counts MCP packs and query embeddings separately and keeps authorized text search",{skip:!READY},async t=>{
+  const f=await semanticFixture(t);
+  await f.c.query(file("add-draft-quality-production.sql"));
+  const usage=await installUsage(f);
+  const env={...f.env,...cap({context:2,embedding:1})};
+  await f.read(undefined,env);
+  const limited=await f.read(undefined,env);
+  assert.equal(limited.usage_limited,true);
+  assert.ok(limited.items.some(i=>i.id===f.task));
+  const browser=await f.as(()=>queryBrowserContextPack(f.c,f.session,contextPackSchema.parse({scope:{task_id:f.task}}),true,env));
+  assert.equal(browser.usage_limited,true);
+  assert.equal(f.inputs.length,1);
+  await assert.rejects(f.read(undefined,env,{...f.token,scopes:[]}));
+  const totals=await usage();
+  assert.equal(byKind(totals,"embedding").today.count,1);
+  assert.equal(byKind(totals,"context").today.count,3);
+});
+
+test("daily usage defers capped indexing without losing work or preventing protection cleanup",{skip:!READY},async t=>{
+  const f=await semanticFixture(t);
+  const {c,env,page,drain,vectors,inputs}=f;
+  await c.query(file("add-draft-quality-production.sql"));
+  const usage=await installUsage(f);
+  await drain();
+  assert.ok(vectors.size);
+  Object.assign(env,cap({embedding:0}));
+  const before=inputs.length;
+  await protectDoc(c,page);
+  await c.query("UPDATE tasks SET title='再開' WHERE id=$1",[f.task]);
+  await drain();
+  assert.equal(inputs.length,before);
+  const pending=await c.query("SELECT * FROM context_index_jobs WHERE action='index' AND state='pending' AND kind='task' AND source_id=$1",[f.task]);
+  assert.equal(pending.rowCount,1);
+  assert.equal(pending.rows[0].attempts,0);
+  assert.equal(pending.rows[0].lease,null);
+  assert.equal((await c.query("SELECT FROM context_index_jobs WHERE kind='document' AND source_id=$1 AND action='index'",[page])).rowCount,0);
+  assert.equal(byKind(await usage(),"embedding").today.count,0);
+  Object.assign(env,cap({embedding:1}));
+  await c.query("UPDATE context_index_jobs SET next_at=now() WHERE revision=$1",[pending.rows[0].revision]);
+  await f.dispatch();
+  const ticket=f.tickets.shift();
+  await f.processTicket(ticket);
+  await f.processTicket(ticket);
+  assert.equal(byKind(await usage(),"embedding").today.count,1);
+  assert.equal((await c.query("SELECT state FROM context_index_jobs WHERE revision=$1",[ticket.revision])).rows[0].state,"ready");
+});
+
+test("daily usage checks a draft with rules only and exposes limit through authorized inbox and MCP",{skip:!READY},async t=>{
+  const f=await qualityFixture(t),usage=await installUsage(f);
+  const env={...f.env,...cap({quality:0})};
+  await f.run(env);
+  assert.equal(f.sent.length,0);
+  for(const read of [f.inbox,f.history,f.thread,f.received]){
+    const result=await read();
+    assert.equal(result.usage_limited,true);
+    assert.equal(result.items.required,"ok");
+  }
+  await f.run(env);
+  assert.equal(byKind(await usage(),"quality").today.count,1);
+  await f.c.query("UPDATE bot_draft_checks SET usage_limited_on=usage_limited_on-1");
+  assert.equal((await f.inbox()).usage_limited,undefined);
+});
+
+test("daily usage counts each saved request once even on replay and preserves saves on metering failure",{skip:!READY},async t=>{
+  const f=await semanticFixture(t);
+  await f.c.query(file("add-draft-quality-production.sql"));
+  const usage=await installUsage(f);
+  const flags=cap({request:0});
+  const args={client_operation_id:crypto.randomUUID(),request_mode:"overnight"};
+  const saved=await f.create(f.task,args,flags);
+  assert.equal(saved.usage_limited,true);
+  assert.equal((await f.create(f.task,args,flags)).replayed,true);
+  assert.equal(byKind(await usage(),"request").today.count,1);
+  await f.c.query("ALTER TABLE ai_usage_daily RENAME TO unavailable_usage");
+  assert.equal((await f.create(f.task,{request_mode:"overnight"},flags)).replayed,false);
+  assert.ok((await f.read(undefined,{...f.env,...usageOn})).items.length);
+});
+
+test("daily usage failed embedding dispatch spends one slot but redeliveries and deferred retries spend none",{skip:!READY},async t=>{
+  const f=await semanticFixture(t);
+  await f.c.query(file("add-draft-quality-production.sql"));
+  const usage=await installUsage(f);
+  await f.drain();
+  await f.c.query("UPDATE tasks SET title='再試行' WHERE id=$1",[f.task]);
+  Object.assign(f.env,cap({embedding:1}));
+  let attempts=0;
+  f.env.AI.run=async()=>{attempts++;throw Error("unavailable")};
+  await f.drain();
+  assert.equal(attempts,1);
+  await f.c.query("UPDATE context_index_jobs SET next_at=now() WHERE action='index' AND kind='task' AND source_id=$1",[f.task]);
+  await f.drain();
+  assert.equal(attempts,1);
+  assert.equal(byKind(await usage(),"embedding").today.count,1);
+  const job=await f.c.query("SELECT attempts,state,lease,next_at>now() AS deferred FROM context_index_jobs WHERE action='index' AND kind='task' AND source_id=$1",[f.task]);
+  assert.deepEqual(job.rows,[{attempts:1,state:"pending",lease:null,deferred:true}]);
+});
+
+test("daily usage rule retry stops provider dispatch at limit and hides checks after protection",{skip:!READY},async t=>{
+  const f=await qualityFixture(t),usage=await installUsage(f);
+  const env={...f.env,...cap({quality:1})};
+  let attempts=0;
+  env.AI.run=async()=>{attempts++;throw Error("unavailable")};
+  for(let i=0;i<3;i++){
+    await f.c.query("UPDATE bot_draft_checks SET next_at=now()");
+    await f.run(env);
+  }
+  assert.equal(attempts,1);
+  assert.equal((await f.inbox()).usage_limited,true);
+  assert.equal(byKind(await usage(),"quality").today.count,2);
+  await protectDoc(f.c,f.page);
+  assert.equal(await f.inbox(),undefined);
+  assert.equal(await f.received(),undefined);
+});
+
+test("daily usage unavailable on protected material before checking",{skip:!READY},async t=>{
+  const f=await qualityFixture(t),usage=await installUsage(f);
+  await protectDoc(f.c,f.page);
+  await f.run({...f.env,...usageOn});
+  assert.deepEqual(f.sent,[]);
+  assert.equal(byKind(await usage(),"quality").today.count,0);
+  assert.equal(await f.history(),undefined);
+});
+
+test("daily usage notifies the sending MCP client on the last request and replay, preserving delivery and text search",{skip:!READY},async t=>{
+  const f=await semanticFixture(t);
+  await f.c.query(file("add-draft-quality-production.sql"));
+  const usage=await installUsage(f);
+  const env={...f.env,...cap({request:1})};
+  const {bindAssigneeRoute,createMcpBotRequest}=await import("../src/bot-requests.ts");
+  const scopes=["tasks:read","bot_requests:create","bot_requests:read","documents:draft:create","documents:read"];
+  const sender=await f.connection(f.owner,scopes);
+  await f.as(()=>bindAssigneeRoute(f.c,f.session,{slot:"muse",connection_id:f.token.connectionId},{muse:true}));
+  const version=(await f.c.query(`SELECT xmin::text||':'||to_char(updated_at,'YYYY-MM-DD"T"HH24:MI:SS.US')||'Z' AS version FROM tasks WHERE id=$1`,[f.task])).rows[0].version;
+  const input={client_operation_id:crypto.randomUUID(),source_kind:"task",source_id:f.task,assignee_slot:"muse",
+    expected_source_version:version,operation:"create_document_draft",instruction:"出張の計画"};
+  const send=()=>f.as(()=>useBotConnection(f.c,sender,scopes,(actor,c)=>createMcpBotRequest(c,actor,input,env),{exclusive:true}));
+  const first=await send();
+  assert.equal(first.usage_limited,true);
+  assert.equal((await send()).usage_limited,true);
+  assert.equal((await f.received()).items[0].id,first.id);
+  const pack=await f.read({bot_request_id:first.id},env);
+  assert.equal(pack.usage_limited,true);
+  assert.ok(pack.items.some(i=>i.id===f.task));
+  assert.deepEqual(f.inputs,[]);
+  assert.equal(byKind(await usage(),"request").today.count,1);
+  await f.read(undefined,env);
+  assert.equal(f.inputs.length,1);
+});
+
+test("daily usage counts an inbox redo once and warns again when the saved review is replayed",{skip:!READY},async t=>{
+  const f=await qualityFixture(t),usage=await installUsage(f);
+  const id=(await f.c.query("SELECT request_id FROM bot_draft_checks WHERE state='pending'")).rows[0].request_id;
+  const body={decision:"redo",note:"見出しを追加",client_operation_id:crypto.randomUUID()};
+  const send=()=>f.as(()=>reviewBrowserBotRequest(f.c,f.session,id,body,
+    {overnight:false,canNotify:()=>false,usage:cap({request:0})}));
+  const first=await send();
+  assert.equal(first.reply.usage_limited,true);
+  const replay=await send();
+  assert.equal(replay.replayed,true);
+  assert.equal(replay.reply.usage_limited,true);
+  assert.equal(byKind(await usage(),"request").today.count,1);
+});
+
+test("daily usage background completion is owner-bound and cannot resurrect erased rows",{skip:!READY},async t=>{
+  const f=await appFixture(t),usage=await installUsage(f);
+  const {collectUsage}=await import("../src/ai-usage.ts");
+  const {version}=await f.consent();
+  const pending=[];
+  async function queue(){
+    const scope=collectUsage({...f.env,...usageOn,HYPERDRIVE_WRITER:{connectionString:"mock"}},
+      {waitUntil:p=>pending.push(p)},async(_,run)=>f.as(()=>run(f.c)));
+    await f.call({...f.summary(),version},scope.env);
+    return async()=>{scope.flush();await Promise.all(pending)};
+  }
+  const flush=await queue();
+  assert.equal(byKind(await usage(),"summary").today.output_bytes,0);
+  await flush();
+  assert.ok(byKind(await usage(),"summary").today.output_bytes>0);
+  const late=await queue();
+  await deleteAccount(f.c,f.owner.subject);
+  await late();
+  assert.equal((await f.c.query("SELECT FROM ai_usage_daily WHERE user_id=$1",[f.owner.id])).rowCount,0);
+});
+
+test("daily usage keeps a reached limit on counter write failure without failing the summary",{skip:!READY},async t=>{
+  const f=await appFixture(t),usage=await installUsage(f);
+  const env={...f.env,...cap({summary:1})};
+  const {version}=await f.consent();
+  const request={...f.summary(),version};
+  await f.call(request,env);
+  await f.c.query("REVOKE UPDATE(calls) ON ai_usage_daily FROM renote_prod_workers_writer,renote_workers_writer");
+  const fallback=await f.call(request,env);
+  assert.equal(fallback.usage_limited,true);
+  assert.ok(fallback.items.length);
+  assert.equal(f.sent.length,1);
+  assert.equal(byKind(await usage(),"summary").today.count,1);
+});
+
+test("daily usage applies the same owner override for dispatch and the settings report",{skip:!READY},async t=>{
+  const f=await appFixture(t),usage=await installUsage(f);
+  const env={...f.env,...cap({summary:5,by_user:{[f.owner.id]:{summary:0}}})};
+  const {version}=await f.consent();
+  assert.equal((await f.call({...f.summary(),version},env)).usage_limited,true);
+  assert.deepEqual(f.sent,[]);
+  assert.equal(byKind(await usage(f.session,env),"summary").limit,0);
+  const peer=await usage({...f.session,subject:f.other.subject},env);
+  assert.equal(byKind(peer,"summary").limit,5);
+  assert.doesNotMatch(JSON.stringify(peer),/by_user/);
 });

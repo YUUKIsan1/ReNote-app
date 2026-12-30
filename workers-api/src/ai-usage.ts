@@ -1,0 +1,239 @@
+import type { PoolClient } from "pg";
+import { usageLabels, type UsageKind, type UsageReport, type UsageTotals } from "../../shared/ai-usage.ts";
+import { tokyoDay } from "../../shared/task-line.ts";
+import { withBotManagementDb } from "./bot-management-db.ts";
+import type { Env } from "./types.ts";
+
+type Client = Pick<PoolClient, "query">;
+export type UsageEnv = Pick<Env, "AI_USAGE_ENABLED" | "AI_USAGE_DAILY_LIMITS">;
+const kinds = Object.keys(usageLabels) as UsageKind[];
+const defaults = {
+  context: 2000,
+  embedding: 10000,
+  quality: 1000,
+  parse: 1000,
+  summary: 1000,
+  suggest: 1000,
+  request: 1000,
+};
+export function limits(env: UsageEnv, owner?: string) {
+  const result = { ...defaults };
+  try {
+    const configured = JSON.parse(env.AI_USAGE_DAILY_LIMITS || "{}");
+    const personal = owner && /^[1-9]\d*$/.test(owner) ? configured?.by_user?.[owner] : undefined;
+    for (const source of [configured, personal]) {
+      for (const key of kinds) {
+        const n = source?.[key];
+        if (Number.isSafeInteger(n) && n >= 0 && n <= 100_000_000) result[key] = n;
+      }
+    }
+  } catch {
+    /* An incomplete configuration retains the defaults. */
+  }
+  return result;
+}
+
+export const bytes = (text: string) => new TextEncoder().encode(text).length;
+export function usageWindow(now = Date.now()) {
+  const day = tokyoDay(now);
+  const reset = new Date(day + "T15:00:00.000Z").toISOString();
+  return { day, since: tokyoDay(now - 29 * 86400000), reset };
+}
+
+export async function usageReport(c: Client, owner: string, env: UsageEnv): Promise<UsageReport> {
+  const window = usageWindow();
+  const cap = limits(env, owner);
+  const { rows } = await c.query(
+    `SELECT kind, day=$2::date AS today, sum(calls) AS calls, sum(input_bytes) AS input_bytes,
+    sum(output_bytes) AS output_bytes, sum(elapsed_ms) AS elapsed_ms
+    FROM ai_usage_daily WHERE user_id=$1 AND day BETWEEN $3::date AND $2::date GROUP BY kind,day=$2::date`,
+    [owner, window.day, window.since],
+  );
+  const zero = (): UsageTotals => ({ count: 0, input_bytes: 0, output_bytes: 0, elapsed_ms: 0 });
+  const items = kinds.map((kind) => ({ kind, limit: cap[kind], today: zero(), last30: zero() }));
+  for (const row of rows) {
+    const item = items.find((i) => i.kind === row.kind);
+    if (!item) continue;
+    for (const totals of row.today ? [item.today, item.last30] : [item.last30]) {
+      totals.count += Number(row.calls);
+      totals.input_bytes += Number(row.input_bytes);
+      totals.output_bytes += Number(row.output_bytes);
+      totals.elapsed_ms += Number(row.elapsed_ms);
+    }
+  }
+  return { ...window, items };
+}
+
+// All callers hold a transaction with an authenticated account or a validated
+// background job. A missing migration or a busy counter must not abort it.
+async function optional<T>(c: Client, run: () => Promise<T>, busy?: T) {
+  await c.query("SAVEPOINT daily_usage");
+  try {
+    const previous = (await c.query("SHOW lock_timeout")).rows[0].lock_timeout;
+    await c.query("SET LOCAL lock_timeout='50ms'");
+    const value = await run();
+    await c.query("SELECT set_config('lock_timeout',$1,true)", [previous]);
+    return value;
+  } catch (err) {
+    await c.query("ROLLBACK TO SAVEPOINT daily_usage");
+    const code = (err as { code?: string }).code;
+    if (code === "55P03" || code === "57014" || code === "40P01") return busy;
+  } finally {
+    await c.query("RELEASE SAVEPOINT daily_usage");
+  }
+}
+
+type Counter = { owner: string; subject: string; kind: UsageKind; day: string };
+type Completion = Counter & { output: number; elapsed: number };
+export type Meter = { limited: boolean; day: string; reset: string; counter?: Counter; start: number; busy?: boolean };
+const pending = new WeakMap<UsageEnv, Completion[]>();
+
+// Only the decision about the next slot belongs on the HTTP request path.
+// Finish size and timing after the request transaction commits, without
+// retaining input, output, the caller's client or any source identifiers.
+export function collectUsage(env: Env, ctx?: { waitUntil(p: Promise<unknown>): void }, db = withBotManagementDb) {
+  if (!ctx || env.AI_USAGE_ENABLED !== "true" || !env.HYPERDRIVE_WRITER?.connectionString) return;
+  const scoped = { ...env };
+  const queue: Completion[] = [];
+  pending.set(scoped, queue);
+  return {
+    env: scoped,
+    flush() {
+      if (!pending.delete(scoped) || !queue.length) return;
+      try {
+        ctx.waitUntil(
+          db(env, async (c) => {
+            await c.query("BEGIN");
+            try {
+              await c.query(
+                "SET LOCAL lock_timeout='50ms'; SET LOCAL statement_timeout='500ms'; SET LOCAL renote.bot_request_actor='browser'",
+              );
+              for (const row of queue) {
+                await c.query("SELECT set_config('renote.bot_subject',$1,true)", [row.subject]);
+                await update(c, row);
+              }
+              await c.query("COMMIT");
+            } catch {
+              await c.query("ROLLBACK");
+            }
+          }).catch(() => {}),
+        );
+      } catch {
+        /* The response and the reserved count are independent. */
+      }
+    },
+  };
+}
+
+async function update(c: Client, row: Completion) {
+  await c.query(
+    `UPDATE ai_usage_daily SET output_bytes=output_bytes+$4,elapsed_ms=elapsed_ms+$5
+    WHERE user_id=$1 AND day=$2 AND kind=$3`,
+    [row.owner, row.day, row.kind, row.output, row.elapsed],
+  );
+}
+
+export async function finishUsage(c: Client, env: UsageEnv, meter: Meter | undefined, output: number) {
+  if (!meter?.counter) return;
+  const row = { ...meter.counter, output, elapsed: Math.max(0, Date.now() - meter.start) };
+  const queue = pending.get(env);
+  if (queue) queue.push(row);
+  else await optional(c, () => update(c, row));
+}
+
+// Count completed request inserts, authorized packs and rule checks even when
+// their AI portion is skipped. Pure inference counters count dispatches only.
+// The conflict predicate and increment use the same locked row.
+export async function reserveUsage(
+  c: Client,
+  env: UsageEnv | undefined,
+  owner: string,
+  kind: UsageKind,
+  input: number,
+  options: { related?: boolean; start?: number; output?: number } = {},
+): Promise<Meter | undefined> {
+  if (env?.AI_USAGE_ENABLED !== "true") return;
+  const { day, reset } = usageWindow();
+  const start = options.start ?? Date.now();
+  const cap = limits(env, owner);
+  const soft = kind === "context" || kind === "request" || kind === "quality";
+  const blocked = { limited: true, day, reset, start };
+  if (!soft && cap[kind] === 0) return blocked;
+  const meter = await optional<Meter>(
+    c,
+    async () => {
+      const result = await c.query(
+        `INSERT INTO ai_usage_daily AS d(user_id,day,kind,calls,input_bytes,output_bytes,elapsed_ms)
+      VALUES ($1,$2,$3,1,$4,$5,$6)
+      ON CONFLICT (user_id,day,kind) DO UPDATE SET calls=d.calls+1,input_bytes=d.input_bytes+excluded.input_bytes,
+        output_bytes=d.output_bytes+excluded.output_bytes,elapsed_ms=d.elapsed_ms+excluded.elapsed_ms
+      WHERE $7 OR d.calls<$8
+      RETURNING calls,current_setting('renote.bot_subject',true) AS subject,
+        ($9::boolean AND ($10::bigint=0 OR EXISTS(SELECT FROM ai_usage_daily a
+          WHERE a.user_id=$1 AND a.day=$2 AND a.kind='request' AND a.calls>=$10))) AS requests_limited`,
+        [
+          owner,
+          day,
+          kind,
+          input,
+          options.output ?? 0,
+          options.output === undefined ? 0 : Math.max(0, Date.now() - start),
+          soft,
+          cap[kind],
+          !!options.related,
+          cap.request,
+        ],
+      );
+      const row = result.rows[0];
+      if (!row) return blocked;
+      // New requests are always saved. Their subsequent AI work sees the
+      // updated count, so the sender sees the same warning on the last slot.
+      const limited =
+        row.requests_limited || (kind === "request" ? Number(row.calls) >= cap.request : Number(row.calls) > cap[kind]);
+      return { limited, day, reset, start, counter: { owner, day, kind, subject: row.subject } };
+    },
+    { ...blocked, busy: true },
+  );
+  if (meter) return meter;
+  // A partial rollout may allow reading a cap while denying an increment.
+  // Never dispatch past a known limit. A missing table keeps the old service.
+  if (cap[kind] === 0 || (options.related && cap.request === 0)) return blocked;
+  const reached = await optional(
+    c,
+    async () =>
+      !!(
+        await c.query(
+          `SELECT FROM ai_usage_daily
+    WHERE user_id=$1 AND day=$2 AND ((kind=$3 AND calls>=$4)
+      OR ($5 AND kind='request' AND calls>=$6)) LIMIT 1`,
+          [owner, day, kind, cap[kind], !!options.related, cap.request],
+        )
+      ).rowCount,
+    true,
+  );
+  return reached ? blocked : undefined;
+}
+
+export function limitNotice(meter?: Meter) {
+  return meter?.limited ? { usage_limited: true as const } : {};
+}
+
+// Replays are read-only, including when a response was lost at the cap.
+export async function replayNotice(c: Client, env: UsageEnv | undefined, owner: string) {
+  if (env?.AI_USAGE_ENABLED !== "true") return {};
+  const { request } = limits(env, owner);
+  const reached =
+    request === 0 ||
+    (await optional(
+      c,
+      async () =>
+        !!(
+          await c.query("SELECT FROM ai_usage_daily WHERE user_id=$1 AND day=$2 AND kind='request' AND calls>=$3", [
+            owner,
+            usageWindow().day,
+            request,
+          ])
+        ).rowCount,
+    ));
+  return reached ? { usage_limited: true as const } : {};
+}

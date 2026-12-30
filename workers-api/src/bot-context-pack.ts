@@ -1,9 +1,10 @@
+import {bytes, reserveUsage, finishUsage, limitNotice} from "./ai-usage.ts";
 import { passageReceipt, recordCheck } from "./draft-quality.ts";
 import { splitOvernightInstruction } from "../../shared/bot-overnight.ts";
 import { inspectReferenceLines, stripReferenceLines } from "../../shared/bot-references.ts";
 import type { PoolClient } from "pg";
 import { z } from "zod";
-import { findSimilar, type ContextBindings } from "./context-embeddings.ts";
+import { enabled, findSimilar, type ContextBindings } from "./context-embeddings.ts";
 import { AuthenticationError } from "./auth.ts";
 import { BotRequestError, browser, recordDeliveredSources } from "./bot-requests.ts";
 import { documentSearchBody, memoSearchBody, searchPattern } from "./search.ts";
@@ -219,7 +220,22 @@ async function readPack(client: Client, owner: string, subject: string, connecti
     if (!ok.rows[0]?.safe) throw new BotRequestError("target_unavailable");
   }
   const terms = input.query ? [input.query] : termsFor(source.title, source.instruction ?? "", source.request_mode);
-  const matches = installed ? await findSimilar(env,owner,input.query ?? terms.join(" ")) : [];
+  const query=input.query ?? terms.join(" ");
+  const measuring = env.AI_USAGE_ENABLED==="true";
+  const packUsage = measuring ? await reserveUsage(client,env,owner,"context",bytes(query),{related:!!input.bot_request_id}) : undefined;
+  const semantic=installed && enabled(env) && query.trim() && !packUsage?.limited;
+  const embedUsage = semantic && measuring ? await reserveUsage(client,env,owner,"embedding",bytes(Array.from(query).slice(0,640).join(""))) : undefined;
+  if (semantic && !embedUsage?.limited && env.AI_USAGE_ENABLED==="true") {
+    const valid=await client.query(`SELECT FROM (${anchor}) a WHERE a.source_version=$7
+      AND a.request_version IS NOT DISTINCT FROM $8::text
+      AND (a.document_id IS NULL OR public.context_document_visible($1,a.document_id))
+      AND (a.task_id IS NULL OR public.context_task_visible($1,a.task_id))`,[...args,source.source_version,source.request_version]);
+    if (!valid.rowCount || (expiresAt!==undefined && expiresAt*1000<=Date.now())) throw new BotRequestError("target_unavailable");
+  }
+  let vectorBytes = 0;
+  const matches = semantic && !embedUsage?.limited
+    ? await findSimilar(env,owner,query, size => {vectorBytes=size;}) : [];
+  if (embedUsage) await finishUsage(client,env,embedUsage,vectorBytes);
   const params = [...args, style && input.include_style, terms.map(searchPattern), input.limit + 1, terms,
     source.source_version, source.request_version];
   const { rows } = await client.query(search(installed,matches.length>0),matches.length ? [...params,JSON.stringify(matches)] : params);
@@ -239,7 +255,9 @@ async function readPack(client: Client, owner: string, subject: string, connecti
         rows.find(hit=>hit.kind===item.kind && hit.id===item.id),item)));
     }
   }
+  if(packUsage) await finishUsage(client,env,packUsage,bytes(JSON.stringify(pack)));
   return {
+    ...limitNotice(packUsage), ...limitNotice(embedUsage),
     ...pack,
     request: current.request_id ? { id: current.request_id, operation: current.operation } : null,
     scope: { task_id: current.task_id, project_id: current.project_id },

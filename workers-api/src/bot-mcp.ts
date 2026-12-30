@@ -490,7 +490,7 @@ async function serve(
               signal.throwIfAborted();
               if (input.source_kind === "document" && !mcpDocumentReadsEnabled(env))
                 return failedTool("Source data is unavailable");
-              const saved = await createMcpBotRequest(client, session, input);
+              const saved = await createMcpBotRequest(client, session, input, env);
               signal.throwIfAborted();
               return textResult(saved);
             } catch (error) {

@@ -1,3 +1,4 @@
+import { bytes, reserveUsage, finishUsage, type Meter } from "./ai-usage.ts";
 import type { PoolClient } from "pg";
 import type { DraftCheck } from "../../shared/draft-quality.ts";
 import { withBotManagementDb } from "./bot-management-db.ts";
@@ -71,7 +72,8 @@ const version = (alias:string) => `${alias}.xmin::text||':'||to_char(${alias}.up
 // One boundary for dispatch, finalization and display. A receipt can narrow
 // access only. It never grants access to a document by itself.
 function authorized(input:boolean) {
-  return `SELECT q.request_id AS id,q.items,q.state${input?`,r.instruction,d.excerpt AS body,parts.passages`:""}
+  return `SELECT q.request_id AS id,q.items,q.state,r.user_id::text AS owner_id,
+    (to_jsonb(q)->>'usage_limited_on')::date=(clock_timestamp() AT TIME ZONE 'Asia/Tokyo')::date AS usage_limited${input?`,r.instruction,d.excerpt AS body,parts.passages`:""}
     FROM bot_draft_checks q
     JOIN bot_draft_deliveries counts ON counts.request_id=q.request_id AND counts.delivered_count=q.recorded_count
     JOIN bot_requests r ON r.id=q.request_id AND r.supabase_subject=q.subject AND r.connection_id=q.connection_id
@@ -126,10 +128,10 @@ export async function attachChecks(c:Client, rows:{id:string;result_id?:string|n
   const ids = rows.filter(row=>row.result_id).map(row=>row.id);
   if (!ids.length) return;
   const checks = await optional(c,()=>c.query(authorized(false),[ids]));
-  for (const {id,state,items} of checks?.rows??[]) {
+  for (const {id,state,items,usage_limited} of checks?.rows??[]) {
     const row = rows.find(r=>r.id===id);
     // A temporary provider outage must not hide completed rule checks.
-    if (row) row.draft_check = {state:Object.keys(items).length?"done":state,items};
+    if (row) row.draft_check = {state:Object.keys(items).length?"done":state,items,...(usage_limited?{usage_limited:true}:{})};
   }
 }
 
@@ -163,9 +165,14 @@ export async function processDraftCheck(c:Client, env:Env) {
   const actor = ()=>c.query(`SELECT set_config('renote.bot_subject',$1,true),
     set_config('renote.bot_request_actor','bot',true),set_config('renote.bot_connection_id',$2,true)`,[job.subject,job.connection_id]);
   const args = [[job.request_id],job.lease];
+  let meter:Meter|undefined;
   const data = await transaction(c,async()=>{
     await actor();
-    return (await c.query(authorized(true)+" AND q.lease=$2",args)).rows[0];
+    const row = (await c.query(authorized(true)+" AND q.lease=$2",args)).rows[0];
+    if (!row || env.AI_USAGE_ENABLED!=="true") return row;
+    meter=await reserveUsage(c,env,row.owner_id,"quality",
+      bytes(row.instruction)+bytes(row.body)+bytes(JSON.stringify(row.passages)),{related:true});
+    return (await c.query(authorized(false)+" AND q.lease=$2",args)).rowCount ? row : undefined;
   });
   const input:DraftInput = {instruction:data?.instruction??"",body:data?.body??"",style:[],sources:[]};
   let remaining = 6000;
@@ -177,7 +184,7 @@ export async function processDraftCheck(c:Client, env:Env) {
     if (part.kind==="style_note") input.style.push(excerpt);
     else input.sources.push(excerpt);
   }
-  const ai = contextPacksEnabled(env) && mcpBotRequestsEnabled(env)
+  const ai = !meter?.limited && contextPacksEnabled(env) && mcpBotRequestsEnabled(env)
     && (!input.style.length || env.MCP_STYLE_NOTE_ENABLED==="true") && env.DRAFT_CHECK_MODEL && env.AI;
   const items = data ? await assessDraft(input,ai?env:{}) : {};
   const retry = ai && input.body.length<=8000 && job.attempts<3 &&
@@ -185,6 +192,11 @@ export async function processDraftCheck(c:Client, env:Env) {
   await transaction(c,async()=>{
     await actor();
     const valid = data && (await c.query(authorized(false)+" AND q.lease=$2",args)).rowCount;
+    if (valid && meter) {
+      await finishUsage(c,env,meter,bytes(JSON.stringify(items)));
+      if (meter.limited) await optional(c,()=>c.query(`UPDATE bot_draft_checks SET usage_limited_on=$3::date
+        WHERE request_id=ANY($1::uuid[]) AND lease=$2`,[...args,meter?.day]));
+    }
     await c.query(`UPDATE bot_draft_checks SET state=$3,items=$4,lease=NULL,
       next_at=clock_timestamp()+interval '1 minute'
       WHERE request_id=ANY($1::uuid[]) AND lease=$2 AND state='pending'`,
