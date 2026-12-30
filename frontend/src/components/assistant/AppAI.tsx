@@ -5,7 +5,7 @@ import { SheetOwner } from "@/components/sheets/SheetOwner"
 import { apiFetchForOwner, readFreshBrowserSessionUserId } from "@/lib/api/client"
 import { assistantCovered, invalidateAssistant, watchAssistant } from "@/lib/api/assistant-events"
 
-type Preference = { enabled: boolean; available: boolean; version: string | null }
+export type Preference = { enabled: boolean; available: boolean; version: string | null }
 type Request = Record<string, unknown>
 export type Session = {
   owner: string
@@ -31,28 +31,49 @@ export function AssistantBoundary({ children }: { children: (session: Session) =
 }
 
 function Lifetime({ owner, children }: { owner: string; children: (session: Session) => ReactNode }) {
-  const [epoch, setEpoch] = useState(0)
   const [covered, setCovered] = useState(true)
+  const [epoch, setEpoch] = useState(0)
+  const [connection, setConnection] = useState({ online: true })
   useLayoutEffect(() => {
     function reset() {
       setCovered(assistantCovered())
       setEpoch((n) => n + 1)
     }
+    // Only a hard boundary destroys the editor. A new connection aborts the
+    // previous requests and invalidates all remote results, not local typing.
+    const refresh = () => setConnection({ online: navigator.onLine !== false })
+    const disconnect = () => setConnection({ online: false })
     reset()
-    return watchAssistant(reset)
+    const unwatch = watchAssistant(reset, refresh)
+    window.addEventListener("offline", disconnect)
+    window.addEventListener("online", refresh)
+    return () => {
+      unwatch()
+      window.removeEventListener("offline", disconnect)
+      window.removeEventListener("online", refresh)
+    }
   }, [])
   return covered ? null : (
-    <Current key={epoch} owner={owner}>
+    <Current key={epoch} owner={owner} connection={connection}>
       {children}
     </Current>
   )
 }
 
-function Current({ owner, children }: { owner: string; children: (session: Session) => ReactNode }) {
-  const [session, setSession] = useState<Session>()
+type Connection = { online: boolean }
+function Current({
+  owner,
+  children,
+  connection,
+}: {
+  owner: string
+  children: (session: Session) => ReactNode
+  connection: Connection
+}) {
+  const [session, setSession] = useState<Session & { connection: Connection }>()
   useLayoutEffect(() => {
     const controller = new AbortController()
-    const online = navigator.onLine !== false
+    const online = connection.online && navigator.onLine !== false
     const request = async <T,>(body: Request) => {
       if (!online || assistantCovered() || controller.signal.aborted) throw Error("unavailable")
       const data = await apiFetchForOwner<T>(
@@ -73,15 +94,22 @@ function Current({ owner, children }: { owner: string; children: (session: Sessi
     void request<Preference>({ action: "settings" })
       .catch(() => null)
       .then((preference) => {
-        if (!controller.signal.aborted) setSession({ owner, preference, online, request })
+        if (!controller.signal.aborted) setSession({ owner, preference, online, request, connection })
       })
     return () => controller.abort()
-  }, [owner])
-  return session ? children(session) : null
+  }, [owner, connection])
+  if (!session) return null
+  return children(session.connection === connection ? session : { ...session, online: false, preference: null })
 }
 
 export function AppAISettings() {
-  return <AssistantBoundary>{(session) => <Settings session={session} />}</AssistantBoundary>
+  return (
+    <AssistantBoundary>
+      {(session) => (
+        <Settings key={session.preference?.version ?? String(session.preference?.enabled)} session={session} />
+      )}
+    </AssistantBoundary>
+  )
 }
 
 function Settings({ session }: { session: Session }) {
@@ -119,7 +147,9 @@ function Settings({ session }: { session: Session }) {
           ボタンを押したときだけ、入力した一行、選んだ資料の本文や関連資料、タスクの状況や最近の記録を使います。保護した資料やその派生資料は使いません。入力と結果をモデルの学習に使わない基盤で処理します。
         </p>
       )}
-      {(!state || !state.available) && <p role="status">{session.online ? "現在は利用できません。" : "オフラインです。"}</p>}
+      {(!state || !state.available) && (
+        <p role="status">{session.online ? "現在は利用できません。" : "オフラインです。"}</p>
+      )}
       {failed && (
         <p role="alert">
           変更を確認できません。
@@ -139,7 +169,12 @@ function Settings({ session }: { session: Session }) {
             {busy ? "変更中…" : state.enabled ? "オフにする" : confirming ? "同意してオンにする" : "オンにする"}
           </button>
           {confirming && (
-            <button className="action-secondary min-h-11" type="button" disabled={busy} onClick={() => setConfirming(false)}>
+            <button
+              className="action-secondary min-h-11"
+              type="button"
+              disabled={busy}
+              onClick={() => setConfirming(false)}
+            >
               キャンセル
             </button>
           )}
@@ -157,6 +192,7 @@ export function AppSummary({ owner, ...source }: Source & { owner?: string }) {
   return (
     <AssistantBoundary>
       {(session) =>
+        session.online &&
         (!owner || owner === session.owner) && (
           <AssistantResult key={JSON.stringify(source)} session={session} target={{ action: "summary", ...source }} />
         )

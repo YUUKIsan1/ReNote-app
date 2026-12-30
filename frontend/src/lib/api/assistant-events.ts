@@ -26,14 +26,14 @@ export function assistantCovered() {
   )
 }
 
-export function watchAssistant(reset: () => void) {
+export function watchAssistant(reset: () => void, refresh: () => void) {
   const storage = (e: StorageEvent) => {
-    if (e.key === event && e.newValue) reset()
+    if (e.key === event && e.newValue) refresh()
   }
   let channel: BroadcastChannel | undefined
   try {
     channel = new window.BroadcastChannel(event)
-    channel.onmessage = reset
+    channel.onmessage = refresh
   } catch {
     /* storage fallback */
   }
@@ -43,7 +43,8 @@ export function watchAssistant(reset: () => void) {
     attributes: true,
     attributeFilter: ["data-lock-covered", "data-lock-away"],
   })
-  const signals = [event, "offline", "online", "pagehide", "pageshow", "popstate"]
+  const signals = ["pagehide", "pageshow", "popstate"]
+  window.addEventListener(event, refresh)
   for (const signal of signals) window.addEventListener(signal, reset)
   window.addEventListener("storage", storage)
   document.addEventListener("visibilitychange", reset)
@@ -51,6 +52,7 @@ export function watchAssistant(reset: () => void) {
     channel?.close()
     observer.disconnect()
     for (const signal of signals) window.removeEventListener(signal, reset)
+    window.removeEventListener(event, refresh)
     window.removeEventListener("storage", storage)
     document.removeEventListener("visibilitychange", reset)
   }
