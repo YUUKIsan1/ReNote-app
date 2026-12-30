@@ -512,6 +512,9 @@ test("an expired connection explains how to reconnect without moving requests", 
   globalThis.__botConnections = [connection({ status: "expired", expires_at: "2020-01-01T00:00:00.000Z" })]
   const ui = await mount(createElement(BotConnectionsPanel))
   try {
+    assert.match(ui.container.textContent ?? "", /接続しているBotはありません/)
+    assert.equal(ui.container.querySelectorAll("article").length, 0)
+    await ui.click("過去の接続")
     assert.match(ui.container.textContent ?? "", /接続の有効期限が切れました/)
     assert.match(ui.container.textContent ?? "", /Botアプリから接続し直してください/)
     assert.match(ui.container.textContent ?? "", /依頼画面で使うBotを選んでください/)
@@ -533,6 +536,12 @@ for (const [status, expiresAt, label, reconnect] of [
   globalThis.__botConnections = [connection({ status, expires_at: expiresAt })]
   const ui = await mount(createElement(BotConnectionsPanel))
   try {
+    if (status !== "active") {
+      assert.equal(ui.container.querySelectorAll("article").length, 0)
+      await ui.click("過去の接続")
+    } else {
+      assert.doesNotMatch(ui.container.textContent ?? "", /過去の接続/)
+    }
     const card = ui.container.querySelector("article")
     assert.ok(card)
     assert.match(card.textContent ?? "", label)
@@ -705,12 +714,45 @@ test("connection cards show human states and capabilities with details behind di
     assert.match(cards[0].textContent ?? "", /接続中/)
     assert.match(cards[0].textContent ?? "", /できること/)
     assert.match(cards[0].textContent ?? "", /この接続宛ての依頼を読む/)
-    assert.match(cards[1].textContent ?? "", /未接続/)
+    assert.equal(cards.length, 1)
+    assert.doesNotMatch(ui.container.textContent ?? "", /解除済みBot|未接続/)
+    await ui.click("過去の接続")
+    assert.match(ui.container.querySelectorAll("article")[1].textContent ?? "", /未接続/)
     assert.ok(cards[0].querySelector("details"))
     assert.equal(cards[0].querySelector("h3")?.textContent, "QA")
     assert.ok((ui.container.textContent ?? "").indexOf("接続中") < (ui.container.textContent ?? "").indexOf("AIアシスタントと接続"))
     assert.doesNotMatch(cards[0].querySelector("h3")?.textContent ?? "", /client\.example|照合コード/)
   } finally { await ui.close(); delete globalThis.__botConnections }
+})
+
+test("過去の接続は必要なときだけ表示し、アカウント切替時は閉じる", async t => {
+  globalThis.__botConnections = [
+    connection({ id: "33333333-3333-4333-8333-333333333333", client_name: "前の接続", status: "expired" }),
+    connection(),
+    connection({ id: "44444444-4444-4444-8444-444444444444", client_name: "古い接続", status: "revoked" }),
+  ]
+  t.after(() => { delete globalThis.__botConnections })
+  const ui = await mount(createElement(BotConnectionsPanel))
+  try {
+    const titles = () => [...ui.container.querySelectorAll("article h3")].map(h => h.textContent)
+    const toggle = () => [...ui.container.querySelectorAll("button")].find(b => b.textContent === "過去の接続")!
+    assert.deepEqual(titles(), ["QA"])
+    assert.equal(toggle().getAttribute("aria-expanded"), "false")
+    await ui.click("過去の接続")
+    assert.equal(toggle().getAttribute("aria-expanded"), "true")
+    assert.deepEqual(titles(), ["QA", "前の接続", "古い接続"])
+    assert.equal(ui.container.querySelectorAll("article button").length, 1)
+    await ui.click("過去の接続")
+    assert.deepEqual(titles(), ["QA"])
+    await ui.click("過去の接続")
+    assert.equal(ui.calls.filter(call => call.path === "/api/v1/bot/connections").length, 1)
+    globalThis.__botConnections = [connection({ client_name: "別の利用者の履歴", status: "revoked" })]
+    await ui.switchToB()
+    assert.equal(toggle().getAttribute("aria-expanded"), "false")
+    assert.deepEqual(titles(), [])
+    await ui.click("過去の接続")
+    assert.deepEqual(titles(), ["別の利用者の履歴"])
+  } finally { await ui.close() }
 })
 
 test("the snapshot at the exact limit can still be saved", async () => {
