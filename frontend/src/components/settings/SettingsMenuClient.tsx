@@ -1,5 +1,6 @@
 "use client"
 
+import { AppAISettings } from "@/components/assistant/AppAI"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { useEffect } from "react"
@@ -32,6 +33,7 @@ export function SettingsMenuClient() {
       <ChannelScreenHeader backHref="/dashboard" backLabel="ホーム" title="設定" />
 
       <div className="mt-8 grid gap-8">
+        <AppAISettings />
         {SETTINGS_MENU_GROUPS.map((group) => (
           <section key={group.heading}>
             <h2 className="text-[13px] font-bold text-text-primary">{group.heading}</h2>

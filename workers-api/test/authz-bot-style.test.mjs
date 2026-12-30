@@ -1017,3 +1017,563 @@ test("semantic receipts combine the delivered page and pack without tracking a l
   assert.equal(links.filter(r=>r.parent_kind==="document"&&r.parent_id===one).length,1);
   assert.equal(links.filter(r=>r.parent_kind==="memo"&&r.parent_id===extra).length,1);
 });
+
+async function qualityFixture(t, {enabled=true, install=true, pack=true,link=false,memo=false,redo=false,missing="",instruction="必須語：旅費\n見出しを付ける。",body="旅費を公開",change="前稿の「据え置き」を変更しない"}={}) {
+  const f=await semanticFixture(t);
+  const {c,owner,page,task,project}=f;
+  await c.query(`GRANT INSERT(user_id,project_id,title,excerpt,source_task_id,document_type,document_kind,post_format,publication_status,generated_at,created_at,updated_at)
+    ON documents TO renote_prod_workers_writer;
+    GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO renote_prod_workers_writer`);
+  if (install) {
+    await c.query(file("add-draft-quality-production.sql"));
+    await c.query(file("add-draft-quality-production.sql"));
+  }
+  const sent=[];
+  const env={MCP_ENABLED:"true",MCP_BOT_REQUESTS_ENABLED:"true",MCP_DOCUMENT_READ_ENABLED:"true",MCP_READ_ENABLED:"true",BOT_DRAFT_CHECKS_ENABLED:enabled?"true":"false", MCP_CONTEXT_PACK_ENABLED:"true",MCP_STYLE_NOTE_ENABLED:"true",
+    DRAFT_CHECK_MODEL:"mock",AI:{run:async(_,input)=>{sent.push(JSON.stringify(input));return {response:'{"sources":"attention","style":"ok"}'};}}};
+  const {runBotWrite}=await import("../src/bot-writes.ts");
+  const {readBrowserBotInbox}=await import("../src/bot-inbox.ts");
+  const {listBrowserBotRequests,readBrowserBotConversation}=await import("../src/bot-requests.ts");
+  await c.query("UPDATE documents SET excerpt=$1 WHERE id=$2",["配信しない行😀\n  旅費は未定  \nこの行も送らない",page]);
+  const note=await seedDocument(c,owner.id,{projectId:project,title:"参考"});
+  await c.query("UPDATE documents SET excerpt='旅費のスタイル' WHERE id=$1",[note]);
+  await f.save({style_document_id:note});
+  const memoId=memo?await seedMemo(c,owner.id,{projectId:project,text:"旅費の原本"}):null;
+  if (missing) await c.query("UPDATE tasks SET objective='旅費' WHERE id=$1",[task]);
+  let request=await f.create(task,{instruction,...(link?{reference_document_ids:[page]}:{})});
+  let previous;
+  if (redo) {
+    previous=await completeDraft(f,request.id,"旅費は据え置き");
+    if (redo==="task") {
+      const {draftCorrection}=await import("../../frontend/src/lib/bot/conversations.ts");
+      const prompt=draftCorrection({instruction,state:"completed",result_href:"/documents/"+previous,
+        draft_check:{state:"done",items:{length:"attention"}}});
+      request=await f.create(task,{request_mode:"deadline",due_at:new Date(Date.now()+86400000).toISOString(),
+        reply_to_request_id:request.id,instruction:prompt.replace(/：.*\n/u,"："+change+"\n")});
+    } else {
+      const review=await f.as(()=>reviewBrowserBotRequest(c,f.session,request.id,
+        {decision:"redo",note:change,client_operation_id:crypto.randomUUID()},{overnight:false,canNotify:()=>false}));
+      request=review.reply;
+    }
+  }
+  const item=await f.as(()=>useBotConnection(c,f.token,["bot_requests:read"],async(s,db)=>
+    (await queryBotRequests(db,s,{view:"pending",limit:20},null,{draftChecks:enabled,conversations:true})).items[0]));
+  if (missing) {
+    const args={bot_request_id:request.id};
+    const first=await f.read({...args,limit:missing==="repeat"?10:1},env);
+    assert.equal(first.items[0].kind,"task");
+    if (missing==="link") {
+      const second=await f.received();
+      assert.ok(second.items[0].instruction.includes("/documents/"+page));
+    } else {
+      const {client:locker}=await makeAuthzDb();
+      try {
+        await locker.query("BEGIN");
+        if (missing==="lock") await locker.query("SELECT FROM bot_draft_checks WHERE request_id=$1 FOR UPDATE",[request.id]);
+        const second=await f.read(args,missing==="lock" || missing==="complete"?env:{});
+        assert.ok(second.items.some(i=>i.id===page && i.kind!=="task"));
+      } finally {await locker.query("ROLLBACK");locker.release()}
+    }
+  } else if(pack) await f.read({bot_request_id:request.id},env);
+  const save=()=>f.as(()=>useBotConnection(c,f.token,["documents:draft:create"],(actor,db)=>runBotWrite(db,actor,"create_document_draft",
+    {request_id:item.write_request_id,bot_request_id:item.id,project_id:project,title:"結果",body},
+    crypto.randomUUID(),new AbortController().signal,undefined,{botRequestsEnabled:true,draftChecks:enabled})));
+  const draft=await save();
+  const inbox=(session=f.session,on=enabled)=>f.as(async()=>(await readBrowserBotInbox(c,session,undefined,on)).items[0]?.draft_check);
+  const history=()=>f.as(async()=>(await listBrowserBotRequests(c,f.session,undefined,true,true)).requests[0]?.draft_check);
+  const thread=()=>f.as(async()=>(await readBrowserBotConversation(c,f.session,item.conversation_id,true))?.requests.at(-1)?.draft_check);
+  const received=(grant=f.token)=>f.as(()=>useBotConnection(c,grant,["bot_requests:read"],async(s,db)=>
+    (await queryBotRequests(db,s,{view:"completed",limit:20},null,{draftChecks:true})).items[0]?.draft_check));
+  const run=async(opts=env)=>{const {processDraftCheck}=await import("../src/draft-quality.ts");return f.as(()=>processDraftCheck(c,opts));};
+  return {...f,env,draft,sent,save,run,inbox,history,thread,received,memoId,previous};
+}
+
+test("quality runs after commit, includes only delivered passages, checks owner, assigned connection and current versions", {skip:!READY},async t=>{
+  const f=await qualityFixture(t);
+  assert.equal(f.sent.length,0);
+  assert.equal((await f.inbox()).state,"pending");
+  assert.match(f.draft.draft_check_hint,/list_bot_requests/);
+  assert.equal((await f.save()).draft_check_hint,f.draft.draft_check_hint);
+  await f.run();
+  await f.run();
+  assert.equal(f.sent.length,1);
+  assert.match(f.sent[0],/旅費は未定/);
+  assert.match(f.sent[0],/旅費のスタイル/);
+  assert.doesNotMatch(f.sent[0],/送らない|配信しない|必須語/);
+  const check=await f.inbox();
+  assert.equal(check.state,"done");
+  assert.deepEqual(check.items,{required:"ok",heading:"attention",sources:"attention",style:"ok"});
+  assert.deepEqual(await f.history(),check);
+  assert.deepEqual(await f.thread(),check);
+  assert.deepEqual(await f.received(),check);
+  assert.equal(await f.inbox(undefined,false),undefined);
+  assert.equal(await f.inbox({...f.session,subject:f.other.subject}),undefined);
+  assert.equal(await f.received(await f.connection(f.owner,f.scopes)),undefined);
+  assert.doesNotMatch(JSON.stringify((await f.c.query("SELECT * FROM bot_draft_checks")).rows),/旅費|必須語|未定/);
+  await protectDoc(f.c,f.page);
+  assert.equal(await f.inbox(),undefined);
+  assert.equal(await f.received(),undefined);
+});
+test("quality never sends protected or stale data and hides revoked checks", {skip:!READY},async t=>{
+  const f=await qualityFixture(t);
+  await protectDoc(f.c,f.page);
+  await f.run();
+  assert.deepEqual(f.sent,[]);
+  assert.equal(await f.inbox(),undefined);
+});
+test("quality outages retry within bounds, keep rule results and exclude moved drafts", {skip:!READY},async t=>{
+  const f=await qualityFixture(t);
+  let calls=0;
+  f.env.AI.run=async()=>{calls++;throw Error("private")};
+  for(let i=0;i<4;i++) {
+    await f.c.query("UPDATE bot_draft_checks SET next_at=now()");
+    await f.run();
+    assert.equal((await f.inbox()).items.heading,"attention");
+  }
+  assert.ok(calls>=2 && calls<=3);
+  const check=await f.history();
+  assert.equal(check.items.sources,"unchecked");
+  assert.equal(check.items.heading,"attention");
+  await f.c.query("UPDATE documents SET project_id=NULL WHERE id=$1",[f.draft.id]);
+  assert.equal(await f.history(),undefined);
+});
+test("quality dispatch revalidates revocation after inference before storing", {skip:!READY},async t=>{
+  const f=await qualityFixture(t);
+  const {client}=await makeAuthzDb();
+  try {
+    f.env.AI.run=async()=>{await client.query("UPDATE bot_connections SET revoked_at=now() WHERE id=$1",[f.token.connectionId]);return {response:'{"sources":"ok","style":"ok"}'};};
+    await f.run();
+    assert.equal(await f.history(),undefined);
+    assert.deepEqual((await f.c.query("SELECT items FROM bot_draft_checks")).rows[0].items,{});
+  } finally {client.release()}
+});
+for (const options of [{enabled:false},{install:false},{pack:false}]) test("quality does not block saving "+JSON.stringify(options),{skip:!READY},async t=>{
+  const f=await qualityFixture(t,options);
+  assert.equal(f.draft.status,"draft");
+  assert.equal(f.sent.length,0);
+  if (options.pack===false) {
+    await f.run();
+    assert.deepEqual((await f.inbox()).items,{required:"ok",heading:"attention"});
+    assert.deepEqual(f.sent,[]);
+  } else assert.equal(await f.inbox(),undefined);
+});
+
+test("quality rechecks attachments delivered only as links without sending them", {skip:!READY}, async t=>{
+  const f=await qualityFixture(t,{link:true,pack:false});
+  await f.c.query("UPDATE documents SET project_id=NULL WHERE id=$1",[f.page]);
+  await f.run();
+  assert.equal(await f.inbox(),undefined);
+  assert.equal(f.sent.length,0);
+});
+test("quality retains rule results without the optional binding", {skip:!READY},async t=>{
+  const f=await qualityFixture(t);
+  await f.run({...f.env,AI:undefined});
+  const check=await f.history();
+  assert.deepEqual(check.items,{heading:"attention",required:"ok",sources:"unchecked",style:"unchecked"});
+  await f.c.query("DELETE FROM bot_requests WHERE result_id=$1",[f.draft.id]);
+  assert.equal((await f.c.query("SELECT * FROM bot_draft_checks")).rowCount,0);
+});
+test("quality skips protected results", {skip:!READY},async t=>{
+  const f=await qualityFixture(t);
+  await protectDoc(f.c,f.draft.id);
+  await f.run();
+  assert.equal(await f.history(),undefined);
+  assert.deepEqual(f.sent,[]);
+});
+test("quality retries a lost lease and reports failure after the last lost attempt", {skip:!READY},async t=>{
+  const f=await qualityFixture(t);
+  await f.c.query("UPDATE bot_draft_checks SET attempts=3,lease=gen_random_uuid(),next_at=now()");
+  await f.run();
+  assert.deepEqual(await f.inbox(),{state:"failed",items:{}});
+  assert.deepEqual(f.sent,[]);
+});
+
+test("quality never calls inference during withdrawal", {skip:!READY},async t=>{
+  const f=await qualityFixture(t);
+  await markWithdrawalStarted(f.c,f.owner.subject);
+  await f.run();
+  assert.deepEqual(f.sent,[]);
+  assert.deepEqual((await f.c.query("SELECT items FROM bot_draft_checks")).rows[0].items,{});
+});
+
+test("quality rejects a protected memo and its derived draft before inference", {skip:!READY},async t=>{
+  const f=await qualityFixture(t,{memo:true});
+  assert.equal((await f.inbox()).state,"pending");
+  await f.c.query(`UPDATE memos SET protection_enabled=true,memo_text='',memo_text_ciphertext=$2,
+    protection_label=$3,protection_key_version=1,protected_at=now() WHERE id=$1`,[f.memoId,"private","非公開"]);
+  await f.run();
+  assert.deepEqual(f.sent,[]);
+  assert.equal(await f.inbox(),undefined);
+});
+test("quality compares an actual previous passage and hides the result on later protection", {skip:!READY},async t=>{
+  const f=await qualityFixture(t,{redo:true});
+  await f.run();
+  assert.equal((await f.inbox()).items.preserve,"attention");
+  assert.match(f.sent[0],/旅費は据え置き/);
+  await protectDoc(f.c,f.previous);
+  assert.equal(await f.inbox(),undefined);
+});
+test("quality suppresses stale source versions, revoked context scope and stale drafts", {skip:!READY},async t=>{
+  const f=await qualityFixture(t);
+  await f.c.query("UPDATE bot_connections SET scopes=array_remove(scopes,'context:read') WHERE id=$1",[f.token.connectionId]);
+  assert.equal(await f.history(),undefined);
+  await f.c.query("UPDATE bot_connections SET scopes=$1 WHERE id=$2",[f.scopes,f.token.connectionId]);
+  assert.equal((await f.inbox()).state,"pending");
+  await f.c.query("UPDATE documents SET excerpt='変更あり' WHERE id=$1",[f.page]);
+  await f.run();
+  assert.deepEqual(f.sent,[]);
+  assert.equal(await f.inbox(),undefined);
+});
+
+test("quality fully recorded re-delivery remains checkable after SQL reapplication",{skip:!READY},async t=>{
+  const f=await qualityFixture(t,{missing:"complete",link:true});
+  await f.c.query(file("add-draft-quality-production.sql"));
+  await f.run();
+  assert.equal(f.sent.length,1);
+  assert.equal((await f.received()).state,"done");
+  await protectDoc(f.c,f.page);
+  for(const read of [f.received,f.inbox,f.history,f.thread]) assert.equal(await read(),undefined);
+});
+
+for(const missing of ["off","lock","repeat","link"]) test("quality incomplete receipts suppress all checks but preserve saving and acceptance "+missing,{skip:!READY},async t=>{
+  const f=await qualityFixture(t,{missing,link:missing==="link"});
+  assert.equal(f.draft.status,"draft");
+  if (missing==="off") await f.c.query("UPDATE documents SET project_id=NULL WHERE id=$1",[f.page]);
+  if (missing==="lock") await f.c.query("UPDATE documents SET excerpt='新しい版' WHERE id=$1",[f.page]);
+  await f.run();
+  assert.equal(f.sent.length,0);
+  for(const read of [f.received,f.inbox,f.history,f.thread]) assert.equal(await read(),undefined);
+  const {readBrowserBotInbox}=await import("../src/bot-inbox.ts");
+  const card=(await f.as(()=>readBrowserBotInbox(f.c,f.session))).items[0];
+  const result=await f.as(()=>reviewBrowserBotRequest(f.c,f.session,card.id,
+    {decision:"accepted",client_operation_id:crypto.randomUUID()},{overnight:false,canNotify:()=>false}));
+  assert.equal(result.decision,"accepted");
+});
+
+for(const mode of ["none","title","body","legacy","expanded"]) test("quality preserves actual task attachment through inbox and browser replies "+mode,{skip:!READY},async t=>{
+  const f=await semanticFixture(t);
+  const {c,task,owner}=f;
+  await c.query(file("add-draft-quality-production.sql"));
+  await c.query("UPDATE tasks SET description='本人だけの本文' WHERE id=$1",[task]);
+  const token=await f.connection(owner,["bot_requests:read","documents:draft:create"]);
+  const create=fields=>f.create(task,{connection_id:token.connectionId,...fields});
+  const request=await create({include_source_text:mode!=="none",include_task_body:mode==="body"});
+  if(mode==="legacy") await c.query("UPDATE bot_requests SET source_attachment=NULL WHERE id=$1",[request.id]);
+  await completeDraft(f,request.id,"結果");
+  const {readBrowserBotConversation}=await import("../src/bot-requests.ts");
+  const history=await f.as(()=>readBrowserBotConversation(c,f.session,request.id,true));
+  const expected=mode==="legacy" || mode==="expanded"?"title":mode;
+  const fetch=()=>f.as(()=>useBotConnection(c,token,["bot_requests:read"],async(s,db)=>
+    (await queryBotRequests(db,s,{view:"pending",limit:20},null,{conversations:true,draftChecks:true})).items[0]));
+  const accepted=await f.as(()=>reviewBrowserBotRequest(c,f.session,request.id,
+    {decision:"redo",note:"修正",client_operation_id:crypto.randomUUID()},{overnight:false,canNotify:()=>false}));
+  const redo=await fetch();
+  assert.equal(redo.id,accepted.reply.id);
+  assert.equal(redo.source_snapshot,expected==="none"?null:expected==="body"?"出張の計画\n\n判断・問題・成果\n本人だけの本文":"出張の計画");
+  assert.equal(history.requests[0].source_attachment,expected);
+  await completeDraft(f,redo.id,"再提出");
+  const browserReply=await create({request_mode:"deadline",due_at:new Date(Date.now()+86400000).toISOString(),
+    reply_to_request_id:redo.id,include_source_text:true,include_task_body:true,...(mode==="expanded"?{expand_source_attachment:true}:{})});
+  const repeated=await fetch();
+  assert.equal(repeated.id,browserReply.id);
+  assert.equal(repeated.source_snapshot,mode==="expanded"?"出張の計画\n\n判断・問題・成果\n本人だけの本文":redo.source_snapshot);
+});
+
+for (const redo of ["inbox","task"]) test("quality revised checks agree across inbox, history and MCP "+redo,{skip:!READY},async t=>{
+  const f=await qualityFixture(t,{redo,pack:false,
+    instruction:"10文字以内。日時：1月1日 8:30。禁止語：極秘　必須語：公開日",
+    change:"文字数を40文字以内に変更。日時を1月2日 8:30に変更。",
+    body:"極秘 1月2日 18:30、1月3日 8:30"});
+  await f.run();
+  for (const read of [f.inbox,f.history,f.thread,f.received]) {
+    assert.deepEqual(await read(),{state:"done",items:{length:"ok",date:"attention",forbidden:"attention",required:"attention"}});
+  }
+  assert.deepEqual(f.sent,[]);
+  await protectDoc(f.c,f.previous);
+  for (const read of [f.inbox,f.history,f.thread,f.received]) assert.equal(await read(),undefined);
+});
+
+test("quality paired dates reach all readers without inference",{skip:!READY},async t=>{
+  const f=await qualityFixture(t,{pack:false,instruction:"日時：1月2日 8:30",body:"1月2日 18:30、1月3日 8:30"});
+  await f.run();
+  for (const read of [f.inbox,f.history,f.thread,f.received]) assert.equal((await read()).items.date,"attention");
+  assert.deepEqual(f.sent,[]);
+});
+
+for (const redo of ["inbox","task"]) for(const [example,body,expected] of [
+  ["missing","会場は極秘。1月2日 9:30、1月4日 8時〜10時", {required:"attention",forbidden:"attention",date:"attention"}],
+  ["wrong range","公開日と会場。1月2日 9:30、1月3日 10:30、1月4日 20時、1月5日 22時", {required:"ok",forbidden:"ok",date:"attention"}],
+  ["complete","公開日と会場。1月2日 9:30、1月3日 10:30、1月4日 20時〜22時", {required:"ok",forbidden:"ok",date:"ok"}],
+]) test("quality cumulative instructions across inbox, history, conversation and MCP "+redo+" "+example,{skip:!READY},async t=>{
+  const f=await qualityFixture(t,{redo,body,pack:false,
+    instruction:"禁止語：極秘。必須語：公開日。日時：1月2日 8:30、1月3日 10:30、1月4日 午後 8時～10時",
+    change:"追加で「内密」を禁止。追加で「会場」を必ず含める。1月2日の時刻を9:30に変更。他の日程は維持"});
+  assert.equal(f.draft.status,"draft");
+  await f.run({...f.env,AI:undefined});
+  for (const read of [f.inbox,f.history,f.thread,f.received]) {
+    assert.deepEqual(await read(),{state:"done",items:expected});
+  }
+  assert.deepEqual(f.sent,[]);
+  await protectDoc(f.c,f.previous);
+  for(const read of [f.inbox,f.history,f.thread,f.received]) assert.equal(await read(),undefined);
+});
+
+for (const redo of ["inbox","task"]) for (const [example,change,body,items] of [
+  ["quoted time missing","「10時」も必ず含める","新規 1月2日 10時",{required:"attention",date:"attention"}],
+  ["quoted time complete","「10時」も必ず含める","新規追加 1月2日 8:30、説明会は10時",{required:"ok",date:"ok"}],
+  ["extra appointment missing","1月3日 9:30も追記。元の日程は維持","新規追加 1月3日 9:30",{required:"ok",date:"attention"}],
+  ["extra appointment complete","1月3日 9:30も追記。元の日程は維持","新規追加 1月2日 8:30、1月3日 9:30",{required:"ok",date:"ok"}],
+  ["explicit change","日時を1月3日 9:30に変更。必須語は維持","新規追加 1月3日 9:30",{required:"ok",date:"ok"}],
+  ["unclear operation","1月3日 9:30","新規追加 1月3日 9:30",{required:"ok",date:"unchecked"}],
+]) test("quality literal and operation boundaries through "+redo+" "+example,{skip:!READY},async t=>{
+  const f=await qualityFixture(t,{redo,body,pack:false,instruction:"必須語：新規追加。日時：1月2日 8:30",change});
+  assert.equal(f.draft.status,"draft");
+  await f.run({...f.env,AI:undefined});
+  const readers=[f.inbox,f.history,f.thread,f.received];
+  for (const read of readers) assert.deepEqual(await read(),{state:"done",items});
+  assert.deepEqual(f.sent,[]);
+  await protectDoc(f.c,f.previous);
+  for (const read of readers) assert.equal(await read(),undefined);
+});
+
+for (const redo of [false,"inbox","task"]) for(const [example,body,expected] of [
+  ["missing","1月2日 18:30、説明会は10時。会場についてのお知らせです",{date:"attention",length:"attention",required:"ok"}],
+  ["complete","1月2日 8:30 会場 10時",{date:"ok",length:"ok",required:"ok"}],
+  ["unclear","1月2日 8:30 会場",{date:"unchecked",length:"unchecked",required:"attention"}],
+]) test("quality quoted constraints across inbox, history, conversation and MCP "+(redo||"initial")+" "+example,{skip:!READY},async t=>{
+  const conditions=example==="unclear" ? "日付：1月2日　時刻：「調整中」。文字数：『短め』" :
+    "日付：1月2日　時刻：「8:30」。文字数：『18文字以内』";
+  const words="必須語：会場。「10時」も必ず含める";
+  const f=await qualityFixture(t,{redo,body,pack:false,
+    instruction:redo ? words : conditions+"。"+words,change:conditions});
+  assert.equal(f.draft.status,"draft");
+  assert.equal((await f.inbox()).state,"pending");
+  await f.run({...f.env,AI:undefined});
+  const readers=[f.inbox,f.history,f.thread,f.received];
+  for (const read of readers) assert.deepEqual(await read(),{state:"done",items:expected});
+  assert.deepEqual(f.sent,[]);
+  await protectDoc(f.c,f.previous??f.draft.id);
+  for (const read of readers) assert.equal(await read(),undefined);
+});
+
+for (const redo of [false,"inbox","task"]) for(const [example,dates,body,date] of [
+  ["missing","「1月2日 8:30」、「1月3日 9:30」","1月2日 8:30、説明会は10時","attention"],
+  ["complete","「1月2日 8:30」、「1月3日 9:30」","1月3日 9:30、1月2日 8:30、説明会は10時","ok"],
+  ["unclear","「1月2日 8:30」、「1月3日 未定」","1月2日 8:30、説明会は10時","unchecked"],
+  ["range complete","1月2日 『8時』〜『10時』","1月2日 8時〜10時","ok"],
+  ["wrong end date","1月2日 『8時』〜『10時』","1月2日 8時、1月3日 10時","attention"],
+]) test("quality schedule lists and ranges across all readers "+(redo||"initial")+" "+example,{skip:!READY},async t=>{
+  const conditions="日時："+dates+"。必須語：「10時」";
+  const f=await qualityFixture(t,{redo,body,pack:false,instruction:redo?"案内を作成":conditions,change:conditions});
+  assert.equal(f.draft.status,"draft");
+  assert.equal((await f.inbox()).state,"pending");
+  await f.run({...f.env,AI:undefined});
+  const readers=[f.inbox,f.history,f.thread,f.received];
+  for (const read of readers) assert.deepEqual(await read(),{state:"done",items:{date,required:"ok"}});
+  assert.deepEqual(f.sent,[]);
+  await protectDoc(f.c,f.previous??f.draft.id);
+  for (const read of readers) assert.equal(await read(),undefined);
+});
+
+for (const redo of [false,"inbox","task"]) for(const [example,time,body,expected] of [
+  ["complete","9:30","1月2日 8:30、1月3日 09:30",{date:"ok"}],
+  ["partial","9:30","1月2日 8:30、1月3日 19:30",{date:"attention"}],
+  ["wrong day","9:30","1月2日 8:30、1月3日 16:00、1月4日 9:30",{date:"attention"}],
+  ["unknown","未定","1月2日 8:30、1月3日 9:30",{date:"unchecked"}],
+  ["independent word","9:30","1月2日 8:30、1月3日 19:30、説明会は10時",{date:"attention",required:"ok"}],
+]) test("quality trailing time instruction across all readers "+(redo||"initial")+" "+example,{skip:!READY},async t=>{
+  const note="日時：1月2日「8:30」、1月3日「"+time+"」を必ず含める"+(expected.required?"。「10時」も必ず含める":"");
+  await checkTimedRequest(t,redo,note,body,expected);
+});
+
+for (const redo of [false,"inbox","task"]) for(const [example,time,join,present,date] of [
+  ["invalid clock missing word","9:xx","、",false,"unchecked"],
+  ["invalid clock present word","9:xx","、",true,"unchecked"],
+  ["undecided clock","未定","は必須　",false,"unchecked"],
+  ["invalid clock after predicate","9:xx","は必須　",true,"unchecked"],
+  ["valid clock missing word","9:30","は必須　",false,"ok"],
+  ["valid clock present word","9:30","は必須　",true,"ok"],
+]) test("quality independent word after schedule "+(redo||"initial")+" "+example,{skip:!READY},async t=>{
+  const note="日時：1月2日『8:30』、1月3日『"+time+"』"+join+"「10時」も必ず含める";
+  const body="1月2日 8:30、1月3日 9:30"+(present?"、説明会は10時":"");
+  await checkTimedRequest(t,redo,note,body,{date,required:present?"ok":"attention"});
+});
+
+async function checkTimedRequest(t,redo,note,body,expected) {
+  const f=await qualityFixture(t,{redo,body,pack:false,instruction:redo?"案内を作成":note,change:note});
+  assert.equal(f.draft.status,"draft");
+  assert.equal((await f.inbox()).state,"pending");
+  await f.run({...f.env,AI:undefined});
+  const readers=[f.inbox,f.history,f.thread,f.received];
+  for (const read of readers) assert.deepEqual(await read(),{state:"done",items:expected});
+  assert.deepEqual(f.sent,[]);
+  await protectDoc(f.c,f.previous??f.draft.id);
+  for (const read of readers) assert.equal(await read(),undefined);
+}
+
+async function appFixture(t) {
+  const f=await semanticFixture(t);
+  const {c,page,owner,task,project,session}=f;
+  await c.query(file("add-draft-quality-production.sql"));
+  await c.query("GRANT SELECT ON focus_sessions TO renote_prod_workers_writer");
+  for(let i=0;i<2;i++) await c.query(file("add-app-ai-production.sql"));
+  assert.ok(Object.values((await c.query(file("verify-app-ai-production.sql"))).rows[0]).every(x=>x===true));
+  const { runAppAI }=await import("../src/app-ai.ts");
+  const sent=[];
+  const env={APP_AI_ENABLED:"true",APP_AI_MODEL:"@cf/test/small",AI:{run:async(_,input)=>{
+    sent.push(JSON.stringify(input));
+    return {response:'{"picks":[0]}'};
+  }}};
+  const call=(data,options=env,who=session)=>f.as(()=>runAppAI(c,who,data,options));
+  const consent=async(enabled=true,version=null)=>call({action:"configure",enabled,version});
+  const summary=(id=page,kind="document",projectId=project)=>({action:"summary",kind,id,projectId});
+  const memo=await seedMemo(c,owner.id,{projectId:project,text:"連絡は午後に。"});
+  await c.query("UPDATE documents SET excerpt='会場は東京。集合は朝。',source_task_id=$2 WHERE id=$1",[page,task]);
+  return {...f,env,sent,call,consent,summary,memo};
+}
+
+test("app AI consent is private and required before inference, including after withdrawal", {skip:!READY},async t=>{
+  const f=await appFixture(t);
+  const {env,call,c,owner,other,summary}=f;
+  const state=await call({action:"settings"});
+  assert.deepEqual(state,{enabled:false,available:true,version:null});
+  assert.equal(await call({...summary(),version:crypto.randomUUID()}),null);
+  const {version}=await f.consent();
+  assert.equal((await call({action:"settings"},env,{...f.session,subject:other.subject})).enabled,false);
+  assert.equal(await call({...summary(),version},env,{...f.session,subject:other.subject}),null);
+  assert.equal(await call({...summary(),version},{...env,APP_AI_ENABLED:"false"}),null);
+  assert.equal(await call({...summary(),version},{...env,AI:undefined}),null);
+  assert.equal(await call({...summary(),version},{...env,APP_AI_MODEL:undefined}),null);
+  assert.equal(await f.consent(true,null),null);
+  const off=await f.consent(false,version);
+  assert.equal(await call({...summary(),version}),null);
+  assert.equal(await call({...summary(),version:off.version}),null);
+  assert.deepEqual(f.sent,[]);
+  assert.deepEqual(await f.as(async()=> (await c.query("SELECT * FROM app_ai_settings")).rows),[]);
+  assert.equal(await deleteAccount(c,owner.subject),true);
+  assert.equal((await c.query("SELECT FROM app_ai_settings WHERE user_id=$1",[owner.id])).rowCount,0);
+});
+
+test("app AI excludes protected, derived, redacted, foreign and out-of-project sources", {skip:!READY},async t=>{
+  const f=await appFixture(t);
+  const {call,c,owner,project,task,summary,memo,page,foreign,sent}=f;
+  const elsewhere=await seedProject(c,owner.id,"別");
+  const otherDoc=await seedDocument(c,owner.id,{projectId:elsewhere});
+  const {version}=await f.consent();
+  const ask=async data=>call({...data,version});
+  for(const data of [summary(foreign),summary(otherDoc),summary(page,"document",elsewhere),summary(memo,"memo",null)])
+    assert.equal(await ask(data),null);
+  await c.query("INSERT INTO context_index_links VALUES($1,'document',$2,'memo',$3) ON CONFLICT DO NOTHING",[owner.id,page,memo]);
+  await c.query("UPDATE memos SET protection_enabled=true,memo_text='',memo_text_ciphertext='hidden',protection_label='private',protection_key_version=1,protected_at=now() WHERE id=$1",[memo]);
+  assert.equal(await ask(summary(memo,"memo")),null);
+  assert.equal(await ask(summary()),null);
+  await c.query("UPDATE tasks SET source_memo_text_redacted=true WHERE id=$1",[task]);
+  assert.equal(await ask(summary(task,"task")),null);
+  assert.deepEqual((await ask({action:"suggest",projectId:project})).items,[]);
+  assert.deepEqual(sent,[]);
+});
+
+test("app AI returns only eligible excerpts and explained choices, never writes tasks", {skip:!READY},async t=>{
+  const f=await appFixture(t);
+  const {call,c,owner,task,page,summary,memo,project,sent}=f;
+  const {version}=await f.consent();
+  const ask=async data=>call({...data,version});
+  const fromMemo=await ask(summary(memo,"memo"));
+  assert.deepEqual(fromMemo.items,["連絡は午後に。"]);
+  assert.deepEqual(await ask({...summary(memo,"memo"),check:fromMemo.stamp}),{valid:true});
+  assert.equal(sent.length,1);
+  assert.ok((await ask(summary())).items[0].includes("会場"));
+  await c.query("UPDATE tasks SET source_memo_text='NEVER_SEND',description='訪問内容',status='in_progress' WHERE id=$1",[task]);
+  await seedTask(c,owner.id,{title:"NEVER_SEND"});
+  await ask(summary(task,"task"));
+  assert.match(sent.at(-1),/会場/);
+  await protectDoc(c,page);
+  await ask(summary(task,"task"));
+  assert.doesNotMatch(sent.at(-1),/会場|スタイル/);
+  const next=await ask({action:"suggest",projectId:project});
+  assert.equal(next.items[0].id,task);
+  assert.match(next.items[0].reason,/進行中/);
+  assert.doesNotMatch(JSON.stringify(sent),/NEVER_SEND|hidden|private-fixture/);
+  assert.equal((await c.query("SELECT status FROM tasks WHERE id=$1",[task])).rows[0].status,"in_progress");
+});
+
+for(const change of ["protect","move","edit","delete","disable","withdraw"]) test("app AI discards in-flight and visible results after "+change,{skip:!READY},async t=>{
+  const f=await appFixture(t);
+  const {c,call,owner,page,summary,env}=f;
+  const {version}=await f.consent();
+  const request={...summary(),version};
+  const {stamp}=await call(request);
+  const mutate=async()=>{
+    if(change==="protect") return protectDoc(c,page);
+    if(change==="move") return c.query("UPDATE documents SET project_id=NULL WHERE id=$1",[page]);
+    if(change==="edit") return c.query("UPDATE documents SET excerpt='new' WHERE id=$1",[page]);
+    if(change==="delete") return c.query("DELETE FROM documents WHERE id=$1",[page]);
+    if(change==="withdraw") return c.query("INSERT INTO withdrawn_users(supabase_id,email) VALUES($1,'test@example.invalid')",[owner.subject]);
+    return f.consent(false,version);
+  };
+  let mutated=false;
+  const result=await call(request,{...env,AI:{run:async()=>{
+    await c.query("RESET ROLE");
+    try {await mutate();mutated=true;} finally {await c.query("SET ROLE renote_prod_workers_writer")}
+    return {response:'{"picks":[0]}'};
+  }}}).catch(()=>null);
+  assert.equal(mutated,true);
+  assert.equal(result,null);
+  assert.equal(await call({...request,check:stamp}).catch(()=>null),null);
+});
+
+test("app AI parses only unresolved fields and rejects arbitrary model output", {skip:!READY},async t=>{
+  const f=await appFixture(t);
+  const {call,env,sent}=f;
+  const {version}=await f.consent();
+  const parse=(line,options=env)=>call({action:"parse",line,version},options);
+  assert.deepEqual(await parse("金曜までに LP 直す #P !高"),{});
+  assert.equal(sent.length,0);
+  const answer=response=>({...env,AI:{run:async()=>({response})}});
+  assert.deepEqual(await parse("明日 急ぎで対応",answer('{"priority":"高"}')),{priority:"高"});
+  for(const json of ['{"priority":"高","id":"1"}','{"priority":"極"}','{"date":"2000-02-31"}',"not-json"])
+    assert.deepEqual(await parse("明日 急ぎで対応",answer(json)),{});
+  assert.deepEqual(await parse("明日 急ぎで対応",{...env,AI:{run:async()=>{throw Error("not logged")}}}),{});
+});
+
+test("app AI prioritizes due tasks and scopes recent activity and artifacts to one project", {skip:!READY},async t=>{
+  const f=await appFixture(t);
+  const {c,project,owner,other,task,call,sent}=f;
+  const {version}=await f.consent();
+  const another=await seedProject(c,owner.id,"Private");
+  await seedTask(c,owner.id,{projectId:another,title:"OTHER_PROJECT"});
+  const due=await seedTask(c,owner.id,{projectId:project,title:"今日の作業"});
+  await c.query("UPDATE tasks SET scheduled_at=(now() AT TIME ZONE 'UTC') WHERE id=$1",[due]);
+  await c.query("UPDATE tasks SET updated_at=now()-interval '10 days' WHERE id=$1",[task]);
+  const foreign=await seedProject(c,other.id,"OTHER_OWNER");
+  const options={action:"suggest",projectId:project,version};
+  assert.equal(await call({...options,projectId:foreign}),null);
+  assert.equal(sent.length,0);
+  const result=await call(options);
+  assert.equal(result.items[0].id,due);
+  assert.match(result.items[0].reason,/今日/);
+  assert.match(sent[0],/7日/);
+  assert.match(sent[0],/関連資料/);
+  assert.doesNotMatch(sent[0],/OTHER_PROJECT|OTHER_OWNER|会場|スタイル/);
+  await c.query("UPDATE tasks SET project_id=$2 WHERE id=$1",[due,another]);
+  assert.equal(await call({...options,check:result.stamp}),null);
+  assert.equal(sent.length,1);
+  await assert.rejects(call(options,{...f.env,AI:{run:async()=>({response:'{"picks":[999]}'})}}),/unavailable/);
+});
+
+test("app AI rejects re-enabled stale consent and checks linked material before displaying", {skip:!READY},async t=>{
+  const f=await appFixture(t);
+  const {page,memo,project,owner,c,call,consent,summary}=f;
+  const {version}=await consent();
+  const req={...summary(),version};
+  const first=await call(req);
+  const off=await consent(false,version);
+  const on=await consent(true,off.version);
+  assert.equal(await call({...req,check:first.stamp}),null);
+  assert.equal(await call(req),null);
+  const another=await seedProject(c,owner.id,"Other");
+  await c.query("INSERT INTO context_index_links VALUES($1,'document',$2,'memo',$3) ON CONFLICT DO NOTHING",[owner.id,page,memo]);
+  await c.query("UPDATE memos SET project_id=$2 WHERE id=$1",[memo,another]);
+  assert.equal(await call({...summary(page,"document",project),version:on.version}),null);
+  assert.equal(f.sent.length,1);
+});

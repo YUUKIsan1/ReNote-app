@@ -32,3 +32,19 @@ test("overnight note length counts trimmed code points like the Worker", () => {
   assert.match(OVERNIGHT_COPY, /Bot側の夜間設定が必要/)
   assert.match(OVERNIGHT_COPY, /通知は保存時に送られる場合があります/)
 })
+
+test("点検のやり直しには注意と参照条件だけを引き継ぐ", async () => {
+  const { draftCorrection } = await import("./conversations.ts")
+  const turn = {
+    id: "a", state: "completed", operation: "create_document_draft", created_at: "", source_kind: "task", source_href: "/tasks/1",
+    result_href: "/documents/2", instruction: "前稿だけを参照する\n参考資料：[非表示](/documents/7)",
+    draft_check: { state: "done", items: { heading: "attention", style: "unchecked", length: "ok" } },
+  } as const
+  const prompt = draftCorrection(turn)
+  assert.match(prompt, /見出し/)
+  assert.match(prompt, /前稿だけを参照する/)
+  assert.doesNotMatch(prompt, /非表示|documents|文体|文字数/)
+  assert.equal(draftCorrection({ ...turn, result_href: null }), "")
+  assert.equal(draftCorrection({ ...turn, reference_needs_edit: true }), "")
+  assert.equal(draftCorrection({ ...turn, draft_check: undefined }), "")
+})

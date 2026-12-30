@@ -91,6 +91,7 @@ export const WORKERS_READ_ROUTES: readonly WorkersRoute[] = [
 ]
 
 export const WORKERS_WRITE_ROUTES: readonly WorkersRoute[] = [
+  { method: "POST", path: /^\/api\/v1\/app_ai$/, samplePath: "/api/v1/app_ai" },
   { method: "POST", path: /^\/api\/v1\/documents\/\d+\/review_share$/, samplePath: "/api/v1/documents/9/review_share" },
   { method: "PATCH", path: /^\/api\/v1\/documents\/\d+\/review_share$/, samplePath: "/api/v1/documents/9/review_share" },
   { method: "DELETE", path: /^\/api\/v1\/documents\/\d+\/review_share$/, samplePath: "/api/v1/documents/9/review_share" },

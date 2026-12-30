@@ -24,7 +24,13 @@ export interface Env {
   MCP_DOCUMENT_APPEND_ENABLED?: string;
   MCP_CONTEXT_PACK_ENABLED?: string;
   CONTEXT_SEMANTIC_ENABLED?: string;
-  AI?: { run(model: string, input: {text: string[]}): Promise<unknown> };
+  APP_AI_ENABLED?: string;
+  APP_AI_MODEL?: string;
+  BOT_DRAFT_CHECKS_ENABLED?: string;
+  DRAFT_CHECK_MODEL?: string;
+  AI?: { run(model: string, input: {text: string[]} | {
+    messages: {role: "system"|"user"; content: string}[]; max_tokens: number; temperature: number
+  }): Promise<unknown> };
   VECTORIZE?: {
     upsert(rows: {id:string; namespace:string; values:number[]}[]): Promise<unknown>;
     deleteByIds(ids:string[]): Promise<unknown>;

@@ -114,7 +114,7 @@ function sessionFor(owner: "a" | "b") {
   }
 }
 
-async function mount(element: unknown, { holdSave = false, holdCancel = false, holdOwnerA = false, rejectBinding = false, bindingNetworkError = false, bindingError = null as {status:number;code:string} | null, holdBinding = false, pendingElsewhere = "", revealHistoryOnSave = false, assigneesAvailable = true, previewStatus = 200, previewCode = "unavailable", historyStatus = 200, previewBytes = 0, taskBodySupported = true, previewConnections = undefined as Record<string, unknown>[] | undefined, previewConnectionsByOwner = undefined as Record<string, Record<string, unknown>[]> | undefined, savedWake = "reserved", saveError = undefined as { status: number; code: string; message: string } | undefined } = {}) {
+async function mount(element: unknown, { checkReply = false, holdSave = false, holdCancel = false, holdOwnerA = false, rejectBinding = false, bindingNetworkError = false, bindingError = null as {status:number;code:string} | null, holdBinding = false, pendingElsewhere = "", revealHistoryOnSave = false, assigneesAvailable = true, previewStatus = 200, previewCode = "unavailable", historyStatus = 200, previewBytes = 0, taskBodySupported = true, previewConnections = undefined as Record<string, unknown>[] | undefined, previewConnectionsByOwner = undefined as Record<string, Record<string, unknown>[]> | undefined, savedWake = "reserved", saveError = undefined as { status: number; code: string; message: string } | undefined } = {}) {
   win.sessionStorage.clear()
   const calls: { path: string; search: string; auth: string; method: string; body: string }[] = []
   const held: Array<() => void> = []
@@ -151,6 +151,7 @@ async function mount(element: unknown, { holdSave = false, holdCancel = false, h
         attachment_bytes: previewBytes,
         ...(taskBodySupported ? { task_body_supported: true, task_body_attachment_bytes: previewBytes } : {}),
         attachment_limit: 16384,
+        ...(checkReply ? {request_options:{enabled:true,min_due_at:new Date(Date.now()+3600000).toISOString(),recommended_due_at:new Date(Date.now()+7200000).toISOString(),max_due_at:new Date(Date.now()+86400000).toISOString()}} : {}),
         status: "pending",
         connections: previewConnectionsByOwner?.[owner] ?? previewConnections ?? [{ id: "22222222-2222-4222-8222-222222222222", client_name: "QA", redirect_host: "client.example", can_draft: true, can_status: false, can_wake: globalThis.__botAssignees?.find(a => a.connection_id === "22222222-2222-4222-8222-222222222222")?.can_wake ?? false }],
         ...(assigneesAvailable ? { assignees: globalThis.__botAssignees ?? [{ slot: "muse", label: "Muse", connection_id: "22222222-2222-4222-8222-222222222222", client_name: "QA", redirect_host: "client.example", can_draft: previewConnections?.[0]?.can_draft ?? true, can_status: false, can_wake: false }] } : {}),
@@ -1594,6 +1595,90 @@ for (const threaded of [false,true]) test(`ambiguous stored requests explain how
     assert.match(visibleText(ui.container), /参照条件を確認できないため、依頼を保留/)
     assert.match(visibleText(ui.container), /取り消す/)
     assert.doesNotMatch(visibleText(ui.container), /返信を待って|通知を再送する|起動を再送する/)
+  } finally {
+    await ui.close()
+    delete globalThis.__botTaskHistoryPage
+    delete globalThis.__botHistoryPatch
+  }
+})
+
+for (const mode of ["none","title","body","unknown","expand","normal","refresh","revision","offline"]) test(`点検からの再依頼と通常返信で担当・送信内容・添付範囲を守る ${mode}`, async () => {
+  const connectionId = "22222222-2222-4222-8222-222222222222"
+  const row = item("前稿だけ参照する", {state:"completed", result_href:"/documents/99",result_available:true,result_title:"旧稿",
+    conversation_id:requestId,connection_id:connectionId,source_attachment:mode==="unknown"?undefined:["expand","normal","refresh","revision","offline"].includes(mode)?"title":mode,
+    draft_check:{state:"done",items:{heading:"attention",style:"unchecked"}}})
+  globalThis.__botTaskHistoryPage = {requests:[row],truncated:false}
+  globalThis.__botHistoryPatch = row
+  const ui=await mount(createElement(BotRequestPanel,{sourceKind:"task",sourceId:"1"}),{checkReply:true})
+  const clickInside = async (part:string) => {
+    const button=[...ui.container.querySelectorAll("li button")].find(b=>b.textContent?.includes(part))
+    assert.ok(button,part)
+    await act(async()=>button.click())
+  }
+  try {
+    await ui.click("履歴一覧")
+    await act(async()=>ui.container.querySelector("li button").click())
+    await clickInside("注意あり")
+    assert.match(visibleText(ui.container),/見出しの指定を確認/)
+    await clickInside("注意あり")
+    await clickInside(mode==="normal"?"続けて依頼する":"注意点を添えて")
+    const editor=ui.container.querySelector("li textarea")!
+    assert.ok(editor)
+    const formText=()=>editor.closest("section")!.textContent!
+    assert.match(formText(),/依頼対象/)
+    if (mode==="none" || mode==="unknown") {
+      assert.match(formText(),/添付 0件/)
+      assert.match(formText(),/タイトルと本文は添付しません/)
+      assert.doesNotMatch(formText(),/保存済みの内容をBotへ渡します|添付 1件/)
+    } else {
+      assert.match(formText(),/添付 1件/)
+      if (mode!=="body") {
+        assert.match(formText(),/タイトルのみ/)
+        assert.doesNotMatch(formText(),/保存済みの内容をBotへ渡します/)
+      }
+    }
+    if (mode==="normal") assert.equal(editor.value,"")
+    else assert.match(editor.value,/見出し[\s\S]*前稿だけ参照する/)
+    if (mode==="revision" || mode==="offline") {
+      if (mode==="offline") ui.setHistoryStatus(404)
+      else {
+        ui.holdA(true)
+        globalThis.__botHistoryPatch={...row,result_title:"新稿",draft_check:undefined}
+      }
+      await ui.click("履歴を再取得")
+      assert.equal(ui.container.querySelector("li textarea"),null)
+      assert.doesNotMatch(visibleText(ui.container),/旧稿|見出しの指定|注意点を添えて/)
+      await ui.releaseA()
+      assert.doesNotMatch(visibleText(ui.container),/旧稿|見出しの指定|注意点を添えて/)
+      if (mode==="revision") assert.match(visibleText(ui.container),/新稿/)
+      assert.equal(ui.calls.filter(c=>c.method==="POST").length,0)
+      return
+    }
+    if (mode==="refresh") {
+      globalThis.__botHistoryPatch={...row,result_available:false,result_href:null,result_title:null,draft_check:undefined}
+      await ui.click("依頼する")
+      await ui.click("履歴一覧")
+      assert.ok(!ui.container.querySelector("li textarea"))
+      assert.doesNotMatch(visibleText(ui.container),/旧稿|見出しの指定/)
+      return
+    }
+    if (mode==="expand") await act(async()=>ui.container.querySelector('li input[type="checkbox"][aria-label="タスクのタイトルと本文を添付する"]')!.click())
+    if (mode==="body" || mode==="expand") assert.match(formText(),/保存済みの目的・判断・問題・成果・説明/)
+    await act(async()=>{
+      Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype,"value")!.set!.call(editor,"編集済み。前稿だけ参照する")
+      editor.dispatchEvent(new win.Event("input",{bubbles:true}))
+    })
+    await clickInside("この内容でBotに依頼する")
+    const posts=ui.calls.filter(c=>c.method==="POST" && c.path==="/api/v1/bot/requests")
+    assert.equal(posts.length,1)
+    const body=JSON.parse(posts[0].body)
+    assert.equal(body.instruction,"編集済み。前稿だけ参照する")
+    assert.equal(body.connection_id,connectionId)
+    assert.equal(body.reply_to_request_id,requestId)
+    assert.equal(body.reference_document_ids,undefined)
+    assert.equal(body.include_source_text,mode!=="none" && mode!=="unknown")
+    assert.equal(!!body.include_task_body,mode==="body" || mode==="expand")
+    assert.equal(!!body.expand_source_attachment,mode==="expand")
   } finally {
     await ui.close()
     delete globalThis.__botTaskHistoryPage
