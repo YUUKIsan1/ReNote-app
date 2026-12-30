@@ -1,4 +1,4 @@
-import { bytes, reserveUsage, requestNotice, replayNotice, type UsageEnv } from "./ai-usage.ts";
+import { bytes, reserveUsage, limitNotice, replayNotice, type UsageEnv } from "./ai-usage.ts";
 import { attachChecks, recordChecks } from "./draft-quality.ts";
 import type { DraftCheck } from "../../shared/draft-quality.ts";
 import { botVisibility } from "./bot-visibility.ts";
@@ -427,7 +427,7 @@ export async function saveOwnerBotRequest(client: Client, owner: { userId: strin
       const usage=owner.usage?.AI_USAGE_ENABLED==="true" ? await reserveUsage(client,owner.usage,userId,"request",
         bytes(instruction)+bytes(snapshot??""),{start:started,output:bytes(JSON.stringify(result.rows[0]))}) : undefined;
       await client.query("RELEASE SAVEPOINT bot_request_insert");
-      return { ...result.rows[0], ...requestNotice(usage), replayed: false } as SavedBotRequest;
+      return { ...result.rows[0], ...limitNotice(usage), replayed: false } as SavedBotRequest;
     } catch (error) {
       await client.query("ROLLBACK TO SAVEPOINT bot_request_insert");
       await client.query("RELEASE SAVEPOINT bot_request_insert");

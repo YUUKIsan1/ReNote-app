@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { usageWindow, limits, bytes } from "../src/ai-usage.ts";
+import { usageWindow, limits, bytes, limitNotice } from "../src/ai-usage.ts";
 
 test("daily usage dates share the Tokyo reset and exactly thirty calendar days", () => {
   assert.deepEqual(usageWindow(Date.parse("2028-02-29T14:59:59.999Z")), {
@@ -136,3 +136,13 @@ for (const failure of ["cancel before send", "cancel after send", "transport", "
     assert.equal(reads, failure === "provider" || failure === "transport" ? 1 : 0);
   });
 }
+
+test("daily usage API returns the reserved Tokyo day even when the response crosses midnight", t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-31T14:59:59Z") });
+  const meter = { ...usageWindow(), limited: true, start: Date.now() };
+  t.mock.timers.tick(1000);
+  assert.equal(usageWindow().day, "2027-01-01");
+  assert.deepEqual(limitNotice(meter), { usage_limited: true, usage_day: "2026-12-31" });
+  assert.deepEqual(limitNotice({ ...meter, limited: false, busy: true }), { usage_deferred: true });
+  assert.deepEqual(limitNotice({ ...meter, limited: false }), {});
+});

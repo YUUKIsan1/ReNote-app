@@ -8,6 +8,7 @@ export const usageLabels = {
   request: "依頼",
 } as const
 
+export type UsageStatus = { usage_limited?: boolean; usage_day?: string; usage_deferred?: boolean }
 export type UsageKind = keyof typeof usageLabels
 export type UsageTotals = { count: number; input_bytes: number; output_bytes: number; elapsed_ms: number }
 export type UsageReport = {

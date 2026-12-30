@@ -1,11 +1,12 @@
 "use client"
 
-import { usageDeferredNotice, usageNotice } from "../../../../shared/ai-usage.ts"
+import { usageDeferredNotice, type UsageStatus } from "../../../../shared/ai-usage.ts"
+import { DailyLimitNotice } from "@/components/common/DailyLimitNotice"
 
 import { useLayoutEffect, useRef, useState } from "react"
 import { createTask } from "@/lib/api/tasks"
 import { QueuedOfflineError } from "@/lib/pwa/outbox"
-import { parseTaskLine, type LineFields, type LineProject, type OptionalFields } from "../../../../shared/task-line"
+import { parseTaskLine, tokyoDay, type LineFields, type LineProject, type OptionalFields } from "../../../../shared/task-line"
 import { AssistantBoundary, AssistantResult, type Preference, type Session } from "./AppAI"
 
 const field =
@@ -145,7 +146,7 @@ function Entry({ session, projects }: { session: Session; projects: LineProject[
   const [draft, setDraft] = useState<Draft>()
   const [hints, setHints] = useState<Hints>()
   const [unresolved, setUnresolved] = useState<(keyof OptionalFields)[]>([])
-  const [message, setMessage] = useState("")
+  const [message, setMessage] = useState<string | { day: string }>("")
   const [busy, setBusy] = useState(false)
   const { preference, request } = session
 
@@ -214,12 +215,13 @@ function Entry({ session, projects }: { session: Session; projects: LineProject[
     setBusy(true)
     setHints(undefined)
     try {
-      const result = await request<OptionalFields & { usage_limited?: boolean; usage_deferred?: boolean }>({
+      const submittedDay = tokyoDay()
+      const result = await request<OptionalFields & UsageStatus>({
         action: "parse",
         line,
         version: preference?.version,
       })
-      if (result.usage_limited) return setMessage(usageNotice)
+      if (result.usage_limited) return setMessage({ day: result.usage_day ?? submittedDay })
       if (result.usage_deferred) return setMessage(usageDeferredNotice)
       const changes = Object.fromEntries(
         Object.entries(result).filter(
@@ -378,10 +380,12 @@ function Entry({ session, projects }: { session: Session; projects: LineProject[
           </div>
         </>
       )}
-      {(busy || message) && (
-        <p role="status" className="text-text-secondary">
-          {busy ? "処理中…" : message}
-        </p>
+      {busy ? (
+        <p role="status" className="text-text-secondary">処理中…</p>
+      ) : typeof message === "object" ? (
+        <DailyLimitNotice day={message.day} className="text-text-secondary" />
+      ) : message && (
+        <p role="status" className="text-text-secondary">{message}</p>
       )}
     </fieldset>
   )

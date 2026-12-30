@@ -111,6 +111,7 @@ async function mount(t: TestContext, name: string, enabled = true, mode = "ok") 
     created: new Map<string, string>(),
     hints: { priority: "高" } as Record<string, string | boolean>,
     mode,
+    usageDay: undefined as string | undefined,
     release: () => {},
     async fetch(path: string, owner: string, init: RequestInit) {
       assert.equal(owner, f.owner)
@@ -177,6 +178,7 @@ async function mount(t: TestContext, name: string, enabled = true, mode = "ok") 
               : [{ id: "3", title: "資料を直す", reason: "今日が期限" }],
         stamp: "test-stamp",
         usage_limited: f.mode === "limited",
+        usage_day: f.usageDay,
         usage_deferred: f.mode === "busy",
       }
     },
@@ -649,3 +651,80 @@ test("daily usage temporarily busy keeps manual editing without a daily limit wa
   assert.doesNotMatch(box.textContent!, /今日の上限/)
   assert.match(box.textContent!, /資料を直す/)
 })
+
+const midnight = Date.parse("2026-12-30T15:00:00Z")
+for (const kind of ["parse", "summary", "suggest"]) {
+  for (const change of ["midnight", "resume", "late", "owner"]) {
+    test("daily usage notice " + kind + " " + change, async (t) => {
+      t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: midnight - 1000 })
+      const parse = kind === "parse"
+      const summary = kind === "summary"
+      const form = parse ? await reviewLine(t) : await mount(t, summary ? "AppSummary" : "TaskAssistant")
+      const { box, click, calls, f, input, value, saved, render } = form
+      const notice = /今日の上限/
+      const result = summary ? /確認済みの抜粋/ : /資料を直す/
+      const expectContent = () => {
+        if (parse) {
+          assert.equal(value("タイトル"), "自分で修正")
+          assert.equal(value("優先度"), "中")
+        } else assert.match(box.textContent!, result)
+      }
+      f.usageDay = "2026-12-30"
+      f.hints = { usage_limited: true, usage_day: f.usageDay }
+      f.mode = change === "late" ? "pending" : "limited"
+      if (parse) await input("タイトル", "自分で修正")
+      await click(parse ? "AIで候補を補う" : summary ? "要点を確認" : "次のタスクを提案")
+      if (change === "late") {
+        t.mock.timers.setTime(midnight)
+        f.mode = "limited"
+        await act(async () => f.release())
+      }
+      if (parse) await input("優先度", "中")
+      expectContent()
+      if (change !== "late") {
+        await render()
+        await act(async () => win.dispatchEvent(new win.Event("focus")))
+        assert.match(box.textContent!, notice)
+        if (change === "owner") {
+          f.owner = "other"
+          await render()
+          assert.equal(value("タイトル"), undefined)
+          assert.doesNotMatch(box.textContent!, result)
+        } else if (change === "midnight") {
+          await act(async () => t.mock.timers.tick(1000))
+        } else {
+          t.mock.timers.setTime(midnight)
+          await act(async () => win.dispatchEvent(new win.Event("pageshow")))
+        }
+      }
+      assert.doesNotMatch(box.textContent!, notice)
+      if (change !== "owner") expectContent()
+      assert.equal(calls.filter((x) => x === kind).length, 1)
+      assert.deepEqual(saved, [])
+    })
+  }
+}
+
+for (const boundary of ["hidden", "bfcache"]) {
+  test("daily usage notice and editor are cleared on " + boundary, async (t) => {
+    const { box, f, input, click, value } = await reviewLine(t)
+    f.hints = { usage_limited: true }
+    await click("AIで候補を補う")
+    await input("タイトル", "以前の編集内容")
+    assert.match(box.textContent!, /今日の上限/)
+    if (boundary === "hidden") {
+      for (const hidden of [true, false]) {
+        Object.defineProperty(win.document, "hidden", { configurable: true, value: hidden })
+        await act(async () => win.document.dispatchEvent(new win.Event("visibilitychange")))
+      }
+      Reflect.deleteProperty(win.document, "hidden")
+    } else {
+      const event = Object.assign(new win.Event("pageshow"), { persisted: true })
+      await act(async () => win.dispatchEvent(event))
+    }
+    assert.doesNotMatch(box.textContent!, /今日の上限/)
+    await click("一行で追加")
+    assert.equal(value("タスクを一行で入力"), "")
+    assert.equal(value("タイトル"), undefined)
+  })
+}

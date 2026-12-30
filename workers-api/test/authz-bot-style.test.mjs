@@ -1601,13 +1601,15 @@ test("daily usage keeps app calls separate, drops denied sources and checks, and
   await ask({action:"parse",line:"明日 入力 !高"});
   assert.equal(await ask(summary(foreign)),null);
   assert.equal((await ask({action:"parse",line:"急ぎの確認"})).priority,"高");
-  assert.equal((await ask({action:"parse",line:"急ぎの確認"})).usage_limited,true);
+  const today=(await usage()).day;
+  assert.deepEqual(await ask({action:"parse",line:"急ぎの確認"}),{usage_limited:true,usage_day:today});
   for(const data of [summary(),{action:"suggest",projectId:project}]){
     const first=await ask(data);
     assert.ok(first.items.length);
     assert.deepEqual(await ask({...data,check:first.stamp}),{valid:true});
     const fallback=await ask(data);
     assert.equal(fallback.usage_limited,true);
+    assert.equal(fallback.usage_day,today);
     assert.ok(fallback.items.length);
     assert.deepEqual(await ask({...data,check:fallback.stamp}),{valid:true});
   }
@@ -1721,12 +1723,18 @@ test("daily usage checks a draft with rules only and exposes limit through autho
   for(const read of [f.inbox,f.history,f.thread,f.received]){
     const result=await read();
     assert.equal(result.usage_limited,true);
+    assert.equal(result.usage_day,(await usage()).day);
     assert.equal(result.items.required,"ok");
   }
   await f.run(env);
   assert.equal(byKind(await usage(),"quality").today.count,1);
   await f.c.query("UPDATE bot_draft_checks SET usage_limited_on=usage_limited_on-1");
-  assert.equal((await f.inbox()).usage_limited,undefined);
+  for(const read of [f.inbox,f.history,f.thread,f.received]){
+    const result=await read();
+    assert.equal(result.usage_limited,undefined);
+    assert.equal(result.usage_day,undefined);
+    assert.equal(result.items.required,"ok");
+  }
 });
 
 test("daily usage counts each saved request once even on replay and preserves saves on metering failure",{skip:!READY},async t=>{
@@ -1808,6 +1816,7 @@ test("daily usage notifies the sending MCP client on the last request and replay
   assert.equal((await f.received()).items[0].id,first.id);
   const pack=await f.read({bot_request_id:first.id},env);
   assert.equal(pack.usage_limited,true);
+  assert.equal(pack.usage_day,(await usage()).day);
   assert.ok(pack.items.some(i=>i.id===f.task));
   assert.deepEqual(f.inputs,[]);
   assert.equal(byKind(await usage(),"request").today.count,1);
@@ -1823,9 +1832,11 @@ test("daily usage counts an inbox redo once and warns again when the saved revie
     {overnight:false,canNotify:()=>false,usage:cap({request:0})}));
   const first=await send();
   assert.equal(first.reply.usage_limited,true);
+  assert.equal(first.reply.usage_day,(await usage()).day);
   const replay=await send();
   assert.equal(replay.replayed,true);
   assert.equal(replay.reply.usage_limited,true);
+  assert.equal(replay.reply.usage_day,first.reply.usage_day);
   assert.equal(byKind(await usage(),"request").today.count,1);
 });
 

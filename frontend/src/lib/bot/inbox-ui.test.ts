@@ -28,19 +28,20 @@ const item = (n: number): BotInboxItem => ({ id: `00000000-0000-4000-8000-${Stri
   source_kind: "task", source_id: String(n), source_href: `/tasks/${n}`, source_title: `対象 ${n}`, result_href: `/documents/${n}`,
   result_title: `結果 ${n}`, completed_at: new Date(Date.UTC(2026, 11, 3, 0, -n)).toISOString(), bot_name: "QA Bot",
   task: { status: "pending", version: "1:2026-12-03T00:00:00.000000Z" } })
-async function fixture(t: TestContext, count = 25, unavailable = false, check?: BotInboxItem["draft_check"]) {
-  t.mock.timers.enable({ apis: ["setTimeout"] })
+async function fixture(t: TestContext, count = 25, unavailable = false, check?: BotInboxItem["draft_check"], now?: number) {
+  t.mock.timers.enable(now ? { apis: ["setTimeout", "Date"], now } : { apis: ["setTimeout"] })
   const calls: { path: string; owner: string; init?: RequestInit }[] = [], rows = Array.from({ length: count }, (_, i) => item(i + 1))
   if (check) rows[0].draft_check = check
   if (check && count > 1) rows[1].draft_check = {state:"pending",items:{}}
   if (unavailable) Object.assign(rows[0], {result_href: null, result_title: null, task: null})
-  const f = { owner: "owner-a", moved: unavailable, failNext: false, failPost: false,
+  const f = { owner: "owner-a", replyDay: undefined as string | undefined, moved: unavailable, failNext: false, failPost: false,
     async api(path: string, owner: string, init?: RequestInit) {
       assert.equal(owner, "owner-a"); calls.push({ path, owner, init })
       if (f.owner !== owner) throw new Error("session mismatch")
       if (init?.method === "POST") {
         if (f.failPost) throw new ApiException(503, { code: "unavailable", message: "fixture unavailable" })
-        return { review: { request_id: path.split("/").at(-2), decision: JSON.parse(String(init.body)).decision, replayed: false, task_update: f.moved ? "skipped" : "approved", reply: null } }
+        return { review: { request_id: path.split("/").at(-2), decision: JSON.parse(String(init.body)).decision, replayed: false, task_update: f.moved ? "skipped" : "approved",
+          reply: f.replyDay ? { request_mode: "deadline", usage_limited: true, usage_day: f.replyDay } : null } }
       }
       const next = new URL(path, "https://worker.example").searchParams.has("cursor")
       if (next && f.failNext) { f.failNext = false; throw new Error("fixture offline") }
@@ -267,4 +268,44 @@ test("保護後は受け取りの取り消しボタンにも旧題名を残さ�
   assert.doesNotMatch(f.container.innerHTML,/結果 1/)
   await f.click("元に戻す：結果")
   assert.equal(f.posts().length,0)
+})
+
+const midnight = Date.parse("2026-12-30T15:00:00Z")
+for (const change of ["midnight", "resume", "late", "empty"]) test("daily usage notice draft " + change, async t => {
+  const f = await fixture(t, 1, false, {
+    state: "done", items: change === "empty" ? {} : { heading: "attention" },
+    usage_limited: true, usage_day: "2026-12-30",
+  }, change === "late" ? midnight : midnight - 1000)
+  const button = [...f.container.querySelectorAll("button")].find(b => b.textContent?.includes("注意あり"))
+  if (change !== "empty") {
+    assert.ok(button)
+    await act(async () => button.click())
+  }
+  if (change !== "late") {
+    await f.event("focus")
+    assert.match(f.container.textContent!, /今日の上限/)
+    if (change === "resume") {
+      t.mock.timers.setTime(midnight)
+      await f.visibility("visible")
+    } else await f.tick(1000)
+  }
+  assert.doesNotMatch(f.container.textContent!, /今日の上限/)
+  assert.match(f.container.textContent!, change === "empty" ? /点検項目なし/ : /見出しの指定を確認/)
+  if (button) assert.equal(button.getAttribute("aria-expanded"), "true")
+  assert.equal(f.calls.length, 1)
+})
+
+test("daily usage notice expires independently of the saved inbox reply", async t => {
+  const f = await fixture(t, 1, false, { state: "done", items: { heading: "attention" } }, midnight - 1000)
+  f.state.replyDay = "2026-12-30"
+  for (const label of ["やり直し", "やり直しを送る"]) {
+    const button = [...f.container.querySelectorAll("button")].find(b => b.textContent?.includes(label))
+    assert.ok(button)
+    await act(async () => button.click())
+  }
+  assert.match(f.container.textContent!, /今日の上限/)
+  await f.tick(1000)
+  assert.doesNotMatch(f.container.textContent!, /今日の上限/)
+  assert.match(f.container.textContent!, /やり直しを依頼しました/)
+  assert.equal(f.posts().length, 1)
 })

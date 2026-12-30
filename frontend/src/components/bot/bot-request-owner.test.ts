@@ -1763,3 +1763,26 @@ for (const late of [false,true]) test("利用上限の通知は新規依頼の�
     assert.doesNotMatch(visibleText(ui.container),/今日の上限/)
   } finally {await ui.close()}
 })
+
+test("利用上限の通知と下書きの点検結果は利用者を切り替えると消える", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: midnightJst - 1000 })
+  const row = item("確認", {
+    state: "completed", result_href: "/documents/99", result_available: true, result_title: "前稿",
+    conversation_id: requestId, draft_check: { state: "done", items: { heading: "attention" },
+      usage_limited: true, usage_day: "2026-12-30" },
+  })
+  globalThis.__botTaskHistoryPage = { requests: [row], truncated: false }
+  globalThis.__botHistoryPatch = row
+  const ui = await mount(createElement(BotRequestPanel, { sourceKind: "task", sourceId: "1" }))
+  try {
+    await ui.click("履歴一覧")
+    await act(async () => ui.container.querySelector("li button").click())
+    assert.match(visibleText(ui.container), /今日の上限/)
+    await ui.switchToB()
+    assert.doesNotMatch(ui.container.textContent!, /今日の上限|点検 注意あり|前稿/)
+  } finally {
+    await ui.close()
+    delete globalThis.__botTaskHistoryPage
+    delete globalThis.__botHistoryPatch
+  }
+})

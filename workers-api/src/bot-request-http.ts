@@ -128,7 +128,7 @@ function publicReview(result: ReviewResult) {
     replayed: result.replayed,
     task_update: result.task_update,
     ...(result.task_update === "skipped" ? { task_message: "タスクは開いて確認してください" } : {}),
-    reply: result.reply ? { ...(result.reply.usage_limited ? {usage_limited:true} : {}), id: result.reply.id, request_mode: result.reply.request_mode, due_at: iso(result.reply.due_at) } : null,
+    reply: result.reply ? { ...(result.reply.usage_limited ? {usage_limited:true,usage_day:result.reply.usage_day} : {}), id: result.reply.id, request_mode: result.reply.request_mode, due_at: iso(result.reply.due_at) } : null,
   };
 }
 function reviewError(error: BotReviewError): Response {

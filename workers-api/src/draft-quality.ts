@@ -73,7 +73,8 @@ const version = (alias:string) => `${alias}.xmin::text||':'||to_char(${alias}.up
 // access only. It never grants access to a document by itself.
 function authorized(input:boolean) {
   return `SELECT q.request_id AS id,q.items,q.state,r.user_id::text AS owner_id,
-    (to_jsonb(q)->>'usage_limited_on')::date=(clock_timestamp() AT TIME ZONE 'Asia/Tokyo')::date AS usage_limited${input?`,r.instruction,d.excerpt AS body,parts.passages`:""}
+    CASE WHEN (to_jsonb(q)->>'usage_limited_on')::date=(statement_timestamp() AT TIME ZONE 'Asia/Tokyo')::date
+      THEN to_jsonb(q)->>'usage_limited_on' END AS usage_day${input?`,r.instruction,d.excerpt AS body,parts.passages`:""}
     FROM bot_draft_checks q
     JOIN bot_draft_deliveries counts ON counts.request_id=q.request_id AND counts.delivered_count=q.recorded_count
     JOIN bot_requests r ON r.id=q.request_id AND r.supabase_subject=q.subject AND r.connection_id=q.connection_id
@@ -128,10 +129,10 @@ export async function attachChecks(c:Client, rows:{id:string;result_id?:string|n
   const ids = rows.filter(row=>row.result_id).map(row=>row.id);
   if (!ids.length) return;
   const checks = await optional(c,()=>c.query(authorized(false),[ids]));
-  for (const {id,state,items,usage_limited} of checks?.rows??[]) {
+  for (const {id,state,items,usage_day} of checks?.rows??[]) {
     const row = rows.find(r=>r.id===id);
     // A temporary provider outage must not hide completed rule checks.
-    if (row) row.draft_check = {state:Object.keys(items).length?"done":state,items,...(usage_limited?{usage_limited:true}:{})};
+    if (row) row.draft_check = {state:Object.keys(items).length?"done":state,items,...(usage_day?{usage_limited:true,usage_day}:{})};
   }
 }
 

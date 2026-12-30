@@ -1,6 +1,8 @@
 "use client"
 
-import { usageDeferredNotice, usageNotice } from "../../../../shared/ai-usage.ts"
+import { usageDeferredNotice, type UsageStatus } from "../../../../shared/ai-usage.ts"
+import { tokyoDay } from "../../../../shared/task-line.ts"
+import { DailyLimitNotice } from "@/components/common/DailyLimitNotice"
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { SheetOwner } from "@/components/sheets/SheetOwner"
 import { apiFetchForOwner, readFreshBrowserSessionUserId } from "@/lib/api/client"
@@ -203,7 +205,7 @@ function Settings({ session }: { session: Session }) {
 
 type Source = { kind: "document" | "memo" | "task"; id: string; projectId: string | null }
 type Suggestion = { id: string; title: string; reason: string }
-type Output = { usage_limited?: boolean; usage_deferred?: boolean; items: (string | Suggestion)[]; stamp: string }
+type Output = UsageStatus & { items: (string | Suggestion)[]; stamp: string }
 
 export function AppSummary({ owner, ...source }: Source & { owner?: string }) {
   return (
@@ -242,10 +244,11 @@ export function AssistantResult({
     const n = ++current.current
     setState("loading")
     try {
+      const submittedDay = tokyoDay()
       const result = await request<Output>(payload)
       if (n !== current.current) return
       await check(result.stamp)
-      if (n === current.current) setState(result)
+      if (n === current.current) setState({ ...result, usage_day: result.usage_day ?? submittedDay })
     } catch {
       if (n === current.current) setState("failed")
     }
@@ -300,10 +303,10 @@ export function AssistantResult({
           <p className="text-xs text-text-secondary">
             {summary ? "保存済みの内容から抜粋" : "候補を選ぶとタスクを開きます。状態は変わりません。"}
           </p>
-          {(state.usage_limited || state.usage_deferred) && (
-            <p role="status" className="text-sm text-text-primary">
-              {state.usage_limited ? usageNotice : usageDeferredNotice}
-            </p>
+          {state.usage_limited ? (
+            <DailyLimitNotice day={state.usage_day} className="text-sm text-text-primary" />
+          ) : state.usage_deferred && (
+            <p role="status" className="text-sm text-text-primary">{usageDeferredNotice}</p>
           )}
           {!state.items.length && <p>{summary ? "要約できる内容がありません。" : "対象のタスクがありません。"}</p>}
           {state.items.map((item, i) =>

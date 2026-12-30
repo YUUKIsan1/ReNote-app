@@ -1,5 +1,7 @@
 "use client"
 
+import { useCurrentUsageDay } from "@/components/common/DailyLimitNotice"
+import { tokyoDay } from "../../../../shared/task-line.ts"
 import { DraftCheckBadge } from "@/components/bot/DraftCheckBadge"
 import { correctionNote } from "../../../../shared/draft-quality.ts"
 import { REFERENCE_EDIT_MESSAGE, stripReferenceLines } from "../../../../shared/bot-references.ts"
@@ -15,7 +17,7 @@ import {
 } from "@/lib/bot/inbox"
 import { SectionHeading } from "@/components/dashboard/SectionHeading"
 
-type Toast = { text: string; failed?: boolean } | null
+type Toast = { text: string; failed?: boolean } | { review: BotReviewResponse["review"]; day?: string; failed?: false } | null
 type PendingAcceptance = { timer: ReturnType<typeof setTimeout>; send: () => Promise<BotReviewResponse> }
 
 const latestInbox = (owner: string) => apiFetchForOwner<BotInbox>("/api/v1/bot/inbox", owner, { method: "GET", cache: "no-store" })
@@ -34,6 +36,7 @@ export function BotInboxSection({ initial, now }: { initial?: BotInbox; now?: nu
   const [inbox, setInbox] = useState<BotInbox | null>(initial ?? null)
   const [hidden, setHidden] = useState<Set<string>>(() => new Set())
   const [toast, setToast] = useState<Toast>(null)
+  const showLimit = useCurrentUsageDay(toast && "day" in toast ? toast.day : undefined)
   const [redoId, setRedoId] = useState<string | null>(null)
   const [stale, setStale] = useState(false)
   const redoFor = !stale && inbox?.items.find(item => item.id === redoId)
@@ -231,7 +234,7 @@ export function BotInboxSection({ initial, now }: { initial?: BotInbox; now?: nu
           ? <CircleAlert aria-hidden className="h-5 w-5 shrink-0 text-status-failed" />
           : <CircleCheck aria-hidden className="h-5 w-5 shrink-0 text-brand" />}
         <p role={toast.failed ? "alert" : "status"} aria-atomic="true" className="min-w-0 flex-1 break-words leading-6">
-          {toast.text}
+          {"review" in toast ? reviewResultMessage(toast.review, showLimit) : toast.text}
         </p>
         <button
           type="button"
@@ -244,10 +247,11 @@ export function BotInboxSection({ initial, now }: { initial?: BotInbox; now?: nu
       </div>
     )}
     {redoFor && <RedoSheet key={redoFor.id} item={redoFor} onClose={() => setRedoId(null)} onSubmit={async note => {
-      const result = await send(redoFor, redoBody(note, crypto.randomUUID()))
+      const submittedDay = tokyoDay()
+      const { review } = await send(redoFor, redoBody(note, crypto.randomUUID()))
       hide(redoFor.id, true)
       setRedoId(null)
-      setToast({ text: reviewResultMessage(result.review) })
+      setToast({ review, day: review.reply?.usage_limited ? review.reply.usage_day ?? submittedDay : undefined })
     }} />}
   </>
 }

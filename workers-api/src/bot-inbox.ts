@@ -119,7 +119,7 @@ export const botReviewSchema = z.strictObject({
 export type ReviewResult = {
   request_id: string; decision: "accepted" | "redo"; reviewed_at: Date | string; replayed: boolean;
   task_update: "approved" | "skipped" | "not_applicable" | null;
-  reply: { usage_limited?:true; id: string; request_mode: string; due_at: Date | string | null } | null;
+  reply: { usage_limited?:true; usage_day?:string; id: string; request_mode: string; due_at: Date | string | null } | null;
 };
 
 export function redoInstruction(note: string, parent: string): string {
@@ -253,5 +253,5 @@ async function saveRedoReply(client: Client, session: AuthenticatedSession, user
     ? row.assignee_slot as (typeof ASSIGNEE_SLOTS)[number] : null;
   // A redo reuses the prompt, never the previous request's attachment permissions.
   const saved = await saveOwnerBotRequest(client, { userId, subject: session.subject, usage:options.usage }, input, slot, null, true, canNotify, options.deadlinePolicy);
-  return { ...(saved.usage_limited ? {usage_limited:true as const}:{}), id: saved.id, request_mode: saved.request_mode ?? (overnight ? "overnight" : "deadline"), due_at: saved.due_at ?? null };
+  return { ...(saved.usage_limited ? {usage_limited:true as const, usage_day:saved.usage_day}:{}), id: saved.id, request_mode: saved.request_mode ?? (overnight ? "overnight" : "deadline"), due_at: saved.due_at ?? null };
 }

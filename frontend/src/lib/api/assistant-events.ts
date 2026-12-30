@@ -43,17 +43,31 @@ export function watchAssistant(reset: () => void, refresh: () => void) {
     attributes: true,
     attributeFilter: ["data-lock-covered", "data-lock-away"],
   })
-  const signals = ["pagehide", "pageshow", "popstate"]
+  // A visible tab may receive a resume event without ever leaving the page.
+  // Keep its editor. Hiding, navigation, bfcache and lock changes still reset it.
+  let hidden = document.hidden
+  const visibility = () => {
+    if (hidden === document.hidden) return
+    hidden = document.hidden
+    reset()
+  }
+  const show = (event: PageTransitionEvent) => {
+    if (event.persisted) reset()
+    else visibility()
+  }
+  const signals = ["pagehide", "popstate"]
   window.addEventListener(event, refresh)
   for (const signal of signals) window.addEventListener(signal, reset)
   window.addEventListener("storage", storage)
-  document.addEventListener("visibilitychange", reset)
+  window.addEventListener("pageshow", show)
+  document.addEventListener("visibilitychange", visibility)
   return () => {
     channel?.close()
     observer.disconnect()
     for (const signal of signals) window.removeEventListener(signal, reset)
     window.removeEventListener(event, refresh)
     window.removeEventListener("storage", storage)
-    document.removeEventListener("visibilitychange", reset)
+    window.removeEventListener("pageshow", show)
+    document.removeEventListener("visibilitychange", visibility)
   }
 }

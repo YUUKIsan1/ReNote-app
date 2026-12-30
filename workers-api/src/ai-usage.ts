@@ -324,8 +324,8 @@ export function skipInference(meter?: Meter) {
   return !!(meter?.limited || meter?.busy);
 }
 
-export function limitNotice(meter?: Meter) {
-  if (meter?.limited) return { usage_limited: true as const };
+export function limitNotice(meter?: Pick<Meter, "limited" | "busy" | "day">) {
+  if (meter?.limited) return { usage_limited: true as const, usage_day: meter.day };
   return meter?.busy ? { usage_deferred: true as const } : {};
 }
 
@@ -374,10 +374,5 @@ export async function replayNotice(c: Client, env: UsageEnv | undefined, owner: 
   if (env?.AI_USAGE_ENABLED !== "true") return {};
   const { day } = usageWindow();
   const state = await requestState(c, env, owner, day, limits(env, owner).request);
-  return requestNotice({ ...state, day });
-}
-
-export function requestNotice(state?: Pick<Meter, "limited" | "busy" | "day">) {
-  if (state?.limited) return { usage_limited: true as const, usage_day: state.day };
-  return state?.busy ? { usage_deferred: true as const } : {};
+  return limitNotice({ ...state, day });
 }

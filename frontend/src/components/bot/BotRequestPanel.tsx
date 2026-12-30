@@ -1,7 +1,7 @@
 "use client"
 
 import { tokyoDay } from "../../../../shared/task-line.ts"
-import { usageNotice } from "../../../../shared/ai-usage.ts"
+import { DailyLimitNotice } from "@/components/common/DailyLimitNotice"
 
 import { ActionLabel, RetryLabel } from "@/components/common/ActionFeedback"
 import { useCallback, useContext, useEffect, useId, useRef, useState, type ComponentProps } from "react"
@@ -596,27 +596,6 @@ function BotRequestForm({ referenceSelection, active = true, agentPicker, histor
       setPending(false)
     }
   }
-}
-
-function DailyLimitNotice({ day }: { day: string }) {
-  const [expired, setExpired] = useState(false)
-  // Recheck on any history refresh even when a background tab suspended its timers.
-  const visible = !expired && day === tokyoDay()
-  useEffect(() => {
-    if (!visible) return
-    const expire = () => { if (day !== tokyoDay()) setExpired(true) }
-    const timer = setTimeout(expire, Math.max(0, Date.parse(day + "T15:00:00Z") - Date.now()))
-    window.addEventListener("pageshow", expire)
-    window.addEventListener("focus", expire)
-    document.addEventListener("visibilitychange", expire)
-    return () => {
-      clearTimeout(timer)
-      window.removeEventListener("pageshow", expire)
-      window.removeEventListener("focus", expire)
-      document.removeEventListener("visibilitychange", expire)
-    }
-  }, [day, visible])
-  return visible ? <p role="status" className="text-sm leading-6 text-text-secondary">{usageNotice}</p> : null
 }
 
 // A saved reply closes its form immediately. The owner of the history
