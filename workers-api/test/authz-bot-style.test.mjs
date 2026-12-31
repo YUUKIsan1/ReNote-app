@@ -1080,3 +1080,32 @@ test("owner-only draft and redo retrieve unattached evidence beyond lexical matc
   assert.equal(evidence(next)?.reason,"意味の近さ");
   assert.equal(evidence(next)?.excerpt,text);
 });
+
+test("owner backfill excludes shared projects before the limit and stays idle after processing", {skip:!READY}, async t=>{
+  const f=await semanticFixture(t,{legacy:true});
+  const {c,owner,other,project,env,tickets,inputs,deleted}=f;
+  const shared=await seedProject(c,other.id,"Shared",{memberIds:[owner.id]});
+  for(let i=0;i<32;i++) await seedTask(c,owner.id,{projectId:shared,title:"対象外タスク"});
+  await seedDocument(c,owner.id,{projectId:shared,title:"対象外文書"});
+  await seedMemo(c,owner.id,{projectId:shared,text:"対象外メモ"});
+  await seedTask(c,owner.id,{projectId:project,title:"本人タスク"});
+  await seedDocument(c,owner.id,{projectId:project,title:"本人文書"});
+  await seedMemo(c,owner.id,{text:"未所属メモ"});
+  await c.query(file("add-context-index-production.sql"));
+  env.CONTEXT_SEMANTIC_ENABLED="owner:"+owner.id;
+
+  await f.dispatch();
+  while(tickets.length) await f.processTicket(tickets.shift());
+  for(const text of ["本人タスク","本人文書","未所属メモ"]) assert.ok(inputs.includes(text),text);
+  await f.drain();
+  const jobs=async()=> (await c.query("SELECT revision,state FROM context_index_jobs WHERE owner_id=$1 ORDER BY revision",[owner.id])).rows;
+  const completed=await jobs();
+  assert.ok(completed.length && completed.every(j=>j.state==="ready"));
+  for(let i=0;i<6;i++) {
+    await f.dispatch();
+    assert.equal(tickets.length,0);
+  }
+  assert.deepEqual(await jobs(),completed);
+  assert.equal(deleted.length,0);
+  assert.ok(!inputs.some(text=>text.includes("対象外")));
+});

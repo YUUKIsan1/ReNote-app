@@ -10,6 +10,9 @@ type Ticket = z.infer<typeof ticket>;
 export type ContextBatch = {messages: readonly {body:unknown; ack():void; retry():void}[]};
 const PARTS = 8;
 const MAX_ATTEMPTS = 5;
+// Check before limiting the pilot batch and again when consuming a queued revision.
+const ownedOrUnassigned = `(s.project_id IS NULL OR EXISTS (
+  SELECT 1 FROM projects p WHERE p.id=s.project_id AND p.user_id=s.user_id))`;
 const sources = {
   task: { table:"tasks", allowed:"public.context_task_visible(s.user_id,s.id)",
     text:"s.title, concat_ws(E'\\n',s.objective,s.description) AS body" },
@@ -66,7 +69,7 @@ function backfillOwner(client: Client, owner: string) {
         WHERE s.user_id=$1 AND s.id <= (SELECT until_id FROM context_index_progress WHERE kind=$2)
           AND NOT EXISTS (SELECT FROM context_index_jobs j WHERE j.owner_id=$1 AND j.kind=$2
             AND j.source_id=s.id AND j.action='index')
-          AND ${allowed}
+          AND ${ownedOrUnassigned} AND ${allowed}
         ORDER BY s.id LIMIT $3 FOR SHARE OF s SKIP LOCKED
       ) INSERT INTO context_index_jobs(owner_id,kind,source_id,action)
           SELECT user_id,$2,id,'index' FROM page ON CONFLICT DO NOTHING`, [owner,kind,remaining]);
@@ -249,7 +252,7 @@ async function applyJob(c: Client, env: ContextBindings, job: Job) {
   const source = sources[job.kind];
   const {rows} = await c.query(`SELECT s.xmin::text AS version,${source.text} FROM ${source.table} s
     JOIN users u ON u.id=s.user_id WHERE s.user_id=$1 AND s.id=$2 AND ${source.allowed}
-      AND (s.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.id=s.project_id AND p.user_id=s.user_id))
+      AND ${ownedOrUnassigned}
       AND NOT EXISTS(SELECT 1 FROM withdrawn_users w WHERE w.supabase_id=u.supabase_id)
       AND NOT EXISTS(SELECT 1 FROM withdrawal_storage_cleanups w WHERE w.supabase_id=u.supabase_id)`,[owner_id,source_id]);
   const row = rows[0];
