@@ -3,6 +3,7 @@ import { isIP } from "node:net";
 import { resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import { allowedWebhookTarget, validPilotId } from "../workers-api/src/bot-request-webhook.ts";
 
 class StagingError extends Error {}
 const worker = "renote-api-staging";
@@ -48,7 +49,26 @@ async function readMetadata({ accountId, token }, path, request) {
   throw new StagingError("Staging metadata check failed");
 }
 
+function checkSemanticBindings(config, bindings) {
+  if (config.vars.CONTEXT_SEMANTIC_ENABLED !== "true") return;
+  const fail = () => { throw new StagingError("Staging semantic search bindings differ"); };
+  for (const [name, type, entries, configKey, liveKey] of [
+    ["AI", "ai", [config.ai]],
+    ["VECTORIZE", "vectorize", config.vectorize, "index_name", "index_name"],
+    ["CONTEXT_QUEUE", "queue", config.queues?.producers, "queue", "queue_name"],
+  ]) {
+    const live = bindings.filter(b => b.name === name);
+    const matches = Array.isArray(entries) ? entries.filter(b => b?.binding === name) : [];
+    if (Object.hasOwn(config.vars, name) || matches.length !== 1 || live.length !== 1 || live[0].type !== type) fail();
+    if (configKey) {
+      const resource = matches[0][configKey];
+      if (typeof resource !== "string" || !resource.trim() || resource !== live[0][liveKey]) fail();
+    }
+  }
+}
+
 function checkBindings(config, bindings) {
+  checkSemanticBindings(config, bindings);
   // A duplicate binding must not mask a mismatch when indexed by name.
   for (const key of ["MCP_PUBLIC_ORIGIN", "BOT_OAUTH_ISSUER"]) {
     const matches = bindings.filter(b => b.name === key);
@@ -88,6 +108,7 @@ function checkBindings(config, bindings) {
 // Only these operational switches may come from the running staging Worker.
 // New switches stay subject to the strict comparison until reviewed.
 const releaseFlags = new Set([
+  "MCP_CONTEXT_PACK_ENABLED", "CONTEXT_SEMANTIC_ENABLED",
   "MCP_ENABLED", "MCP_READ_ENABLED", "MCP_WRITE_ENABLED", "MCP_AUDIT_POLICY_APPROVED",
   "MCP_DOCUMENT_READ_ENABLED", "MCP_DOCUMENT_APPEND_ENABLED", "MCP_STYLE_NOTE_ENABLED",
   "MCP_BOT_REQUESTS_ENABLED", "MCP_BOT_REQUEST_CREATE_ENABLED", "MCP_DIAGNOSTICS_ENABLED",
@@ -113,6 +134,41 @@ function retainStagingFlags(vars, bindings) {
   }
 }
 
+// Reconnection grants no implicit access. Keep the operator-approved destination
+// and pilot pair in sync with the running Worker, never an older config snapshot.
+function retainNotificationSettings(vars, bindings) {
+  for (const name of [
+    "BOT_REQUESTS_WEBHOOK_URL", "BOT_REQUESTS_WEBHOOK_KEY",
+    "BOT_REQUESTS_WEBHOOK_ORIGIN", "BOT_REQUESTS_WEBHOOK_PATH",
+    "BOT_REQUESTS_PILOT_SUBJECT", "BOT_REQUESTS_PILOT_CONNECTION_ID",
+  ]) {
+    const matches = bindings.filter(b => b.name === name);
+    const live = matches[0];
+    if (Object.hasOwn(vars, name) && live?.type === "secret_text") {
+      throw new StagingError("Staging secret cannot be replaced with a plain variable");
+    }
+    delete vars[name];
+    if (!live && vars.BOT_REQUESTS_WEBHOOK_ENABLED !== "true") continue;
+    if (matches.length !== 1) throw new StagingError("Incomplete or duplicate staging notification settings");
+    if (live.type === "secret_text") continue;
+    if (name === "BOT_REQUESTS_WEBHOOK_URL" || name === "BOT_REQUESTS_WEBHOOK_KEY"
+        || live.type !== "plain_text" || typeof live.text !== "string" || !live.text.trim()
+        || (name.startsWith("BOT_REQUESTS_PILOT_") && !validPilotId(live.text))) {
+      throw new StagingError("Invalid staging notification setting");
+    }
+    vars[name] = live.text;
+  }
+  // Validate visible components independently. Stand-ins never enter the deployed config.
+  if (!vars.BOT_REQUESTS_WEBHOOK_ORIGIN && !vars.BOT_REQUESTS_WEBHOOK_PATH) return;
+  const origin = vars.BOT_REQUESTS_WEBHOOK_ORIGIN ?? "https://example.invalid";
+  const path = vars.BOT_REQUESTS_WEBHOOK_PATH ?? "/";
+  if (!allowedWebhookTarget({
+    BOT_REQUESTS_WEBHOOK_URL: origin + path,
+    BOT_REQUESTS_WEBHOOK_ORIGIN: origin,
+    BOT_REQUESTS_WEBHOOK_PATH: path,
+  })) throw new StagingError("Invalid staging notification setting");
+}
+
 export async function preflight(raw, credentials, request = fetch, { preserveLiveFlags = false } = {}) {
   let cfg;
   try {
@@ -134,7 +190,10 @@ export async function preflight(raw, credentials, request = fetch, { preserveLiv
   }
   const { bindings } = await readMetadata(credentials, `scripts/${worker}/settings`, request);
   if (!Array.isArray(bindings)) throw new StagingError("Missing staging bindings");
-  if (preserveLiveFlags) retainStagingFlags(cfg.vars, bindings);
+  if (preserveLiveFlags) {
+    retainStagingFlags(cfg.vars, bindings);
+    retainNotificationSettings(cfg.vars, bindings);
+  }
   checkBindings(cfg, bindings);
   return cfg;
 }

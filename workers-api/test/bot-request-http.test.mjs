@@ -719,3 +719,35 @@ test("acceptance rechecks the saved project and locks the still-visible draft be
   assert.equal(result.task_update,"skipped");
   assert.ok(recorded);
 });
+
+test("a reconnected task receives one wake only after explicit pilot rebinding", async t => {
+  const { save, config, input, id, state } = taskRequestFixture(t, "deadline");
+  input.due_at = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  const ready = { ...config };
+  for (const key of Object.keys(config)) if (key.startsWith("BOT_REQUESTS_") && key !== "BOT_REQUESTS_UI_ENABLED") delete config[key];
+  assert.equal((await save()).wake, "unconfigured");
+  assert.ok(state.stored);
+  const retry = () => save(() => new Response(null, { status: 200 }), null, `/${id}/wake`, {});
+  Object.assign(config, ready, { BOT_REQUESTS_PILOT_CONNECTION_ID: crypto.randomUUID() });
+  assert.equal((await retry()).wake, "unconfigured");
+  config.BOT_REQUESTS_PILOT_CONNECTION_ID = state.connection;
+  config.BOT_REQUESTS_PILOT_SUBJECT = crypto.randomUUID();
+  assert.equal((await retry()).wake, "unconfigured");
+  assert.equal(state.sends, 0);
+  config.BOT_REQUESTS_PILOT_SUBJECT = ready.BOT_REQUESTS_PILOT_SUBJECT;
+  assert.equal((await retry()).wake, "accepted");
+  assert.equal((await retry()).wake, "skipped");
+  assert.deepEqual(state.payload, { event: "bot_request.saved" });
+  assert.equal(state.sends, 1);
+});
+
+test("redo notifies the authorized connection once without sending the revision note", async t => {
+  const { save, state } = taskRequestFixture(t, "immediate");
+  const result = await save(() => new Response(null, { status: 200 }), null, `/${crypto.randomUUID()}/review`, {
+    decision: "redo", note: "申込締切を先頭に", client_operation_id: crypto.randomUUID(),
+  });
+  assert.ok(result.review?.reply, JSON.stringify(result.error));
+  assert.equal(state.wake, "accepted");
+  assert.equal(state.sends, 1);
+  assert.deepEqual(state.payload, { event: "bot_request.saved" });
+});
