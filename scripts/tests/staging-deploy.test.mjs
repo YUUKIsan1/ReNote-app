@@ -541,3 +541,24 @@ test("cleanup remains pinned with search off, including a producer-only staging 
   await assert.rejects(check(paused,name,{...partial,triggers:{}}),/bindings differ/);
   await check([flag("false")],"");
 });
+
+for (const mode of ["false", undefined]) {
+  test(`staging rejects template-only context bindings when search is ${mode ?? "unset"}`, async () => {
+    const cfg = candidate();
+    if (mode !== undefined) cfg.vars.CONTEXT_SEMANTIC_ENABLED = mode;
+    const { ai, vectorize, queues } = semanticCandidate();
+    const consumer = { consumers: [{ queue: resourceName }] };
+    for (const preserveLiveFlags of [true, false]) {
+      const check = patch => preflight(JSON.stringify({ ...cfg, ...patch }), creds, metadata([], cfg.vars),
+        { preserveLiveFlags, contextResource: "" });
+      const empty = await check({});
+      assert.equal(empty.vars.CONTEXT_SEMANTIC_ENABLED, mode);
+      for (const patch of [
+        { ai }, { vectorize }, { queues }, { queues: consumer },
+        { ai, vectorize, queues: { ...queues, ...consumer }, triggers: { crons: ["*/2 * * * *"] } },
+      ]) {
+        await assert.rejects(check(patch), { message: "Staging semantic search bindings differ" });
+      }
+    }
+  });
+}

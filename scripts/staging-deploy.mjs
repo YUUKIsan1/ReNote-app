@@ -95,9 +95,10 @@ function checkSemanticBindings(config, bindings, contextResource) {
     throw new StagingError("Staging feature flags differ");
   }
   // Opting out stops indexing, but withdrawal and protection still enqueue deletes.
-  // Only an environment without context resources can omit the dedicated pin.
-  const hasResources = bindings.some(b => ["AI", "VECTORIZE", "CONTEXT_QUEUE"].includes(b.name));
-  if (!contextResource && !hasResources && (unset || mode === "false")) return;
+  // An old template must not silently reintroduce a different deletion target.
+  const hasLiveResources = bindings.some(b => ["AI", "VECTORIZE", "CONTEXT_QUEUE"].includes(b.name));
+  const hasTemplateResources = ["ai", "vectorize", "queues"].some(key => Object.hasOwn(config, key));
+  if (!contextResource && !hasLiveResources && !hasTemplateResources && (unset || mode === "false")) return;
   addContextResources(config, contextResource);
   const fail = () => { throw new StagingError("Staging semantic search bindings differ"); };
   for (const [name, type, entries, configKey, liveKey] of [
