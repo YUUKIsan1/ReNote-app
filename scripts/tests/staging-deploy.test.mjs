@@ -459,3 +459,46 @@ test("manual preflight rejects semantic scope changes even with matching resourc
   }
   await assert.rejects(check("owner:08",[flag("owner:08")]), /Staging feature flags differ/);
 });
+
+test("staging pins the context resources independently of the old template", async () => {
+  const resource = "fixture-context";
+  const settings = [
+    {name:"CONTEXT_SEMANTIC_ENABLED",type:"plain_text",text:"owner:42"},
+    {name:"AI",type:"ai"}, {name:"VECTORIZE",type:"vectorize",index_name:resource},
+    {name:"CONTEXT_QUEUE",type:"queue",queue_name:resource},
+  ];
+  const apply = (cfg,live=settings,name=resource) => preflight(JSON.stringify(cfg),creds,metadata(live),
+    {preserveLiveFlags:true,contextResource:name});
+  const cfg = candidate();
+  cfg.triggers = {crons:["*/5 * * * *","5 18 * * *"]};
+  const result = await apply(cfg);
+  assert.equal(result.vars.CONTEXT_SEMANTIC_ENABLED,"owner:42");
+  assert.deepEqual(result.ai,{binding:"AI"});
+  assert.deepEqual(result.vectorize,[{binding:"VECTORIZE",index_name:resource}]);
+  assert.deepEqual(result.queues.producers,[{binding:"CONTEXT_QUEUE",queue:resource}]);
+  assert.deepEqual(result.queues.consumers,[{queue:resource,max_batch_size:1,max_batch_timeout:5,max_retries:3,retry_delay:0}]);
+  assert.deepEqual(result.triggers.crons,[...cfg.triggers.crons,"*/2 * * * *"]);
+  assert.deepEqual(await apply(result),result);
+  for (const change of [
+    x=>x.queues.producers[0].queue="other",
+    x=>x.queues.consumers[0].queue="other",
+    x=>x.queues.consumers[0].max_batch_size=5,
+    x=>x.queues.consumers[0].dead_letter_queue="other",
+    x=>x.vectorize[0].index_name="other",
+    x=>x.ai.binding="other",
+    x=>x.vars.CONTEXT_QUEUE="other",
+  ]) {
+    const conflict=structuredClone(result);
+    change(conflict);
+    await assert.rejects(apply(conflict),/Staging semantic search bindings differ/);
+  }
+  await assert.rejects(apply(cfg,settings.slice(0,-1)),/bindings differ/);
+  await assert.rejects(apply(cfg,settings,"another"),/bindings differ/);
+  await assert.rejects(apply(cfg,settings,"bad/name"),/bindings differ/);
+  await assert.rejects(apply(cfg,settings.slice(1)),/bindings differ/);
+  const paused=await apply(cfg,[{...settings[0],text:"false"},...settings.slice(1)]);
+  assert.equal(paused.vars.CONTEXT_SEMANTIC_ENABLED,"false");
+  await assert.rejects(apply(cfg,[{...settings[0],text:"false"},...settings.slice(1,-1)]),/bindings differ/);
+  assert.equal(deploy.steps.find(step=>step.env?.STAGING_WRANGLER_CONFIG).env.STAGING_CONTEXT_RESOURCE,
+    "${{ secrets.STAGING_CONTEXT_RESOURCE }}");
+});

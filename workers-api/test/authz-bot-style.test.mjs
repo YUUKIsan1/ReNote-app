@@ -1109,3 +1109,55 @@ test("owner backfill excludes shared projects before the limit and stays idle af
   assert.equal(deleted.length,0);
   assert.ok(!inputs.some(text=>text.includes("対象外")));
 });
+
+test("automatic context skips untouched unaccepted drafts from other tasks before limiting results", {skip:!READY}, async t=>{
+  const f=await semanticFixture(t);
+  const {c,owner,project}=f;
+  const other=await seedTask(c,owner.id,{projectId:project,title:"別件"});
+  const request=await f.create(other,{});
+  const unrelated=await completeDraft({...f,task:other},request.id,"宿泊 旅費 別件");
+  const editRequest=await f.create(other,{});
+  const edited=await completeDraft({...f,task:other},editRequest.id,"別の下書き");
+  await c.query("UPDATE documents SET excerpt='旅費の編集済み資料' WHERE id=$1",[edited]);
+  const memo=await seedMemo(c,owner.id,{projectId:project,text:"宿泊の上限は一泊8300円"});
+  await f.drain();
+  const has=(pack,id)=>pack.items.some(i=>i.id===id && i.kind==="document");
+  const attached=await f.create(f.task,{reference_document_ids:[unrelated]});
+  assert.ok(has(await f.read({bot_request_id:attached.id}),unrelated));
+  await completeDraft(f,attached.id,"元のタスクの原稿");
+  const initial=await f.create(f.task,{instruction:"旅費の精算"});
+  const input={bot_request_id:initial.id};
+  const pack=await f.read(input);
+  assert.equal(has(pack,unrelated),false);
+  assert.ok(has(pack,edited));
+  assert.ok((await f.read({...input,limit:3})).items.some(i=>i.id===memo && i.kind==="memo"));
+  assert.ok((await f.read({scope:{task_id:other}})).items.some(i=>i.id===unrelated && i.kind==="draft"));
+  await f.as(()=>reviewBrowserBotRequest(c,f.session,request.id,
+    {decision:"accepted",client_operation_id:crypto.randomUUID()},{overnight:false,canNotify:()=>false}));
+  assert.ok(has(await f.read(input),unrelated));
+});
+
+test("automatic context keeps the best eligible weak paraphrase without single-character noise", {skip:!READY},async t=>{
+  const f=await semanticFixture(t);
+  const {c,owner,project,env}=f;
+  const outside=await seedProject(c,owner.id,"別のプロジェクト");
+  await seedMemo(c,owner.id,{projectId:outside,text:"検索対象外"});
+  await seedMemo(c,owner.id,{projectId:project,text:"参加者に送付"});
+  await seedMemo(c,owner.id,{projectId:project,text:"製本体験"});
+  await seedMemo(c,owner.id,{projectId:project,text:"会場案内"});
+  await seedMemo(c,owner.id,{projectId:project,text:"領収証は経理へ"});
+  await seedMemo(c,owner.id,{projectId:project,text:"精算の期限"});
+  const scores=new Map([["検索対象外",0.99],["製本体験",0.47],["会場案内",0.49],["領収証は経理へ",0.57]]);
+  env.AI.run=async (_, {text})=>({data:text.map(s=>Array(1024).fill(scores.get(s)??0.1))});
+  await f.drain();
+  const req=await f.create(f.task,{instruction:"ホテル代の精算、レシートの送り先"});
+  const input={bot_request_id:req.id};
+  const excerpts=async(opts)=> (await f.read(input,opts)).items.filter(i=>i.kind==="memo").map(i=>i.excerpt);
+  assert.deepEqual(await excerpts(env),["領収証は経理へ","精算の期限"]);
+  assert.deepEqual(await excerpts({}),["精算の期限"]);
+  const query=env.VECTORIZE.query;
+  env.VECTORIZE.query=async()=>({matches:(await query()).matches.map(m=>
+    ({...m,score:m.score===0.57 ? 0.8 : m.score===0.49 ? 0.6 : m.score}))});
+  assert.deepEqual(await excerpts(env),["領収証は経理へ","会場案内","精算の期限"]);
+  assert.ok((await f.read({scope:{task_id:f.task},query:"送"},{})).items.some(i=>i.excerpt==="参加者に送付"));
+});

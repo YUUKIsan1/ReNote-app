@@ -1,4 +1,5 @@
 import { readFileSync, writeFileSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import { isIP } from "node:net";
 import { resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
@@ -55,7 +56,31 @@ function validFlag(name, value) {
     || (name === "CONTEXT_SEMANTIC_ENABLED" && semanticOwner(value) !== null);
 }
 
-function checkSemanticBindings(config, bindings) {
+// The protected staging environment pins the index and queue independently
+// of live metadata. Never learn a new destination from a binding on deploy.
+function addContextResources(cfg, resource) {
+  const fail = () => { throw new StagingError("Staging semantic search bindings differ"); };
+  if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(resource) || !cfg.vars.CONTEXT_SEMANTIC_ENABLED) fail();
+  const expected = {
+    ai: { binding: "AI" },
+    vectorize: [{ binding: "VECTORIZE", index_name: resource }],
+    queues: {
+      producers: [{ binding: "CONTEXT_QUEUE", queue: resource }],
+      consumers: [{ queue: resource, max_batch_size: 1, max_batch_timeout: 5, max_retries: 3, retry_delay: 0 }],
+    },
+  };
+  // This staging Worker has a single queue. Do not silently drop extra consumers
+  // or change the delivery policy of an existing one.
+  for (const [key, value] of Object.entries(expected)) {
+    if (Object.hasOwn(cfg, key) && !isDeepStrictEqual(cfg[key], value)) fail();
+    cfg[key] = value;
+  }
+  const crons = cfg.triggers?.crons;
+  if (!Array.isArray(crons)) fail();
+  if (!crons.includes("*/2 * * * *")) crons.push("*/2 * * * *");
+}
+
+function checkSemanticBindings(config, bindings, pinned) {
   const flag = "CONTEXT_SEMANTIC_ENABLED";
   const flags = bindings.filter(b => b.name === flag);
   const mode = config.vars[flag];
@@ -65,7 +90,7 @@ function checkSemanticBindings(config, bindings) {
       || !validFlag(flag, mode) || flags[0].text !== mode) {
     throw new StagingError("Staging feature flags differ");
   }
-  if (mode === "false") return;
+  if (mode === "false" && !pinned) return;
   const fail = () => { throw new StagingError("Staging semantic search bindings differ"); };
   for (const [name, type, entries, configKey, liveKey] of [
     ["AI", "ai", [config.ai]],
@@ -82,8 +107,8 @@ function checkSemanticBindings(config, bindings) {
   }
 }
 
-function checkBindings(config, bindings) {
-  checkSemanticBindings(config, bindings);
+function checkBindings(config, bindings, pinned) {
+  checkSemanticBindings(config, bindings, pinned);
   // A duplicate binding must not mask a mismatch when indexed by name.
   for (const key of ["MCP_PUBLIC_ORIGIN", "BOT_OAUTH_ISSUER"]) {
     const matches = bindings.filter(b => b.name === key);
@@ -184,7 +209,7 @@ function retainNotificationSettings(vars, bindings) {
   })) throw new StagingError("Invalid staging notification setting");
 }
 
-export async function preflight(raw, credentials, request = fetch, { preserveLiveFlags = false } = {}) {
+export async function preflight(raw, credentials, request = fetch, { preserveLiveFlags = false, contextResource = "" } = {}) {
   let cfg;
   try {
     cfg = JSON.parse(raw);
@@ -209,7 +234,8 @@ export async function preflight(raw, credentials, request = fetch, { preserveLiv
     retainStagingFlags(cfg.vars, bindings);
     retainNotificationSettings(cfg.vars, bindings);
   }
-  checkBindings(cfg, bindings);
+  if (contextResource) addContextResources(cfg, contextResource);
+  checkBindings(cfg, bindings, !!contextResource);
   return cfg;
 }
 
@@ -237,7 +263,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       }
       const cfg = await preflight(env.STAGING_WRANGLER_CONFIG, {
         accountId: env.CLOUDFLARE_ACCOUNT_ID, token: env.CLOUDFLARE_API_TOKEN,
-      }, fetch, { preserveLiveFlags: process.argv[3] === "--preserve-live-flags" });
+      }, fetch, { preserveLiveFlags: process.argv[3] === "--preserve-live-flags", contextResource: env.STAGING_CONTEXT_RESOURCE });
       writeFileSync(env.STAGING_CONFIG_PATH, JSON.stringify(cfg), { mode: 0o600, flag: "wx" });
     } else if (process.argv[2] === "health") {
       await checkHealth(JSON.parse(readFileSync(env.STAGING_CONFIG_PATH, "utf8")).vars.MCP_PUBLIC_ORIGIN);

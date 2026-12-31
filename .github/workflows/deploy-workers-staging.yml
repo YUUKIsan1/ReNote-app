@@ -52,6 +52,7 @@ jobs:
       - name: Validate live staging settings and prepare isolated config
         env:
           STAGING_DEPLOY_PAUSED: ${{ vars.STAGING_DEPLOY_PAUSED }}
+          STAGING_CONTEXT_RESOURCE: ${{ secrets.STAGING_CONTEXT_RESOURCE }}
           STAGING_WRANGLER_CONFIG: ${{ secrets.STAGING_WRANGLER_CONFIG }}
           STAGING_CONFIG_PATH: ${{ runner.temp }}/wrangler-staging.json
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

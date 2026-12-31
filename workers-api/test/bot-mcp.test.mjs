@@ -790,6 +790,7 @@ test("draft guidance checks reference limits before style and verifies unchanged
   }
   for (const text of [instructions, describe("create_document_draft")]) {
     assert.match(text, /保存前.*必須条件.*日時.*手順.*文字数/);
+    assert.match(text, /初稿.*同じ事実.*一度.*明示.*繰り返し/);
     assert.match(text, /やり直し.*明示.*変更.*元依頼.*維持/);
     assert.match(text, /短縮.*前稿.*文字数.*短く/);
     assert.match(text, /元依頼.*操作.*順番.*前稿.*復元/);
