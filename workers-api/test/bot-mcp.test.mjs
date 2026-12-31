@@ -804,6 +804,29 @@ test("draft guidance checks reference limits before style and verifies unchanged
   assert.equal(f.calls.length, 0);
 });
 
+test("draft guidance states each unknown once and gathers unconfirmed points in both delivery locations", async () => {
+  const f = workflowFixture(["documents:read", "bot_requests:read", "documents:draft:create"]);
+  const { instructions, tools } = await discover(f);
+  const draft = tools.find(tool => tool.name === "create_document_draft");
+  // Evidence can be missing on a first draft or on a redo, so both are covered.
+  const clauses = [
+    /初稿でも修正稿でも.*同じ不明点・確認できない事項.*言い換えや別の見出し.*下書き全体で一度だけ/,
+    /資料が不足.*依頼された事項のうち確認できないもの.*一つの文または一つの確認事項にまとめる/,
+    /根拠がないこと自体.*本文やまとめの各所で繰り返さず/,
+    /依頼されていない不明点を追加しない/,
+    /依頼者が明示した繰り返しや指定の形式・必須手順は残す/,
+    /保存前に下書き全体を読み直し、重複があればまとめる/,
+  ];
+  for (const text of [instructions, draft.description]) {
+    for (const clause of clauses) assert.match(text, clause);
+    // Shortening removes duplicated wording; it never asks to restate an unknown.
+    assert.doesNotMatch(text, /不明点.*(繰り返す|再度|それぞれ述べ)/);
+    assert.match(text, /短縮.*敬語.*重複.*短く/);
+  }
+  assert.equal(instructions.split("同じ不明点・確認できない事項").length - 1, 1);
+  assert.equal(f.calls.length, 0);
+});
+
 test("task, resume and context reads respect reference limits without document access", async () => {
   for (const scope of ["tasks:read", "resume:read", "context:read"]) {
     const f = workflowFixture(["bot_requests:read", scope]);
