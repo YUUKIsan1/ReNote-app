@@ -313,3 +313,44 @@ test("the staging workflow writes the reconciled file privately and fails closed
     }
   }
 });
+
+const wakeSettings = [
+  { name: "BOT_REQUESTS_WEBHOOK_ENABLED", type: "plain_text", text: "true" },
+  { name: "BOT_REQUESTS_WEBHOOK_URL", type: "secret_text" },
+  { name: "BOT_REQUESTS_WEBHOOK_KEY", type: "secret_text" },
+  { name: "BOT_REQUESTS_WEBHOOK_ORIGIN", type: "plain_text", text: "https://routine.example" },
+  { name: "BOT_REQUESTS_WEBHOOK_PATH", type: "plain_text", text: "/staging" },
+  { name: "BOT_REQUESTS_PILOT_SUBJECT", type: "secret_text" },
+  { name: "BOT_REQUESTS_PILOT_CONNECTION_ID", type: "plain_text", text: "22222222-2222-4222-8222-222222222222" },
+];
+
+test("release keeps current context settings and the explicitly rebound staging connection", async () => {
+  const cfg = candidate();
+  cfg.vars.BOT_REQUESTS_PILOT_CONNECTION_ID = "obsolete";
+  cfg.vars.CONTEXT_SEMANTIC_ENABLED = "true";
+  const live = [...wakeSettings,
+    { name: "MCP_CONTEXT_PACK_ENABLED", type: "plain_text", text: "true" },
+    { name: "CONTEXT_SEMANTIC_ENABLED", type: "plain_text", text: "false" },
+  ];
+  const { vars } = await release(cfg, metadata(live));
+  for (const { name, text } of live) assert.equal(vars[name], text, name);
+  const fresh = await release(cfg, metadata());
+  assert.equal(fresh.vars.BOT_REQUESTS_PILOT_CONNECTION_ID, undefined);
+  assert.equal(fresh.vars.CONTEXT_SEMANTIC_ENABLED, undefined);
+});
+
+test("enabled wake requires all bindings and secret destination and key, without revealing values", async () => {
+  for (const item of wakeSettings.slice(1)) {
+    const rest = wakeSettings.filter(b => b !== item);
+    for (const bindings of [rest, [...wakeSettings, item], [...rest, { ...item, type: "json" }]]) {
+      await assert.rejects(release(candidate(), metadata(bindings)), /staging notification/);
+    }
+  }
+  for (const key of ["BOT_REQUESTS_WEBHOOK_URL", "BOT_REQUESTS_WEBHOOK_KEY"]) {
+    const live = wakeSettings.map(b => b.name === key ? { ...b, type: "plain_text", text: "fixture-private" } : b);
+    await assert.rejects(release(candidate(), metadata(live)), e => !e.message.includes("fixture-private"));
+  }
+  const secrets = wakeSettings.map(b => b.name.endsWith("_ENABLED") ? b : { name: b.name, type: "secret_text" });
+  const { vars } = await release(candidate(), metadata(secrets));
+  assert.deepEqual(vars, { ...candidate().vars, BOT_REQUESTS_WEBHOOK_ENABLED: "true" });
+});

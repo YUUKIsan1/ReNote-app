@@ -88,6 +88,7 @@ function checkBindings(config, bindings) {
 // Only these operational switches may come from the running staging Worker.
 // New switches stay subject to the strict comparison until reviewed.
 const releaseFlags = new Set([
+  "MCP_CONTEXT_PACK_ENABLED", "CONTEXT_SEMANTIC_ENABLED",
   "MCP_ENABLED", "MCP_READ_ENABLED", "MCP_WRITE_ENABLED", "MCP_AUDIT_POLICY_APPROVED",
   "MCP_DOCUMENT_READ_ENABLED", "MCP_DOCUMENT_APPEND_ENABLED", "MCP_STYLE_NOTE_ENABLED",
   "MCP_BOT_REQUESTS_ENABLED", "MCP_BOT_REQUEST_CREATE_ENABLED", "MCP_DIAGNOSTICS_ENABLED",
@@ -113,6 +114,31 @@ function retainStagingFlags(vars, bindings) {
   }
 }
 
+// Reconnection grants no implicit access. Keep the operator-approved destination
+// and pilot pair in sync with the running Worker, never an older config snapshot.
+function retainNotificationSettings(vars, bindings) {
+  for (const name of [
+    "BOT_REQUESTS_WEBHOOK_URL", "BOT_REQUESTS_WEBHOOK_KEY",
+    "BOT_REQUESTS_WEBHOOK_ORIGIN", "BOT_REQUESTS_WEBHOOK_PATH",
+    "BOT_REQUESTS_PILOT_SUBJECT", "BOT_REQUESTS_PILOT_CONNECTION_ID",
+  ]) {
+    const matches = bindings.filter(b => b.name === name);
+    const live = matches[0];
+    if (Object.hasOwn(vars, name) && live?.type === "secret_text") {
+      throw new StagingError("Staging secret cannot be replaced with a plain variable");
+    }
+    delete vars[name];
+    if (!live && vars.BOT_REQUESTS_WEBHOOK_ENABLED !== "true") continue;
+    if (matches.length !== 1) throw new StagingError("Incomplete or duplicate staging notification settings");
+    if (live.type === "secret_text") continue;
+    if (name === "BOT_REQUESTS_WEBHOOK_URL" || name === "BOT_REQUESTS_WEBHOOK_KEY"
+        || live.type !== "plain_text" || typeof live.text !== "string" || !live.text.trim()) {
+      throw new StagingError("Invalid staging notification setting");
+    }
+    vars[name] = live.text;
+  }
+}
+
 export async function preflight(raw, credentials, request = fetch, { preserveLiveFlags = false } = {}) {
   let cfg;
   try {
@@ -134,7 +160,10 @@ export async function preflight(raw, credentials, request = fetch, { preserveLiv
   }
   const { bindings } = await readMetadata(credentials, `scripts/${worker}/settings`, request);
   if (!Array.isArray(bindings)) throw new StagingError("Missing staging bindings");
-  if (preserveLiveFlags) retainStagingFlags(cfg.vars, bindings);
+  if (preserveLiveFlags) {
+    retainStagingFlags(cfg.vars, bindings);
+    retainNotificationSettings(cfg.vars, bindings);
+  }
   checkBindings(cfg, bindings);
   return cfg;
 }
