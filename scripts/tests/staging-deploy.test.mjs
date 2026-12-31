@@ -425,3 +425,37 @@ test("validate each visible notification field even when its counterpart is secr
     }
   }
 });
+
+test("a single semantic owner survives releases without widening access or skipping binding checks", async () => {
+  const settings = (text, items = semanticBindings) => metadata([
+    { name: "CONTEXT_SEMANTIC_ENABLED", type: "plain_text", text }, ...items,
+  ]);
+  const cfg = semanticCandidate();
+  cfg.vars.CONTEXT_SEMANTIC_ENABLED = "true";
+  const value = "owner:9223372036854775807";
+  assert.equal((await release(cfg, settings(value))).vars.CONTEXT_SEMANTIC_ENABLED, value);
+  await assert.rejects(release(cfg, settings(value, [])), {message:"Staging semantic search bindings differ"});
+  for (const invalid of ["owner:0","owner:01","owner:9223372036854775808","owner:8,9","owner:8 "]) {
+    await assert.rejects(release(cfg, settings(invalid)), /Invalid or duplicate staging feature flag/);
+  }
+});
+
+test("manual preflight rejects semantic scope changes even with matching resources", async () => {
+  const flag = text => ({name:"CONTEXT_SEMANTIC_ENABLED", type:"plain_text", text});
+  const check = (mode, live) => {
+    const cfg = semanticCandidate();
+    if (mode === undefined) delete cfg.vars.CONTEXT_SEMANTIC_ENABLED;
+    else cfg.vars.CONTEXT_SEMANTIC_ENABLED = mode;
+    return preflight(JSON.stringify(cfg), creds, metadata([...live, ...semanticBindings]));
+  };
+  const pilot = flag("owner:8");
+  await check(pilot.text, [pilot]);
+  await check("true", [flag("true")]);
+  for (const mode of ["true", "owner:9", "false", undefined, "owner:08"]) {
+    await assert.rejects(check(mode,[pilot]), /Staging feature flags differ/);
+  }
+  for (const live of [[], [flag("true")], [flag("false")], [pilot,pilot], [{...pilot,type:"secret_text"}]]) {
+    await assert.rejects(check(pilot.text,live), /Staging feature flags differ/);
+  }
+  await assert.rejects(check("owner:08",[flag("owner:08")]), /Staging feature flags differ/);
+});

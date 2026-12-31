@@ -5,9 +5,21 @@ const DIMENSIONS = 1024;
 const TOP_K = 64;
 export type Match = {revision: string; part: number; score: number};
 export type ContextBindings = Pick<Env,"CONTEXT_SEMANTIC_ENABLED"|"VECTORIZE"|"AI"|"CONTEXT_QUEUE">;
-export function enabled(env: ContextBindings) {
-  return env.CONTEXT_SEMANTIC_ENABLED === "true" && !!env.AI?.run && !!env.VECTORIZE?.query
-    && !!env.VECTORIZE.upsert && !!env.VECTORIZE.deleteByIds && !!env.VECTORIZE.getByIds && !!env.CONTEXT_QUEUE?.send;
+// One atomic flag: dropping a separate owner setting must never turn a pilot into global indexing.
+export function semanticOwner(value: unknown): string | null {
+  const id = typeof value === "string" && /^owner:([1-9][0-9]{0,18})$/.exec(value)?.[1];
+  return id && BigInt(id) <= 9223372036854775807n ? id : null;
+}
+
+export function indexingScope(env: ContextBindings) {
+  if (!env.AI?.run || !env.VECTORIZE?.query || !env.VECTORIZE.upsert || !env.VECTORIZE.deleteByIds
+    || !env.VECTORIZE.getByIds || !env.CONTEXT_QUEUE?.send) return null;
+  return env.CONTEXT_SEMANTIC_ENABLED === "true" ? "all" : semanticOwner(env.CONTEXT_SEMANTIC_ENABLED);
+}
+
+export function enabled(env: ContextBindings, owner: string) {
+  const scope = indexingScope(env);
+  return scope !== null && (scope === "all" || scope === owner);
 }
 
 export const namespace = (owner: string) => "owner-" + owner;
@@ -62,7 +74,7 @@ export async function bounded<T>(fn: () => Promise<T>, ms: number): Promise<T> {
 }
 
 export async function findSimilar(env: ContextBindings, owner: string, query: string): Promise<Match[]> {
-  if (!enabled(env) || !query.trim()) return [];
+  if (!enabled(env, owner) || !query.trim()) return [];
   try {
     const [vector] = await bounded(() => embed(env.AI!, [Array.from(query).slice(0,640).join("")]), 1200);
     const result = await bounded(() => env.VECTORIZE!.query(vector,{

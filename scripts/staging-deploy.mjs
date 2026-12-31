@@ -3,6 +3,7 @@ import { isIP } from "node:net";
 import { resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import { semanticOwner } from "../workers-api/src/context-embeddings.ts";
 import { allowedWebhookTarget, validPilotId } from "../workers-api/src/bot-request-webhook.ts";
 
 class StagingError extends Error {}
@@ -49,8 +50,22 @@ async function readMetadata({ accountId, token }, path, request) {
   throw new StagingError("Staging metadata check failed");
 }
 
+function validFlag(name, value) {
+  return value === "true" || value === "false"
+    || (name === "CONTEXT_SEMANTIC_ENABLED" && semanticOwner(value) !== null);
+}
+
 function checkSemanticBindings(config, bindings) {
-  if (config.vars.CONTEXT_SEMANTIC_ENABLED !== "true") return;
+  const flag = "CONTEXT_SEMANTIC_ENABLED";
+  const flags = bindings.filter(b => b.name === flag);
+  const mode = config.vars[flag];
+  // Manual preflight must enforce the same scope even when live flags are not copied.
+  if (!flags.length && mode === undefined) return;
+  if (flags.length !== 1 || flags[0].type !== "plain_text"
+      || !validFlag(flag, mode) || flags[0].text !== mode) {
+    throw new StagingError("Staging feature flags differ");
+  }
+  if (mode === "false") return;
   const fail = () => { throw new StagingError("Staging semantic search bindings differ"); };
   for (const [name, type, entries, configKey, liveKey] of [
     ["AI", "ai", [config.ai]],
@@ -121,7 +136,7 @@ function retainStagingFlags(vars, bindings) {
   const flags = new Map();
   for (const binding of bindings) {
     if (!releaseFlags.has(binding.name)) continue;
-    if (flags.has(binding.name) || binding.type !== "plain_text" || !["true", "false"].includes(binding.text)) {
+    if (flags.has(binding.name) || binding.type !== "plain_text" || !validFlag(binding.name, binding.text)) {
       throw new StagingError("Invalid or duplicate staging feature flag");
     }
     flags.set(binding.name, binding.text);
