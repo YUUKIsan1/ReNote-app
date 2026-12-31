@@ -2,7 +2,7 @@ import { splitOvernightInstruction } from "../../shared/bot-overnight.ts";
 import { inspectReferenceLines, stripReferenceLines } from "../../shared/bot-references.ts";
 import type { PoolClient } from "pg";
 import { z } from "zod";
-import { findSimilar, type ContextBindings } from "./context-embeddings.ts";
+import { lookupSimilar, type ContextBindings, type SemanticLookup } from "./context-embeddings.ts";
 import { AuthenticationError } from "./auth.ts";
 import { BotRequestError, browser, recordDeliveredSources } from "./bot-requests.ts";
 import { documentSearchBody, memoSearchBody, searchPattern } from "./search.ts";
@@ -227,6 +227,65 @@ function search(installed: boolean, hybrid: boolean, automatic: boolean, version
       ${installed ? "AND (a.document_id IS NULL OR public.context_document_visible($1,a.document_id)) AND (a.task_id IS NULL OR public.context_task_visible($1,a.task_id))" : ""}`;
 }
 
+
+type IndexCounts = {not_ready: number; failed: number; stale_revision: number; unindexed: number};
+// Counts only. Sources follow the same visibility rules as indexing, and the
+// project is the one already resolved for this pack. Nothing here is returned.
+async function indexCounts(client: Client, owner: string, project: string): Promise<IndexCounts | null> {
+  let saved = false;
+  try {
+    await client.query("SAVEPOINT context_search_log");
+    saved = true;
+    const { rows } = await client.query(`WITH src AS (
+        SELECT 'task' AS kind, s.id, s.xmin::text AS version FROM tasks s
+          WHERE s.user_id=$1 AND s.project_id=$2::bigint AND public.context_task_visible(s.user_id,s.id)
+        UNION ALL
+        SELECT 'document', s.id, s.xmin::text FROM documents s
+          WHERE s.user_id=$1 AND s.project_id=$2::bigint AND public.context_document_visible(s.user_id,s.id)
+        UNION ALL
+        SELECT 'memo', s.id, s.xmin::text FROM memos s
+          WHERE s.user_id=$1 AND s.project_id=$2::bigint AND NOT s.protection_enabled
+      ), jobs AS (
+        SELECT kind, source_id, state, source_version FROM context_index_jobs WHERE owner_id=$1 AND action='index'
+      )
+      SELECT count(*) FILTER (WHERE j.state='pending')::int AS not_ready,
+        count(*) FILTER (WHERE j.state='failed')::int AS failed,
+        count(*) FILTER (WHERE j.state='ready' AND j.source_version IS DISTINCT FROM src.version)::int AS stale_revision,
+        count(*) FILTER (WHERE j.source_id IS NULL)::int AS unindexed
+      FROM src LEFT JOIN jobs j ON j.kind=src.kind AND j.source_id=src.id`, [owner, project]);
+    await client.query("RELEASE SAVEPOINT context_search_log");
+    return rows[0] as IndexCounts;
+  } catch {
+    // Diagnostics never fail the pack; undo only this statement.
+    if (saved) await client.query("ROLLBACK TO SAVEPOINT context_search_log").catch(() => {});
+    return null;
+  }
+}
+
+async function logSemanticSearch(client: Client, owner: string, lookup: SemanticLookup,
+  hits: {reason?: string}[], pack: ReturnType<typeof buildContextPack>, project: string | null) {
+  try {
+    // Unassigned sources do not belong to a shared project.
+    const index = project != null && lookup.status !== "not_installed" ? await indexCounts(client, owner, project) : null;
+    const delivered = [...pack.items, ...(pack.previous_draft ? [pack.previous_draft] : [])];
+    console.info(JSON.stringify({
+      event: "context_search",
+      semantic_status: lookup.status,
+      embedding_ms: lookup.embedding_ms,
+      vectorize_ms: lookup.vectorize_ms,
+      vector_rows: lookup.vector_rows,
+      matched_revisions: lookup.matched_revisions,
+      semantic_candidates: hits.filter(h => h.reason === "意味の近さ").length,
+      semantic_items: delivered.filter(i => i.reason === "意味の近さ").length,
+      items: delivered.length,
+      index_not_ready: index?.not_ready ?? null,
+      index_failed: index?.failed ?? null,
+      index_stale_revision: index?.stale_revision ?? null,
+      index_unindexed: index?.unindexed ?? null,
+    }));
+  } catch { /* Diagnostics must not change the pack. */ }
+}
+
 async function readPack(client: Client, owner: string, subject: string, connection: string | null, input: Input,
   style: boolean, env: ContextBindings, expiresAt?: number) {
   const args = [owner, input.bot_request_id ?? null, subject, connection, input.scope?.task_id ?? null, input.scope?.project_id ?? null];
@@ -247,7 +306,9 @@ async function readPack(client: Client, owner: string, subject: string, connecti
   // embedding query and explicit searches, but avoid incidental substring hits.
   const longer = words.filter(word => [...word].length > 1);
   const terms = input.bot_request_id && longer.length ? longer : words;
-  const matches = installed ? await findSimilar(env,owner,input.query ?? words.join(" ")) : [];
+  const lookup: SemanticLookup = installed ? await lookupSimilar(env,owner,input.query ?? words.join(" "))
+    : {status:"not_installed", matches:[], embedding_ms:null, vectorize_ms:null, vector_rows:null, matched_revisions:0};
+  const matches = lookup.matches;
   const params = [...args, style && input.include_style, terms.map(searchPattern), input.limit + 1, terms,
     source.source_version, source.request_version];
   const sql = search(installed, matches.length > 0, !!input.bot_request_id, source.draft_versions === true);
@@ -264,6 +325,7 @@ async function readPack(client: Client, owner: string, subject: string, connecti
       kind:s.kind==="draft" || s.kind==="style_note" ? "document" : s.kind,
     })));
   }
+  await logSemanticSearch(client, owner, lookup, rows.filter(r => r.id), pack, current.project_id);
   return {
     ...pack,
     request: current.request_id ? { id: current.request_id, operation: current.operation } : null,
