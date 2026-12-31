@@ -1,3 +1,4 @@
+import { attachChecks, recordCheck } from "./draft-quality.ts";
 import { botVisibility } from "./bot-visibility.ts";
 import { inspectReferenceLines } from "../../shared/bot-references.ts";
 import { recordDocumentRevision } from "./document-revisions.ts";
@@ -97,6 +98,7 @@ export class LinkedRequestIdMismatch extends BotWriteError {
   }
 }
 const STAMP = `'YYYY-MM-DD"T"HH24:MI:SS.US'`;
+const checkHint = '保存しました。点検後にlist_bot_requestsでview="completed"を指定し、同じ依頼のdraft_checkを確認できます。未点検の項目は問題なしと判断しないでください。';
 const VERSION = (alias: string) =>
   `${alias}.xmin::text || ':' || to_char(${alias}.updated_at, ${STAMP}) || 'Z'`;
 type Tool = "create_document_draft" | "set_task_status";
@@ -139,6 +141,7 @@ export interface BotWriteResult {
   id: string;
   status: string;
   version: string;
+  draft_check_hint?: string;
   href: string;
 }
 const dto = (
@@ -194,7 +197,7 @@ export async function runBotWrite(
   attemptId: string,
   signal: AbortSignal,
   onAudit?: (entry: AuditEntry) => void,
-  options?: { botRequestsEnabled?: boolean; assigneesEnabled?: boolean },
+  options?: { botRequestsEnabled?: boolean; assigneesEnabled?: boolean; draftChecks?: boolean },
 ): Promise<BotWriteResult> {
   if (session.kind !== "bot" || !session.scopes.includes(scopeFor(tool)))
     throw new AuthenticationError("Unauthorized");
@@ -316,7 +319,13 @@ export async function runBotWrite(
     if (receipt) {
       signal.throwIfAborted();
       await client.query("RELEASE SAVEPOINT bot_write");
-      return dto(tool, receipt);
+      const replay = dto(tool, receipt);
+      if (options?.draftChecks && botRequestId && tool==="create_document_draft") {
+        const rows = [{id:String(botRequestId),result_id:receipt.id,draft_check:undefined}];
+        await attachChecks(client,rows);
+        if (rows[0].draft_check) return {...replay,draft_check_hint:checkHint};
+      }
+      return replay;
     }
     let result: BotWriteResult;
     let summary: {
@@ -377,6 +386,9 @@ export async function runBotWrite(
         [botRequestId, session.userId, session.connectionId, result.id, result.status, result.version, input.request_id, tool],
       );
       if (!completed.rows[0]) throw new BotWriteError("request_expired");
+      if (tool==="create_document_draft" && options?.draftChecks && await recordCheck(client,completed.rows[0].id)) {
+        result.draft_check_hint = checkHint;
+      }
     }
     const audit: AuditEntry = {
       result: "success",

@@ -1,3 +1,4 @@
+import { passageReceipt, recordCheck } from "./draft-quality.ts";
 import { splitOvernightInstruction } from "../../shared/bot-overnight.ts";
 import { inspectReferenceLines, stripReferenceLines } from "../../shared/bot-references.ts";
 import type { PoolClient } from "pg";
@@ -178,6 +179,7 @@ function search(installed: boolean, hybrid: boolean) {
     FROM a LEFT JOIN LATERAL (
       SELECT ranked.kind,ranked.id::text,left(coalesce(ranked.title,'メモ'),201) AS title,
         to_char(ranked.updated_at,'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at,
+        ranked.version, CASE WHEN part_start>0 THEN part_start ELSE greatest(1,pos-400) END AS start_pos,
         ranked.previous,CASE WHEN priority=5 AND score IS NOT NULL THEN '意味の近さ' ELSE reason END AS reason,
         CASE WHEN priority=5 AND part_start=0 AND NOT (body ILIKE ANY($8::text[])) THEN ''
           WHEN part_start>0 THEN substr(body,part_start,part_length)
@@ -232,6 +234,10 @@ async function readPack(client: Client, owner: string, subject: string, connecti
       requestId:current.request_id, id:s.id,
       kind:s.kind==="draft" || s.kind==="style_note" ? "document" : s.kind,
     })));
+    if (connection && env.BOT_DRAFT_CHECKS_ENABLED==="true") {
+      await recordCheck(client,current.request_id,sources.map(item=>passageReceipt(
+        rows.find(hit=>hit.kind===item.kind && hit.id===item.id),item)));
+    }
   }
   return {
     ...pack,

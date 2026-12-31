@@ -496,7 +496,7 @@ function taskRequestFixture(t, mode) {
         if ((sql.includes("FROM pg_attribute") && !sql.includes("bot_request_wakeups")) || sql.includes("position('overnight'")) return { rows: [{ ready: true }] };
         if (sql.includes("AS recent")) return { rows: [{ ...row, id: params[0], state: "completed", recent: true, instruction: "元の依頼", connection_id: connection }] };
         if (sql.includes("RETURNING owner_reviewed_at")) return { rows: [{ owner_reviewed_at: new Date() }] };
-        if (sql.includes("SELECT coalesce(conversation_id")) return { rows: [{ conversation_id: params[0] }] };
+        if (sql.includes("SELECT coalesce(r.conversation_id")) return { rows: [{ conversation_id: params[0], attachment: "none" }] };
         if (sql.includes("FROM users")) return { rows: [{ id: "7" }] };
         if (sql.includes("FROM bot_connections")) return { rows: [{ id: connection }] };
         if (sql.includes("client_operation_id=$2")) return { rows: state.stored ? [state.stored] : [] };
