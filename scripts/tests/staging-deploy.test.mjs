@@ -354,3 +354,74 @@ test("enabled wake requires all bindings and secret destination and key, without
   const { vars } = await release(candidate(), metadata(secrets));
   assert.deepEqual(vars, { ...candidate().vars, BOT_REQUESTS_WEBHOOK_ENABLED: "true" });
 });
+
+const semanticBindings = [
+  { name: "AI", type: "ai" },
+  { name: "VECTORIZE", type: "vectorize", index_name: "fixture-private-index" },
+  { name: "CONTEXT_QUEUE", type: "queue", queue_name: "fixture-private-queue" },
+];
+function semanticCandidate() {
+  const cfg = candidate();
+  cfg.vars.CONTEXT_SEMANTIC_ENABLED = "false";
+  cfg.ai = { binding: "AI" };
+  cfg.vectorize = [{ binding: "VECTORIZE", index_name: "fixture-private-index" }];
+  cfg.queues = { producers: [{ binding: "CONTEXT_QUEUE", queue: "fixture-private-queue" }] };
+  return cfg;
+}
+
+test("only enable live semantic search with the same AI, index and queue producer", async () => {
+  const settings = (items = semanticBindings) => metadata([
+    { name: "CONTEXT_SEMANTIC_ENABLED", type: "plain_text", text: "true" }, ...items,
+  ]);
+  const ok = await release(semanticCandidate(), settings());
+  assert.equal(ok.vars.CONTEXT_SEMANTIC_ENABLED, "true");
+  assert.deepEqual(ok.queues, semanticCandidate().queues);
+  const reject = (cfg, live) => assert.rejects(release(cfg, settings(live)), {
+    message: "Staging semantic search bindings differ",
+  });
+  for (const item of semanticBindings) {
+    const rest = semanticBindings.filter(b => b !== item);
+    await reject(semanticCandidate(), rest);
+    await reject(semanticCandidate(), [...rest, { ...item, type: "plain_text" }]);
+    await reject(semanticCandidate(), [...semanticBindings, item]);
+  }
+  for (const change of [
+    cfg => delete cfg.ai,
+    cfg => cfg.ai.binding = "OTHER",
+    cfg => delete cfg.vectorize,
+    cfg => cfg.vectorize[0].index_name = "obsolete-index",
+    cfg => cfg.vectorize.push({ ...cfg.vectorize[0] }),
+    cfg => delete cfg.queues,
+    cfg => cfg.queues.producers[0].queue = "obsolete-queue",
+    cfg => cfg.queues.producers.push({ ...cfg.queues.producers[0] }),
+    cfg => cfg.vars.VECTORIZE = "fixture-private",
+  ]) {
+    const cfg = semanticCandidate();
+    change(cfg);
+    await reject(cfg);
+  }
+  for (const [i, key] of [[1, "index_name"], [2, "queue_name"]]) {
+    const live = structuredClone(semanticBindings);
+    const cfg = semanticCandidate();
+    delete live[i][key];
+    if (i === 1) delete cfg.vectorize[0].index_name;
+    else delete cfg.queues.producers[0].queue;
+    await reject(cfg, live);
+  }
+});
+
+test("validate each visible notification field even when its counterpart is secret", async () => {
+  for (const [name, good, bad] of [
+    ["BOT_REQUESTS_PILOT_SUBJECT", "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA", ["fixture-private", "00000000-0000-0000-0000-000000000000"]],
+    ["BOT_REQUESTS_PILOT_CONNECTION_ID", "22222222-2222-4222-8222-222222222222", ["obsolete-id", "22222222-2222-4222-1222-222222222222"]],
+    ["BOT_REQUESTS_WEBHOOK_ORIGIN", "https://routine.example", ["http://fixture-private.example", "https://routine.example/extra", "https://127.0.0.1", "https://routine.example:8443"]],
+    ["BOT_REQUESTS_WEBHOOK_PATH", "/automations/webhook/fixture", ["fixture-private", "//other.example", "/a/../b", "/a?token=fixture-private", "/a#other", "/a\\b"]],
+  ]) {
+    const withOneVisible = text => metadata(wakeSettings.map(b => b.name.endsWith("_ENABLED") ? b :
+      b.name === name ? { name, type: "plain_text", text } : { name: b.name, type: "secret_text" }));
+    assert.equal((await release(candidate(), withOneVisible(good))).vars[name], good);
+    for (const value of bad) {
+      await assert.rejects(release(candidate(), withOneVisible(value)), { message: "Invalid staging notification setting" });
+    }
+  }
+});
