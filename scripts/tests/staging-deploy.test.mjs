@@ -208,7 +208,7 @@ test("the workflow records the deployed SHA even if health fails and propagates 
   }
 });
 
-const release = (config, request) => preflight(JSON.stringify(config), creds, request, { preserveLiveFlags: true });
+const release = (config, request, contextResource) => preflight(JSON.stringify(config), creds, request, { preserveLiveFlags: true, contextResource });
 
 test("a release preserves paused switches and does not enable template-only features", async () => {
   const cfg = candidate();
@@ -355,17 +355,19 @@ test("enabled wake requires all bindings and secret destination and key, without
   assert.deepEqual(vars, { ...candidate().vars, BOT_REQUESTS_WEBHOOK_ENABLED: "true" });
 });
 
+const resourceName = "fixture-private-context";
 const semanticBindings = [
   { name: "AI", type: "ai" },
-  { name: "VECTORIZE", type: "vectorize", index_name: "fixture-private-index" },
-  { name: "CONTEXT_QUEUE", type: "queue", queue_name: "fixture-private-queue" },
+  { name: "VECTORIZE", type: "vectorize", index_name: resourceName },
+  { name: "CONTEXT_QUEUE", type: "queue", queue_name: resourceName },
 ];
 function semanticCandidate() {
   const cfg = candidate();
   cfg.vars.CONTEXT_SEMANTIC_ENABLED = "false";
+  cfg.triggers = { crons: ["*/5 * * * *"] };
   cfg.ai = { binding: "AI" };
-  cfg.vectorize = [{ binding: "VECTORIZE", index_name: "fixture-private-index" }];
-  cfg.queues = { producers: [{ binding: "CONTEXT_QUEUE", queue: "fixture-private-queue" }] };
+  cfg.vectorize = [{ binding: "VECTORIZE", index_name: resourceName }];
+  cfg.queues = { producers: [{ binding: "CONTEXT_QUEUE", queue: resourceName }] };
   return cfg;
 }
 
@@ -373,10 +375,11 @@ test("only enable live semantic search with the same AI, index and queue produce
   const settings = (items = semanticBindings) => metadata([
     { name: "CONTEXT_SEMANTIC_ENABLED", type: "plain_text", text: "true" }, ...items,
   ]);
-  const ok = await release(semanticCandidate(), settings());
+  const ok = await release(semanticCandidate(), settings(), resourceName);
   assert.equal(ok.vars.CONTEXT_SEMANTIC_ENABLED, "true");
-  assert.deepEqual(ok.queues, semanticCandidate().queues);
-  const reject = (cfg, live) => assert.rejects(release(cfg, settings(live)), {
+  assert.deepEqual(ok.queues.producers, semanticCandidate().queues.producers);
+  assert.equal(ok.queues.consumers[0].queue,resourceName);
+  const reject = (cfg, live) => assert.rejects(release(cfg, settings(live), resourceName), {
     message: "Staging semantic search bindings differ",
   });
   for (const item of semanticBindings) {
@@ -385,13 +388,17 @@ test("only enable live semantic search with the same AI, index and queue produce
     await reject(semanticCandidate(), [...rest, { ...item, type: "plain_text" }]);
     await reject(semanticCandidate(), [...semanticBindings, item]);
   }
+  // Missing entries can only be restored from a verified pin.
+  for (const key of ["ai","vectorize","queues"]) {
+    const cfg=semanticCandidate();
+    delete cfg[key];
+    await assert.rejects(release(cfg,settings()),/bindings differ/);
+    assert.deepEqual((await release(cfg,settings(),resourceName))[key],ok[key]);
+  }
   for (const change of [
-    cfg => delete cfg.ai,
     cfg => cfg.ai.binding = "OTHER",
-    cfg => delete cfg.vectorize,
     cfg => cfg.vectorize[0].index_name = "obsolete-index",
     cfg => cfg.vectorize.push({ ...cfg.vectorize[0] }),
-    cfg => delete cfg.queues,
     cfg => cfg.queues.producers[0].queue = "obsolete-queue",
     cfg => cfg.queues.producers.push({ ...cfg.queues.producers[0] }),
     cfg => cfg.vars.VECTORIZE = "fixture-private",
@@ -433,8 +440,8 @@ test("a single semantic owner survives releases without widening access or skipp
   const cfg = semanticCandidate();
   cfg.vars.CONTEXT_SEMANTIC_ENABLED = "true";
   const value = "owner:9223372036854775807";
-  assert.equal((await release(cfg, settings(value))).vars.CONTEXT_SEMANTIC_ENABLED, value);
-  await assert.rejects(release(cfg, settings(value, [])), {message:"Staging semantic search bindings differ"});
+  assert.equal((await release(cfg, settings(value),resourceName)).vars.CONTEXT_SEMANTIC_ENABLED, value);
+  await assert.rejects(release(cfg, settings(value, []),resourceName), {message:"Staging semantic search bindings differ"});
   for (const invalid of ["owner:0","owner:01","owner:9223372036854775808","owner:8,9","owner:8 "]) {
     await assert.rejects(release(cfg, settings(invalid)), /Invalid or duplicate staging feature flag/);
   }
@@ -446,7 +453,7 @@ test("manual preflight rejects semantic scope changes even with matching resourc
     const cfg = semanticCandidate();
     if (mode === undefined) delete cfg.vars.CONTEXT_SEMANTIC_ENABLED;
     else cfg.vars.CONTEXT_SEMANTIC_ENABLED = mode;
-    return preflight(JSON.stringify(cfg), creds, metadata([...live, ...semanticBindings]));
+    return preflight(JSON.stringify(cfg), creds, metadata([...live, ...semanticBindings]),{contextResource:resourceName});
   };
   const pilot = flag("owner:8");
   await check(pilot.text, [pilot]);
@@ -459,3 +466,99 @@ test("manual preflight rejects semantic scope changes even with matching resourc
   }
   await assert.rejects(check("owner:08",[flag("owner:08")]), /Staging feature flags differ/);
 });
+
+test("staging pins the context resources independently of the old template", async () => {
+  const resource = "fixture-context";
+  const settings = [
+    {name:"CONTEXT_SEMANTIC_ENABLED",type:"plain_text",text:"owner:42"},
+    {name:"AI",type:"ai"}, {name:"VECTORIZE",type:"vectorize",index_name:resource},
+    {name:"CONTEXT_QUEUE",type:"queue",queue_name:resource},
+  ];
+  const apply = (cfg,live=settings,name=resource) => preflight(JSON.stringify(cfg),creds,metadata(live),
+    {preserveLiveFlags:true,contextResource:name});
+  const cfg = candidate();
+  cfg.triggers = {crons:["*/5 * * * *","5 18 * * *"]};
+  const result = await apply(cfg);
+  assert.equal(result.vars.CONTEXT_SEMANTIC_ENABLED,"owner:42");
+  assert.deepEqual(result.ai,{binding:"AI"});
+  assert.deepEqual(result.vectorize,[{binding:"VECTORIZE",index_name:resource}]);
+  assert.deepEqual(result.queues.producers,[{binding:"CONTEXT_QUEUE",queue:resource}]);
+  assert.deepEqual(result.queues.consumers,[{queue:resource,max_batch_size:1,max_batch_timeout:5,max_retries:3,retry_delay:0}]);
+  assert.deepEqual(result.triggers.crons,[...cfg.triggers.crons,"*/2 * * * *"]);
+  assert.deepEqual(await apply(result),result);
+  for (const change of [
+    x=>x.queues.producers[0].queue="other",
+    x=>x.queues.consumers[0].queue="other",
+    x=>x.queues.consumers[0].max_batch_size=5,
+    x=>x.queues.consumers[0].dead_letter_queue="other",
+    x=>x.vectorize[0].index_name="other",
+    x=>x.ai.binding="other",
+    x=>x.vars.CONTEXT_QUEUE="other",
+  ]) {
+    const conflict=structuredClone(result);
+    change(conflict);
+    await assert.rejects(apply(conflict),/Staging semantic search bindings differ/);
+  }
+  await assert.rejects(apply(cfg,settings.slice(0,-1)),/bindings differ/);
+  await assert.rejects(apply(cfg,settings,"another"),/bindings differ/);
+  await assert.rejects(apply(cfg,settings,"bad/name"),/bindings differ/);
+  await assert.rejects(apply(cfg,settings.slice(1)),/bindings differ/);
+  const paused=await apply(cfg,[{...settings[0],text:"false"},...settings.slice(1)]);
+  assert.equal(paused.vars.CONTEXT_SEMANTIC_ENABLED,"false");
+  await assert.rejects(apply(cfg,[{...settings[0],text:"false"},...settings.slice(1,-1)]),/bindings differ/);
+  assert.equal(deploy.steps.find(step=>step.env?.STAGING_WRANGLER_CONFIG).env.STAGING_CONTEXT_RESOURCE,
+    "${{ secrets.STAGING_CONTEXT_RESOURCE }}");
+});
+
+test("cleanup remains pinned with search off, including a producer-only staging template", async () => {
+  const name="fixture-context";
+  const live=[
+    {name:"AI",type:"ai"}, {name:"VECTORIZE",type:"vectorize",index_name:name},
+    {name:"CONTEXT_QUEUE",type:"queue",queue_name:name},
+  ];
+  const flag=text=>({name:"CONTEXT_SEMANTIC_ENABLED",type:"plain_text",text});
+  const cfg=candidate();
+  cfg.triggers={crons:["*/5 * * * *"]};
+  const check=(bindings, contextResource, template=cfg)=>preflight(JSON.stringify(template),creds,
+    metadata(bindings),{preserveLiveFlags:true,contextResource});
+  for (const flags of [[],[flag("false")],[flag("owner:42")],[flag("true")]]) {
+    for (const resource of ["",undefined]) {
+      await assert.rejects(check([...flags,...live],resource),/bindings differ/);
+    }
+  }
+  for (const binding of live) await assert.rejects(check([flag("false"),binding],""),/bindings differ/);
+  const paused=[flag("false"),...live];
+  const producer={binding:"CONTEXT_QUEUE",queue:name};
+  const partial={...cfg,queues:{producers:[producer]}};
+  const ready=await check(paused,name,partial);
+  assert.deepEqual(ready.queues.producers,[producer]);
+  assert.deepEqual(ready.queues.consumers,[{queue:name,max_batch_size:1,max_batch_timeout:5,max_retries:3,retry_delay:0}]);
+  assert.deepEqual(ready.triggers.crons,["*/5 * * * *","*/2 * * * *"]);
+  await assert.rejects(check(paused,"",ready),/bindings differ/);
+  for (const consumers of [[],null,[{queue:"other"}]]) {
+    await assert.rejects(check(paused,name,{...partial,queues:{...partial.queues,consumers}}),/bindings differ/);
+  }
+  await assert.rejects(check(paused,name,{...partial,triggers:{}}),/bindings differ/);
+  await check([flag("false")],"");
+});
+
+for (const mode of ["false", undefined]) {
+  test(`staging rejects template-only context bindings when search is ${mode ?? "unset"}`, async () => {
+    const cfg = candidate();
+    if (mode !== undefined) cfg.vars.CONTEXT_SEMANTIC_ENABLED = mode;
+    const { ai, vectorize, queues } = semanticCandidate();
+    const consumer = { consumers: [{ queue: resourceName }] };
+    for (const preserveLiveFlags of [true, false]) {
+      const check = patch => preflight(JSON.stringify({ ...cfg, ...patch }), creds, metadata([], cfg.vars),
+        { preserveLiveFlags, contextResource: "" });
+      const empty = await check({});
+      assert.equal(empty.vars.CONTEXT_SEMANTIC_ENABLED, mode);
+      for (const patch of [
+        { ai }, { vectorize }, { queues }, { queues: consumer },
+        { ai, vectorize, queues: { ...queues, ...consumer }, triggers: { crons: ["*/2 * * * *"] } },
+      ]) {
+        await assert.rejects(check(patch), { message: "Staging semantic search bindings differ" });
+      }
+    }
+  });
+}

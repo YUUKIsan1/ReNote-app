@@ -127,8 +127,16 @@ const linkedDraft = `(d.source_task_id=a.task_id OR (d.source_task_id IS NULL AN
     AND old.state='completed' AND old.result_id=d.id
     AND old.result_version=d.xmin::text||':'||to_char(d.updated_at,'YYYY-MM-DD"T"HH24:MI:SS.US')||'Z')))`;
 
+// During a rolling upgrade, older databases only know about visible requests.
+const unacceptedDrafts = (versions: boolean) => versions
+  ? "SELECT document_id,generated_version FROM public.context_unaccepted_drafts WHERE document_id=pages.id"
+  : `SELECT old.result_id,old.result_version FROM bot_requests old
+     WHERE old.user_id=$1 AND old.operation='create_document_draft' AND old.state='completed'
+       AND old.owner_review IS DISTINCT FROM 'accepted'
+       AND old.result_id IS NOT NULL AND old.result_version IS NOT NULL`;
+
 // Equality intentionally does not group every unassigned record into a single space.
-const materials = (installed: boolean) => `
+const materials = (installed: boolean, versions: boolean) => `
   SELECT 'task' AS kind, t.id, t.updated_at, t.title, concat_ws(E'\\n', t.objective, t.description) AS body,
     false AS previous, 1 AS priority, '対象のタスク' AS reason, t.xmin::text AS version
   FROM tasks t WHERE t.user_id=$1 AND t.id=a.task_id
@@ -155,6 +163,12 @@ const materials = (installed: boolean) => `
       AND ($7::boolean OR d.id IS DISTINCT FROM s.style_document_id)
       ${installed ? "AND public.context_document_visible(d.user_id,d.id)" : ""}
   ) pages
+  -- Do not feed an unreviewed or superseded bot output back into an unrelated
+  -- request. Exact version matching keeps user edits eligible. Direct links win.
+  WHERE a.request_id IS NULL OR previous OR source OR attached OR style OR linked
+    OR publication_status IS DISTINCT FROM 'draft'
+    OR (pages.id,pages.version||':'||to_char(pages.updated_at,'YYYY-MM-DD"T"HH24:MI:SS.US')||'Z') NOT IN (
+      ${unacceptedDrafts(versions)})
   UNION ALL
   SELECT 'memo',m.id,m.updated_at,NULL::text,${memoSearchBody},false,
     CASE WHEN m.id=a.source_memo_id THEN 4 ELSE 5 END,
@@ -164,7 +178,7 @@ const materials = (installed: boolean) => `
 
 // Turn only known, completed revision IDs into candidates. Scores never override
 // Phase 1's source, space, attachment and style boundaries.
-function search(installed: boolean, hybrid: boolean) {
+function search(installed: boolean, hybrid: boolean, automatic: boolean, versions: boolean) {
   const matches = hybrid ? `
     SELECT j.kind,j.source_id,j.source_version,m.score,j.spans[2*m.part+1] AS part_start,
       j.spans[2*m.part+2] AS part_length
@@ -173,6 +187,23 @@ function search(installed: boolean, hybrid: boolean) {
       AND j.state='ready' AND m.part>=0 AND m.part<j.position` : `
     SELECT NULL::text AS kind,NULL::bigint AS source_id,NULL::text AS source_version,
       NULL::float8 AS score,NULL::int AS part_start,NULL::int AS part_length WHERE false`;
+  const scored = `
+    SELECT candidates.*,m.score,m.part_start,m.part_length,
+      coalesce(m.score,0) + CASE WHEN title ILIKE ANY($8::text[]) THEN 0.35
+        WHEN m.score IS NOT NULL AND body ILIKE ANY($8::text[]) THEN 0.15 ELSE 0 END AS match_rank
+    FROM (${materials(installed, versions)}) candidates
+    LEFT JOIN matches m ON m.source_id=candidates.id AND m.source_version=candidates.version
+      AND m.kind=CASE WHEN candidates.kind IN ('draft','style_note') THEN 'document' ELSE candidates.kind END
+    WHERE priority<5 OR score IS NOT NULL OR title ILIKE ANY($8::text[]) OR body ILIKE ANY($8::text[])`;
+  // Only compare automatic suggestions after scope and version checks. A score
+  // with no lexical bonus is semantic-only. Preserve strong matches and the
+  // best paraphrase (including ties) even when every score is below 0.60.
+  const eligible = hybrid && automatic ? `
+    SELECT * FROM (
+      SELECT scored.*,max(score) FILTER (WHERE priority=5 AND match_rank=score) OVER () AS best
+      FROM (${scored}) scored
+    ) suggestions
+    WHERE priority<5 OR score IS NULL OR match_rank>score OR score>=0.60 OR score=best` : scored;
   return `WITH a AS (${anchor}), matches AS (${matches})
     SELECT a.task_id::text,a.project_id::text,a.request_id::text,a.operation,hit.*
     FROM a LEFT JOIN LATERAL (
@@ -185,14 +216,8 @@ function search(installed: boolean, hybrid: boolean) {
         CASE WHEN part_start>0 THEN part_length=640 AND part_start+part_length<=length(body)
           ELSE pos>401 OR length(body)>1600 END AS clipped
       FROM (
-        SELECT candidates.*,m.score,m.part_start,m.part_length,
-          coalesce(m.score,0) + CASE WHEN title ILIKE ANY($8::text[]) THEN 0.35
-            WHEN m.score IS NOT NULL AND body ILIKE ANY($8::text[]) THEN 0.15 ELSE 0 END AS match_rank
-        FROM (${materials(installed)}) candidates
-        LEFT JOIN matches m ON m.source_id=candidates.id AND m.source_version=candidates.version
-          AND m.kind=CASE WHEN candidates.kind IN ('draft','style_note') THEN 'document' ELSE candidates.kind END
-        WHERE priority<5 OR score IS NOT NULL OR title ILIKE ANY($8::text[]) OR body ILIKE ANY($8::text[])
-        ORDER BY priority,match_rank DESC,updated_at DESC,id DESC,candidates.kind LIMIT $9
+        ${eligible}
+        ORDER BY priority,match_rank DESC,updated_at DESC,id DESC,kind LIMIT $9
       ) ranked
       CROSS JOIN LATERAL (SELECT coalesce(min(nullif(strpos(lower(ranked.body),lower(term)),0)),1) AS pos
         FROM unnest($10::text[]) term) location
@@ -206,6 +231,7 @@ async function readPack(client: Client, owner: string, subject: string, connecti
   style: boolean, env: ContextBindings, expiresAt?: number) {
   const args = [owner, input.bot_request_id ?? null, subject, connection, input.scope?.task_id ?? null, input.scope?.project_id ?? null];
   const first = await client.query(`SELECT left(title,200) AS title,instruction,request_mode,document_id::text,task_id::text,source_version,request_version,
+    to_regclass('public.context_unaccepted_drafts') IS NOT NULL AS draft_versions,
     to_regprocedure('public.context_document_visible(bigint,bigint)') IS NOT NULL AS installed
     FROM (${anchor}) source`, args);
   const source = first.rows[0];
@@ -216,11 +242,16 @@ async function readPack(client: Client, owner: string, subject: string, connecti
       AND ($3::bigint IS NULL OR public.context_task_visible($1,$3)) AS safe`, [owner,source.document_id,source.task_id]);
     if (!ok.rows[0]?.safe) throw new BotRequestError("target_unavailable");
   }
-  const terms = input.query ? [input.query] : termsFor(source.title, source.instruction ?? "", source.request_mode);
-  const matches = installed ? await findSimilar(env,owner,input.query ?? terms.join(" ")) : [];
+  const words = input.query ? [input.query] : termsFor(source.title, source.instruction ?? "", source.request_mode);
+  // A particle boundary can leave a single kanji such as 送. Preserve the full
+  // embedding query and explicit searches, but avoid incidental substring hits.
+  const longer = words.filter(word => [...word].length > 1);
+  const terms = input.bot_request_id && longer.length ? longer : words;
+  const matches = installed ? await findSimilar(env,owner,input.query ?? words.join(" ")) : [];
   const params = [...args, style && input.include_style, terms.map(searchPattern), input.limit + 1, terms,
     source.source_version, source.request_version];
-  const { rows } = await client.query(search(installed,matches.length>0),matches.length ? [...params,JSON.stringify(matches)] : params);
+  const sql = search(installed, matches.length > 0, !!input.bot_request_id, source.draft_versions === true);
+  const { rows } = await client.query(sql, matches.length ? [...params,JSON.stringify(matches)] : params);
   const current = rows[0];
   if (!current || (expiresAt !== undefined && expiresAt*1000 <= Date.now())) throw new BotRequestError("target_unavailable");
   const pack = buildContextPack(rows.filter(r => r.id), terms, input);

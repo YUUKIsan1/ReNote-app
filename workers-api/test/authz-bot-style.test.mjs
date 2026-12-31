@@ -376,7 +376,10 @@ async function semanticFixture(t,{legacy=false}={}) {
   const f = await contextFixture(t,true), { c,owner,project } = f;
   const { dispatchContext, processContextTicket, backfillContext } = await import("../src/context-index.ts");
   await c.query(file("add-content-protection-production.sql"));
-  if(!legacy) await c.query(file("add-context-index-production.sql"));
+  if(!legacy) {
+    await c.query(file("add-context-index-production.sql"));
+    await c.query(file("add-context-draft-versions-production.sql"));
+  }
   const tickets = [], vectors = new Map(), inputs = [], deleted = [];
   const env = {
     CONTEXT_SEMANTIC_ENABLED:"true", CONTEXT_QUEUE:{send:async work => tickets.push(work)},
@@ -1108,4 +1111,116 @@ test("owner backfill excludes shared projects before the limit and stays idle af
   assert.deepEqual(await jobs(),completed);
   assert.equal(deleted.length,0);
   assert.ok(!inputs.some(text=>text.includes("対象外")));
+});
+
+test("automatic context skips untouched unaccepted drafts from other tasks before limiting results", {skip:!READY}, async t=>{
+  const f=await semanticFixture(t);
+  const {c,owner,project}=f;
+  const other=await seedTask(c,owner.id,{projectId:project,title:"別件"});
+  const request=await f.create(other,{});
+  const unrelated=await completeDraft({...f,task:other},request.id,"宿泊 旅費 別件");
+  const editRequest=await f.create(other,{});
+  const edited=await completeDraft({...f,task:other},editRequest.id,"別の下書き");
+  await c.query("UPDATE documents SET excerpt='旅費の編集済み資料' WHERE id=$1",[edited]);
+  const memo=await seedMemo(c,owner.id,{projectId:project,text:"宿泊の上限は一泊8300円"});
+  await f.drain();
+  const has=(pack,id)=>pack.items.some(i=>i.id===id && i.kind==="document");
+  const attached=await f.create(f.task,{reference_document_ids:[unrelated]});
+  assert.ok(has(await f.read({bot_request_id:attached.id}),unrelated));
+  await completeDraft(f,attached.id,"元のタスクの原稿");
+  const initial=await f.create(f.task,{instruction:"旅費の精算"});
+  const input={bot_request_id:initial.id};
+  const pack=await f.read(input);
+  assert.equal(has(pack,unrelated),false);
+  assert.ok(has(pack,edited));
+  assert.ok((await f.read({...input,limit:3})).items.some(i=>i.id===memo && i.kind==="memo"));
+  assert.ok((await f.read({scope:{task_id:other}})).items.some(i=>i.id===unrelated && i.kind==="draft"));
+  await f.as(()=>reviewBrowserBotRequest(c,f.session,request.id,
+    {decision:"accepted",client_operation_id:crypto.randomUUID()},{overnight:false,canNotify:()=>false}));
+  assert.ok(has(await f.read(input),unrelated));
+});
+
+test("automatic context keeps the best eligible weak paraphrase without single-character noise", {skip:!READY},async t=>{
+  const f=await semanticFixture(t);
+  const {c,owner,project,env}=f;
+  const outside=await seedProject(c,owner.id,"別のプロジェクト");
+  await seedMemo(c,owner.id,{projectId:outside,text:"検索対象外"});
+  await seedMemo(c,owner.id,{projectId:project,text:"参加者に送付"});
+  await seedMemo(c,owner.id,{projectId:project,text:"製本体験"});
+  await seedMemo(c,owner.id,{projectId:project,text:"会場案内"});
+  await seedMemo(c,owner.id,{projectId:project,text:"領収証は経理へ"});
+  await seedMemo(c,owner.id,{projectId:project,text:"精算の期限"});
+  const scores=new Map([["検索対象外",0.99],["製本体験",0.47],["会場案内",0.49],["領収証は経理へ",0.57]]);
+  env.AI.run=async (_, {text})=>({data:text.map(s=>Array(1024).fill(scores.get(s)??0.1))});
+  await f.drain();
+  const req=await f.create(f.task,{instruction:"ホテル代の精算、レシートの送り先"});
+  const input={bot_request_id:req.id};
+  const excerpts=async(opts)=> (await f.read(input,opts)).items.filter(i=>i.kind==="memo").map(i=>i.excerpt);
+  assert.deepEqual(await excerpts(env),["領収証は経理へ","精算の期限"]);
+  assert.deepEqual(await excerpts({}),["精算の期限"]);
+  const query=env.VECTORIZE.query;
+  env.VECTORIZE.query=async()=>({matches:(await query()).matches.map(m=>
+    ({...m,score:m.score===0.57 ? 0.8 : m.score===0.49 ? 0.6 : m.score}))});
+  assert.deepEqual(await excerpts(env),["領収証は経理へ","会場案内","精算の期限"]);
+  assert.ok((await f.read({scope:{task_id:f.task},query:"送"},{})).items.some(i=>i.excerpt==="参加者に送付"));
+});
+
+test("automatic draft exclusion survives other connections and request pruning", {skip:!READY},async t=>{
+  const f=await semanticFixture(t);
+  const {c,owner,project,env}=f;
+  const otherTask=await seedTask(c,owner.id,{projectId:project,title:"別件"});
+  const old=await f.create(otherTask,{});
+  const draft=await completeDraft({...f,task:otherTask},old.id,"宿泊 旅費の前案");
+  const other=await f.connection(owner,f.scopes);
+  const request=await f.create(f.task,{connection_id:other.connectionId,instruction:"旅費の精算"});
+  const input={bot_request_id:request.id};
+  const check=async()=>{
+    const browser=await f.as(()=>queryBrowserContextPack(c,f.session,contextPackSchema.parse(input),true,env));
+    for(const pack of [browser,await f.read(input,{},other),await f.read(input,env,other)]) {
+      assert.ok(!pack.items.some(i=>i.kind==="document" && i.id===draft));
+    }
+    assert.equal((await c.query("SELECT FROM context_request_sources WHERE request_id=$1 AND parent_kind='document' AND parent_id=$2",[request.id,draft])).rowCount,0);
+  };
+  await f.drain();
+  await check();
+  await c.query("DELETE FROM bot_requests WHERE id=$1",[old.id]);
+  await check();
+  await c.query("UPDATE documents SET excerpt='旅費 編集後' WHERE id=$1",[draft]);
+  assert.ok((await f.read(input,{},other)).items.some(i=>i.kind==="document" && i.id===draft));
+});
+
+test("draft markers backfill without changing documents, remain private and follow document deletion", {skip:!READY},async t=>{
+  const f=await semanticFixture(t,{legacy:true});
+  const {c,owner,project}=f;
+  await c.query(file("add-context-index-production.sql"));
+  const old=await f.create(f.task,{});
+  const draft=await completeDraft(f,old.id,"宿泊 旅費 草案");
+  const unrelated=await seedTask(c,owner.id,{projectId:project,title:"別件"});
+  const request=await f.create(unrelated,{instruction:"旅費"});
+  const input={bot_request_id:request.id};
+  const absent=async()=>assert.ok(!(await f.read(input,{})).items.some(i=>i.kind==="document" && i.id===draft));
+  await absent(); // pre-migration fallback
+  const install=()=>c.query(file("add-context-draft-versions-production.sql"));
+  await install();
+  await install();
+  const markers=async()=> (await c.query("SELECT document_id FROM context_unaccepted_drafts WHERE document_id=$1",[draft])).rowCount;
+  assert.equal(await markers(),1);
+  for (const role of roles) {
+    const grants=(await c.query(`SELECT
+      has_table_privilege($1,'context_unaccepted_drafts','SELECT') AS can_read,
+      has_any_column_privilege($1,'context_unaccepted_drafts','INSERT,UPDATE,REFERENCES')
+        OR has_table_privilege($1,'context_unaccepted_drafts','DELETE,TRIGGER,TRUNCATE')
+        OR has_function_privilege($1,'track_context_draft_version()','EXECUTE') AS can_write`,[role])).rows[0];
+    assert.deepEqual(grants,{can_read:role.endsWith("_writer"),can_write:false});
+  }
+  assert.equal(await f.as(markers),0);
+  const readAs=token=>f.as(()=>useBotConnection(c,token,["context:read"],markers));
+  assert.equal(await readAs(await f.connection(f.other,f.scopes)),0);
+  assert.equal(await readAs(f.token),1);
+  await c.query("DELETE FROM bot_requests WHERE id=$1",[old.id]);
+  await install();
+  await absent();
+  assert.equal(await markers(),1);
+  await c.query("DELETE FROM documents WHERE id=$1",[draft]);
+  assert.equal(await markers(),0);
 });
