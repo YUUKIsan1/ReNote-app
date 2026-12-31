@@ -925,6 +925,8 @@ test("context packs require new consent and request grants before any data SQL",
   f.env.MCP_CONTEXT_PACK_ENABLED = "true";
   const { tools } = await discover(f);
   assert.equal(tools.find(t => t.name === "get_context_pack")?.annotations.readOnlyHint, true);
+  assert.match(tools.find(t => t.name === "get_context_pack").description, /retry_after_seconds/);
+  assert.match((await discover(f)).instructions, /retry_after_seconds.*同じ.*最大3回/);
   for (const args of [{ bot_request_id: crypto.randomUUID() }, { ...direct, document_ids: ["42"] }, {}, { scope: { project_id: "5" } }]) {
     const denied = await invoke(f, args);
     assert.ok(denied.error || denied.result?.isError);

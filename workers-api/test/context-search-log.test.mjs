@@ -95,6 +95,7 @@ function fakeDb({ installed = true, countsFail = false } = {}) {
     if (sql.includes("AS installed")) return { rows: [{ title: "秘密の題名", instruction: secretQuery, request_mode: null,
       document_id: null, task_id: "7", source_version: "1", request_version: null, draft_versions: true, installed }] };
     if (sql.includes("AS safe")) return { rows: [{ safe: true }] };
+    if (sql.includes("a.source_version=$7")) return {rows:[{}]};
     if (sql.includes("SAVEPOINT")) return { rows: [] };
     if (sql.includes("AS unindexed")) {
       if (countsFail) throw Error("permission denied for private");
@@ -294,4 +295,41 @@ test("queue send failures and expired leases are logged with a reason", async ()
   assert.equal(send.outcome, "retry");
   assert.deepEqual(logs.error, [[{ event: "context_index.failed" }]]);
   assert.ok(!JSON.stringify(logs.info).includes("private"));
+});
+
+test("first search: retry Vectorize once with the same embedding, retaining the keyword fallback", async () => {
+  const env = bindings();
+  let embeds=0, probes=0;
+  const query = env.VECTORIZE.query;
+  env.AI.run = async () => { embeds++; return {data:[vector]} };
+  env.VECTORIZE.query = async (...args) => ++probes===1 ? never() : query(...args);
+  const {pack,logs}=await packWith(env);
+  assert.equal(probes,2);
+  assert.equal(embeds,1);
+  assert.equal(logs.length,1);
+  const line=JSON.parse(logs[0][0]);
+  assert.equal(line.semantic_status,"ok");
+  assert.equal(line.initial_status,"vectorize_timeout");
+  assert.equal(line.retry_status,"ok");
+  assert.ok(line.initial_vectorize_ms>=950);
+  assert.ok(!logs[0][0].includes(secretQuery));
+  assert.ok(pack.items.some(item=>item.reason==="文字の一致"));
+  assert.equal(pack.retry_after_seconds,undefined);
+});
+
+test("first search: a lost grant before the second probe stops the retry and delivery", async () => {
+  const db=fakeDb(), env=bindings();
+  let probes=0, reads=0;
+  const query=db.query;
+  db.query=async (sql,args)=>{
+    if(sql.includes("AS match_rank")&&++reads===1){
+      const first=await query(sql,args);
+      first.rows[0].refresh_suggested=true;
+      return first;
+    }
+    return reads ? {rows:[]} : query(sql,args);
+  };
+  env.VECTORIZE.query=async()=>{probes++;return {matches:[]}};
+  await assert.rejects(queryBotContextPack(db,actor,contextPackSchema.parse({scope:{task_id:"7"}}),false,env));
+  assert.equal(probes,1);
 });

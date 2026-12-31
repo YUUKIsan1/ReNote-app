@@ -51,14 +51,17 @@ export async function embed(ai: NonNullable<Env["AI"]>, text: string[]): Promise
   return vectors;
 }
 
-export function parseMatches(rows: unknown): Match[] {
+export function parseMatches(rows: unknown, seen?: Set<string>): Match[] {
   const best = new Map<string,Match>();
   if (!Array.isArray(rows)) return [];
   for (const row of rows.slice(0,TOP_K)) {
-    if (typeof row?.id !== "string" || !Number.isFinite(row.score) || row.score < 0.45 || row.score > 1.00001) continue;
+    if (typeof row?.id !== "string" || !Number.isFinite(row.score) || row.score < -1.00001 || row.score > 1.00001) continue;
     const match = /^([a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}):(0|[1-9]\d{0,7})$/.exec(row.id);
     if (!match) continue;
     const [,revision,part] = match;
+    // A visible but weak match is not a pending write.
+    seen?.add(row.id);
+    if (row.score < 0.45) continue;
     if ((best.get(revision)?.score ?? 0) < row.score) best.set(revision,{revision,part:Number(part),score:row.score});
   }
   return [...best.values()];
@@ -81,31 +84,60 @@ export type SemanticLookup = {
   status: SemanticStatus; matches: Match[];
   embedding_ms: number | null; vectorize_ms: number | null;
   // Raw Vectorize rows, and revisions left after score and ID validation.
-  vector_rows: number | null; matched_revisions: number;
+  vector_rows: number | null; matched_revisions: number; seen?: string[];
 };
 const elapsed = (from: number) => Math.max(0, Math.round(performance.now() - from));
 const timedOut = (error: unknown) => error instanceof Error && error.message === "Context service timeout";
 
-export async function lookupSimilar(env: ContextBindings, owner: string, query: string): Promise<SemanticLookup> {
-  const result: SemanticLookup = {status:"not_configured", matches:[], embedding_ms:null, vectorize_ms:null,
-    vector_rows:null, matched_revisions:0};
-  if (indexingScope(env) === null) return result;
-  if (!enabled(env, owner)) return {...result, status:"disabled"};
-  if (!query.trim()) return {...result, status:"empty_query"};
-  let vector: number[];
-  let started = performance.now();
-  try {
-    [vector] = await bounded(() => embed(env.AI!, [Array.from(query).slice(0,640).join("")]), 1200);
-  } catch (error) {
-    return {...result, status: timedOut(error) ? "embedding_timeout" : "embedding_error", embedding_ms: elapsed(started)};
+// This handle belongs to one request only. Never cache vectors across sessions or calls.
+export function semanticProbe(env: ContextBindings, owner: string, query: string) {
+  let vector: number[] | undefined;
+  let embeddingMs: number | null = null;
+  return async (): Promise<SemanticLookup> => {
+    const result: SemanticLookup = {status:"not_configured", matches:[], embedding_ms:null, vectorize_ms:null,
+      vector_rows:null, matched_revisions:0};
+    if (indexingScope(env) === null) return result;
+    if (!enabled(env, owner)) return {...result, status:"disabled"};
+    if (!query.trim()) return {...result, status:"empty_query"};
+    if (!vector) {
+      const started = performance.now();
+      try {
+        [vector] = await bounded(() => embed(env.AI!, [Array.from(query).slice(0,640).join("")]), 1200);
+      } catch (error) {
+        return {...result, status: timedOut(error) ? "embedding_timeout" : "embedding_error", embedding_ms: elapsed(started)};
+      }
+      embeddingMs = elapsed(started);
+    }
+    return queryVector(env,owner,vector,{...result,embedding_ms:embeddingMs});
+  };
+}
+
+export function lookupSimilar(env: ContextBindings, owner: string, query: string) {
+  return semanticProbe(env,owner,query)();
+}
+
+// Merge only vector identifiers and scores. Re-authorize all revisions together
+// in the final SQL snapshot; a stale or newly protected source cannot survive.
+export function combineProbes(first: SemanticLookup, next: SemanticLookup): SemanticLookup {
+  if (next.status === "disabled" || next.status === "not_configured") return next;
+  if (!first.matches.length && !first.seen?.length) return next;
+  if (next.status !== "ok" && next.status !== "no_hits") return first;
+  const best = new Map(first.matches.map(m=>[m.revision,m]));
+  for (const m of next.matches) {
+    if ((best.get(m.revision)?.score ?? 0) < m.score) best.set(m.revision,m);
   }
-  result.embedding_ms = elapsed(started);
+  return {...next,status:best.size?"ok":"no_hits",matches:[...best.values()],matched_revisions:best.size,
+    vector_rows:(first.vector_rows ?? 0) + (next.vector_rows ?? 0),
+    seen:[...new Set([...(first.seen ?? []),...(next.seen ?? [])])]};
+}
+
+async function queryVector(env: ContextBindings, owner: string, vector: number[], result: SemanticLookup): Promise<SemanticLookup> {
   let response: {matches?:unknown};
-  started = performance.now();
+  const started = performance.now();
   try {
     response = await bounded(() => env.VECTORIZE!.query(vector,{
       namespace:namespace(owner), topK:TOP_K, returnValues:false, returnMetadata:"none",
-    }), 600) as {matches?:unknown};
+    }), 1000) as {matches?:unknown};
   } catch (error) {
     return {...result, status: timedOut(error) ? "vectorize_timeout" : "vectorize_error", vectorize_ms: elapsed(started)};
   }
@@ -113,9 +145,10 @@ export async function lookupSimilar(env: ContextBindings, owner: string, query: 
   try {
     const rows = response?.matches;
     if (!Array.isArray(rows)) return {...result, status:"vectorize_error"};
-    const matches = parseMatches(rows);
+    const seen = new Set<string>();
+    const matches = parseMatches(rows,seen);
     return {...result, status: matches.length ? "ok" : "no_hits", matches,
-      vector_rows: rows.length, matched_revisions: matches.length};
+      vector_rows: rows.length, matched_revisions: matches.length, seen:[...seen]};
   } catch {
     return {...result, status:"vectorize_error"};
   }

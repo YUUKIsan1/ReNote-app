@@ -64,7 +64,8 @@ test("idempotent create: identical resend replays, different payload is 409, err
   const { client } = await makeAuthzDb();
   t.after(() => client.release());
   const owner = await seedUser(client, "idem_flow");
-  const writer = new PostgresProjectReader(client, owner);
+  const saved = [];
+  const writer = new PostgresProjectReader(client, owner, [], undefined, (kind, ids) => saved.push({kind, ids}));
   const input = { memo_text: "outbox memo" };
 
   const first = await writer.createMemoIdempotent("flow-key", MEMO_REQ(input), input);
@@ -78,6 +79,7 @@ test("idempotent create: identical resend replays, different payload is 409, err
   assert.equal(replay.headers.get("idempotent-replayed"), "true");
   assert.equal(await rowCount(client, "memos", owner), 1);
 
+  assert.deepEqual(saved, [{kind: "memo", ids: [(await first.clone().json()).memo.id]}]);
   const captured = await client.query("SELECT event_name FROM product_events WHERE user_id = $1 AND event_name = 'memo_captured'", [owner]);
   assert.equal(captured.rowCount, 1);
 

@@ -233,7 +233,7 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
   if (pathname === "/api/v1/bot/style-settings" && request.method !== "OPTIONS") return handleBotStyleSettings(request, env);
   if ((pathname === "/api/v1/bot/context-pack" || BOT_REQUEST_PATH.test(pathname)) && request.method !== "OPTIONS") return handleBotRequests(request, env, undefined, undefined, ctx);
   if (BOT_MANAGEMENT_PATH.test(pathname) && request.method !== "OPTIONS") return handleBotManagement(request, env);
-  if (pathname === "/mcp") return handleBotMcp(request, env);
+  if (pathname === "/mcp") return handleBotMcp(request, env, undefined, ctx);
 
   if (request.method === "OPTIONS") {
     const headers = corsHeaders(request, env);
@@ -1223,7 +1223,7 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
       if (input instanceof Response) return input;
       if (!input || typeof input !== "object") return errorResponse("bad_request", "保護状態を指定してください。", 400);
       const change = (writer: ProjectReader) => writer.protect(documentProtection ? "document" : "memo", protectionId!, input);
-      return json(await (readerFactory ? change(await readerFactory(env, session)) : withProjectWriter(env, session, change)), 200, PRIVATE_CONTENT);
+      return json(await (readerFactory ? change(await readerFactory(env, session)) : withProjectWriter(env, session, change, ctx)), 200, PRIVATE_CONTENT);
     } catch (error) {
       const mapped = migratedReadError(error);
       if (mapped) return mapped;
@@ -1331,7 +1331,7 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
     try {
       const session = await authenticate(request, env);
       const write = async (callback: (writer: ProjectReader) => Promise<unknown>) => readerFactory
-        ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback);
+        ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback, ctx);
       return json(await write((writer) => writer.delegateMemo(memoDelegate[1]!)), 201);
     } catch (error) { const mapped = migratedReadError(error); if (mapped) return mapped; throw error; }
   }
@@ -1341,7 +1341,7 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
     try {
       const session = await authenticate(request, env);
       const write = async (callback: (writer: ProjectReader) => Promise<unknown>) => readerFactory
-        ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback);
+        ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback, ctx);
       if (request.method === "DELETE" && memoWrite[1]) {
         await write((writer) => writer.deleteMemo(memoWrite[1]!));
         return new Response(null, { status: 204 });
@@ -1613,7 +1613,7 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
       if (limited) return limited;
       const body = await readJsonBody(request, DOCUMENT_IMPORT_BODY_MAX_BYTES); if (body instanceof Response) return body;
       const write = async (callback: (writer: ProjectReader) => Promise<unknown>) => readerFactory
-        ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback);
+        ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback, ctx);
       return json(await write((writer) => writer.importDocuments(body)));
     } catch (error) {
       const mapped = migratedReadError(error); if (mapped) return mapped; throw error;
@@ -1637,7 +1637,7 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
         if (body instanceof Response) return privateError(body);
         const expected = (body as { expected_updated_at?: unknown } | null)?.expected_updated_at;
         const write = (writer: ProjectReader) => writer.restoreDocumentRevision(revisionRestore[1]!, revisionRestore[2]!, expected);
-        const data = readerFactory ? await write(await readerFactory(env, session)) : await withProjectWriter(env, session, write);
+        const data = readerFactory ? await write(await readerFactory(env, session)) : await withProjectWriter(env, session, write, ctx);
         return json(data, 200, PRIVATE_CONTENT);
       }
       const read = (reader: ProjectReader) => reader.getDocumentRevisions(revision[1]!, revision[2]);
@@ -1687,7 +1687,7 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
           return errorResponse("bad_request", "param is missing or the value is empty: document", 400);
         }
         const write = async (callback: (writer: ProjectReader) => Promise<unknown>) => readerFactory
-          ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback);
+          ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback, ctx);
         const input=(body as {document:Record<string,unknown>}).document;
         if (input.content_format === 'sheet' || Object.hasOwn(input,'sheet')) {
           if (env.DOCUMENT_SHEETS_ENABLED !== 'true') throw new SheetUnavailableError();
@@ -1703,7 +1703,7 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
           return errorResponse("bad_request", "param is missing or the value is empty: document", 400);
         }
         const write = async (callback: (writer: ProjectReader) => Promise<unknown>) => readerFactory
-          ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback);
+          ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback, ctx);
         const input=(body as {document:Record<string,unknown>}).document;
         if (Object.hasOwn(input,'sheet')) {
           if (env.DOCUMENT_SHEETS_ENABLED !== 'true') throw new SheetUnavailableError();
@@ -1783,7 +1783,7 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
           return errorResponse("bad_request", "param is missing or the value is empty: task", 400);
         }
         const write = async (callback: (writer: ProjectReader) => Promise<unknown>) => readerFactory
-          ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback);
+          ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback, ctx);
         const idempotencyKey = request.headers.get("Idempotency-Key");
         if (idempotencyKey && idempotencyKey.length > IDEMPOTENCY_KEY_MAX_LENGTH) {
           return errorResponse("bad_request", "Idempotency-Key is too long", 400);
@@ -1804,7 +1804,7 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
           return errorResponse("bad_request", "param is missing or the value is empty: task", 400);
         }
         const write = async (callback: (writer: ProjectReader) => Promise<unknown>) => readerFactory
-          ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback);
+          ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback, ctx);
         return json(await write((writer) => writer.updateTask(match[1]!, (body as { task: object }).task)));
       }
       if (request.method === "DELETE" && match[1] && !match[2]) {
@@ -1865,20 +1865,20 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
       if (request.method === "POST" && match[1] && match[2] === "/create_document") {
         let body: unknown; body = await readJsonBody(request, JSON_BODY_MAX_BYTES); if (body instanceof Response) return body;
         const input = body && typeof body === "object" ? (body as { document?: unknown }).document : null;
-        const write = async (callback: (writer: ProjectReader) => Promise<unknown>) => readerFactory ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback);
+        const write = async (callback: (writer: ProjectReader) => Promise<unknown>) => readerFactory ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback, ctx);
         return json(await write((writer) => writer.createTaskDocument(match[1]!, input && typeof input === "object" ? input as Record<string, unknown> : {})), 201);
       }
       if (request.method === "POST" && match[1] && match[2] === "/link_document") {
         let body: unknown; body = await readJsonBody(request, JSON_BODY_MAX_BYTES); if (body instanceof Response) return body;
         const documentId = body && typeof body === "object" ? String((body as { document_id?: unknown }).document_id ?? "") : "";
         if (!/^\d+$/.test(documentId)) return errorResponse("bad_request", "param is missing or the value is empty: document_id", 400);
-        const write = async (callback: (writer: ProjectReader) => Promise<unknown>) => readerFactory ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback);
+        const write = async (callback: (writer: ProjectReader) => Promise<unknown>) => readerFactory ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback, ctx);
         return json(await write((writer) => writer.linkTaskDocument(match[1]!, documentId)));
       }
       if (request.method === "DELETE" && match[1] && match[2] === "/unlink_document") {
         const documentId = url.searchParams.get("document_id") ?? "";
         if (!/^\d+$/.test(documentId)) return errorResponse("bad_request", "param is missing or the value is empty: document_id", 400);
-        const write = async (callback: (writer: ProjectReader) => Promise<unknown>) => readerFactory ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback);
+        const write = async (callback: (writer: ProjectReader) => Promise<unknown>) => readerFactory ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback, ctx);
         return json(await write((writer) => writer.unlinkTaskDocument(match[1]!, documentId)));
       }
       if (request.method !== "GET") return errorResponse("not_found", "Not Found", 404);
