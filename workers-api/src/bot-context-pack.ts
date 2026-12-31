@@ -127,8 +127,16 @@ const linkedDraft = `(d.source_task_id=a.task_id OR (d.source_task_id IS NULL AN
     AND old.state='completed' AND old.result_id=d.id
     AND old.result_version=d.xmin::text||':'||to_char(d.updated_at,'YYYY-MM-DD"T"HH24:MI:SS.US')||'Z')))`;
 
+// During a rolling upgrade, older databases only know about visible requests.
+const unacceptedDrafts = (versions: boolean) => versions
+  ? "SELECT document_id,generated_version FROM public.context_unaccepted_drafts WHERE document_id=pages.id"
+  : `SELECT old.result_id,old.result_version FROM bot_requests old
+     WHERE old.user_id=$1 AND old.operation='create_document_draft' AND old.state='completed'
+       AND old.owner_review IS DISTINCT FROM 'accepted'
+       AND old.result_id IS NOT NULL AND old.result_version IS NOT NULL`;
+
 // Equality intentionally does not group every unassigned record into a single space.
-const materials = (installed: boolean) => `
+const materials = (installed: boolean, versions: boolean) => `
   SELECT 'task' AS kind, t.id, t.updated_at, t.title, concat_ws(E'\\n', t.objective, t.description) AS body,
     false AS previous, 1 AS priority, '対象のタスク' AS reason, t.xmin::text AS version
   FROM tasks t WHERE t.user_id=$1 AND t.id=a.task_id
@@ -160,10 +168,7 @@ const materials = (installed: boolean) => `
   WHERE a.request_id IS NULL OR previous OR source OR attached OR style OR linked
     OR publication_status IS DISTINCT FROM 'draft'
     OR (pages.id,pages.version||':'||to_char(pages.updated_at,'YYYY-MM-DD"T"HH24:MI:SS.US')||'Z') NOT IN (
-      SELECT old.result_id,old.result_version FROM bot_requests old
-      WHERE old.user_id=$1 AND old.operation='create_document_draft' AND old.state='completed'
-        AND old.owner_review IS DISTINCT FROM 'accepted'
-        AND old.result_id IS NOT NULL AND old.result_version IS NOT NULL)
+      ${unacceptedDrafts(versions)})
   UNION ALL
   SELECT 'memo',m.id,m.updated_at,NULL::text,${memoSearchBody},false,
     CASE WHEN m.id=a.source_memo_id THEN 4 ELSE 5 END,
@@ -173,7 +178,7 @@ const materials = (installed: boolean) => `
 
 // Turn only known, completed revision IDs into candidates. Scores never override
 // Phase 1's source, space, attachment and style boundaries.
-function search(installed: boolean, hybrid: boolean, automatic: boolean) {
+function search(installed: boolean, hybrid: boolean, automatic: boolean, versions: boolean) {
   const matches = hybrid ? `
     SELECT j.kind,j.source_id,j.source_version,m.score,j.spans[2*m.part+1] AS part_start,
       j.spans[2*m.part+2] AS part_length
@@ -186,7 +191,7 @@ function search(installed: boolean, hybrid: boolean, automatic: boolean) {
     SELECT candidates.*,m.score,m.part_start,m.part_length,
       coalesce(m.score,0) + CASE WHEN title ILIKE ANY($8::text[]) THEN 0.35
         WHEN m.score IS NOT NULL AND body ILIKE ANY($8::text[]) THEN 0.15 ELSE 0 END AS match_rank
-    FROM (${materials(installed)}) candidates
+    FROM (${materials(installed, versions)}) candidates
     LEFT JOIN matches m ON m.source_id=candidates.id AND m.source_version=candidates.version
       AND m.kind=CASE WHEN candidates.kind IN ('draft','style_note') THEN 'document' ELSE candidates.kind END
     WHERE priority<5 OR score IS NOT NULL OR title ILIKE ANY($8::text[]) OR body ILIKE ANY($8::text[])`;
@@ -226,6 +231,7 @@ async function readPack(client: Client, owner: string, subject: string, connecti
   style: boolean, env: ContextBindings, expiresAt?: number) {
   const args = [owner, input.bot_request_id ?? null, subject, connection, input.scope?.task_id ?? null, input.scope?.project_id ?? null];
   const first = await client.query(`SELECT left(title,200) AS title,instruction,request_mode,document_id::text,task_id::text,source_version,request_version,
+    to_regclass('public.context_unaccepted_drafts') IS NOT NULL AS draft_versions,
     to_regprocedure('public.context_document_visible(bigint,bigint)') IS NOT NULL AS installed
     FROM (${anchor}) source`, args);
   const source = first.rows[0];
@@ -244,7 +250,8 @@ async function readPack(client: Client, owner: string, subject: string, connecti
   const matches = installed ? await findSimilar(env,owner,input.query ?? words.join(" ")) : [];
   const params = [...args, style && input.include_style, terms.map(searchPattern), input.limit + 1, terms,
     source.source_version, source.request_version];
-  const { rows } = await client.query(search(installed,matches.length>0,!!input.bot_request_id),matches.length ? [...params,JSON.stringify(matches)] : params);
+  const sql = search(installed, matches.length > 0, !!input.bot_request_id, source.draft_versions === true);
+  const { rows } = await client.query(sql, matches.length ? [...params,JSON.stringify(matches)] : params);
   const current = rows[0];
   if (!current || (expiresAt !== undefined && expiresAt*1000 <= Date.now())) throw new BotRequestError("target_unavailable");
   const pack = buildContextPack(rows.filter(r => r.id), terms, input);

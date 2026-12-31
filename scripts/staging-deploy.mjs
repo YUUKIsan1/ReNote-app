@@ -71,6 +71,10 @@ function addContextResources(cfg, resource) {
   };
   // This staging Worker has a single queue. Do not silently drop extra consumers
   // or change the delivery policy of an existing one.
+  if (cfg.queues && !Object.hasOwn(cfg.queues, "consumers")
+    && isDeepStrictEqual(cfg.queues.producers, expected.queues.producers)) {
+    cfg.queues.consumers = expected.queues.consumers;
+  }
   for (const [key, value] of Object.entries(expected)) {
     if (Object.hasOwn(cfg, key) && !isDeepStrictEqual(cfg[key], value)) fail();
     cfg[key] = value;
@@ -80,17 +84,21 @@ function addContextResources(cfg, resource) {
   if (!crons.includes("*/2 * * * *")) crons.push("*/2 * * * *");
 }
 
-function checkSemanticBindings(config, bindings, pinned) {
+function checkSemanticBindings(config, bindings, contextResource) {
   const flag = "CONTEXT_SEMANTIC_ENABLED";
   const flags = bindings.filter(b => b.name === flag);
   const mode = config.vars[flag];
   // Manual preflight must enforce the same scope even when live flags are not copied.
-  if (!flags.length && mode === undefined) return;
-  if (flags.length !== 1 || flags[0].type !== "plain_text"
-      || !validFlag(flag, mode) || flags[0].text !== mode) {
+  const unset = !flags.length && mode === undefined;
+  if (!unset && (flags.length !== 1 || flags[0].type !== "plain_text"
+      || !validFlag(flag, mode) || flags[0].text !== mode)) {
     throw new StagingError("Staging feature flags differ");
   }
-  if (mode === "false" && !pinned) return;
+  // Opting out stops indexing, but withdrawal and protection still enqueue deletes.
+  // Only an environment without context resources can omit the dedicated pin.
+  const hasResources = bindings.some(b => ["AI", "VECTORIZE", "CONTEXT_QUEUE"].includes(b.name));
+  if (!contextResource && !hasResources && (unset || mode === "false")) return;
+  addContextResources(config, contextResource);
   const fail = () => { throw new StagingError("Staging semantic search bindings differ"); };
   for (const [name, type, entries, configKey, liveKey] of [
     ["AI", "ai", [config.ai]],
@@ -107,8 +115,8 @@ function checkSemanticBindings(config, bindings, pinned) {
   }
 }
 
-function checkBindings(config, bindings, pinned) {
-  checkSemanticBindings(config, bindings, pinned);
+function checkBindings(config, bindings, contextResource) {
+  checkSemanticBindings(config, bindings, contextResource);
   // A duplicate binding must not mask a mismatch when indexed by name.
   for (const key of ["MCP_PUBLIC_ORIGIN", "BOT_OAUTH_ISSUER"]) {
     const matches = bindings.filter(b => b.name === key);
@@ -234,8 +242,7 @@ export async function preflight(raw, credentials, request = fetch, { preserveLiv
     retainStagingFlags(cfg.vars, bindings);
     retainNotificationSettings(cfg.vars, bindings);
   }
-  if (contextResource) addContextResources(cfg, contextResource);
-  checkBindings(cfg, bindings, !!contextResource);
+  checkBindings(cfg, bindings, contextResource);
   return cfg;
 }
 

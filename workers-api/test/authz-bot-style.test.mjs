@@ -376,7 +376,10 @@ async function semanticFixture(t,{legacy=false}={}) {
   const f = await contextFixture(t,true), { c,owner,project } = f;
   const { dispatchContext, processContextTicket, backfillContext } = await import("../src/context-index.ts");
   await c.query(file("add-content-protection-production.sql"));
-  if(!legacy) await c.query(file("add-context-index-production.sql"));
+  if(!legacy) {
+    await c.query(file("add-context-index-production.sql"));
+    await c.query(file("add-context-draft-versions-production.sql"));
+  }
   const tickets = [], vectors = new Map(), inputs = [], deleted = [];
   const env = {
     CONTEXT_SEMANTIC_ENABLED:"true", CONTEXT_QUEUE:{send:async work => tickets.push(work)},
@@ -1160,4 +1163,64 @@ test("automatic context keeps the best eligible weak paraphrase without single-c
     ({...m,score:m.score===0.57 ? 0.8 : m.score===0.49 ? 0.6 : m.score}))});
   assert.deepEqual(await excerpts(env),["領収証は経理へ","会場案内","精算の期限"]);
   assert.ok((await f.read({scope:{task_id:f.task},query:"送"},{})).items.some(i=>i.excerpt==="参加者に送付"));
+});
+
+test("automatic draft exclusion survives other connections and request pruning", {skip:!READY},async t=>{
+  const f=await semanticFixture(t);
+  const {c,owner,project,env}=f;
+  const otherTask=await seedTask(c,owner.id,{projectId:project,title:"別件"});
+  const old=await f.create(otherTask,{});
+  const draft=await completeDraft({...f,task:otherTask},old.id,"宿泊 旅費の前案");
+  const other=await f.connection(owner,f.scopes);
+  const request=await f.create(f.task,{connection_id:other.connectionId,instruction:"旅費の精算"});
+  const input={bot_request_id:request.id};
+  const check=async()=>{
+    const browser=await f.as(()=>queryBrowserContextPack(c,f.session,contextPackSchema.parse(input),true,env));
+    for(const pack of [browser,await f.read(input,{},other),await f.read(input,env,other)]) {
+      assert.ok(!pack.items.some(i=>i.kind==="document" && i.id===draft));
+    }
+    assert.equal((await c.query("SELECT FROM context_request_sources WHERE request_id=$1 AND parent_kind='document' AND parent_id=$2",[request.id,draft])).rowCount,0);
+  };
+  await f.drain();
+  await check();
+  await c.query("DELETE FROM bot_requests WHERE id=$1",[old.id]);
+  await check();
+  await c.query("UPDATE documents SET excerpt='旅費 編集後' WHERE id=$1",[draft]);
+  assert.ok((await f.read(input,{},other)).items.some(i=>i.kind==="document" && i.id===draft));
+});
+
+test("draft markers backfill without changing documents, remain private and follow document deletion", {skip:!READY},async t=>{
+  const f=await semanticFixture(t,{legacy:true});
+  const {c,owner,project}=f;
+  await c.query(file("add-context-index-production.sql"));
+  const old=await f.create(f.task,{});
+  const draft=await completeDraft(f,old.id,"宿泊 旅費 草案");
+  const unrelated=await seedTask(c,owner.id,{projectId:project,title:"別件"});
+  const request=await f.create(unrelated,{instruction:"旅費"});
+  const input={bot_request_id:request.id};
+  const absent=async()=>assert.ok(!(await f.read(input,{})).items.some(i=>i.kind==="document" && i.id===draft));
+  await absent(); // pre-migration fallback
+  const install=()=>c.query(file("add-context-draft-versions-production.sql"));
+  await install();
+  await install();
+  const markers=async()=> (await c.query("SELECT document_id FROM context_unaccepted_drafts WHERE document_id=$1",[draft])).rowCount;
+  assert.equal(await markers(),1);
+  for (const role of roles) {
+    const grants=(await c.query(`SELECT
+      has_table_privilege($1,'context_unaccepted_drafts','SELECT') AS can_read,
+      has_any_column_privilege($1,'context_unaccepted_drafts','INSERT,UPDATE,REFERENCES')
+        OR has_table_privilege($1,'context_unaccepted_drafts','DELETE,TRIGGER,TRUNCATE')
+        OR has_function_privilege($1,'track_context_draft_version()','EXECUTE') AS can_write`,[role])).rows[0];
+    assert.deepEqual(grants,{can_read:role.endsWith("_writer"),can_write:false});
+  }
+  assert.equal(await f.as(markers),0);
+  const readAs=token=>f.as(()=>useBotConnection(c,token,["context:read"],markers));
+  assert.equal(await readAs(await f.connection(f.other,f.scopes)),0);
+  assert.equal(await readAs(f.token),1);
+  await c.query("DELETE FROM bot_requests WHERE id=$1",[old.id]);
+  await install();
+  await absent();
+  assert.equal(await markers(),1);
+  await c.query("DELETE FROM documents WHERE id=$1",[draft]);
+  assert.equal(await markers(),0);
 });
