@@ -1676,9 +1676,9 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
         return json(await run(reader=>reader.getDocumentSheetCapabilities()),200,{"cache-control":"private, no-store"});
       }
       if (request.method === "POST") {
+        const write = async (callback: (writer: ProjectReader) => Promise<unknown>) => readerFactory
+          ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback, ctx);
         if (match[1] && match[2] === "/publish") {
-          const write = async (callback: (writer: ProjectReader) => Promise<unknown>) => readerFactory
-            ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback);
           return json(await write((writer) => writer.publishDocument(match[1]!)));
         }
         let body: unknown;
@@ -1686,8 +1686,6 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
         if (!body || typeof body !== "object" || !("document" in body) || !(body as { document?: unknown }).document || typeof (body as { document?: unknown }).document !== "object") {
           return errorResponse("bad_request", "param is missing or the value is empty: document", 400);
         }
-        const write = async (callback: (writer: ProjectReader) => Promise<unknown>) => readerFactory
-          ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback, ctx);
         const input=(body as {document:Record<string,unknown>}).document;
         if (input.content_format === 'sheet' || Object.hasOwn(input,'sheet')) {
           if (env.DOCUMENT_SHEETS_ENABLED !== 'true') throw new SheetUnavailableError();

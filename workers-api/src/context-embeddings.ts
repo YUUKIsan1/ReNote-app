@@ -3,6 +3,7 @@ import type { Env } from "./types.ts";
 const MODEL = "@cf/baai/bge-m3";
 const DIMENSIONS = 1024;
 const TOP_K = 64;
+export const INDEX_BATCH_SIZE = 8;
 export type Match = {revision: string; part: number; score: number};
 export type ContextBindings = Pick<Env,"CONTEXT_SEMANTIC_ENABLED"|"VECTORIZE"|"AI"|"CONTEXT_QUEUE">;
 // One atomic flag: dropping a separate owner setting must never turn a pilot into global indexing.
@@ -119,9 +120,10 @@ export function lookupSimilar(env: ContextBindings, owner: string, query: string
 // Merge only vector identifiers and scores. Re-authorize all revisions together
 // in the final SQL snapshot; a stale or newly protected source cannot survive.
 export function combineProbes(first: SemanticLookup, next: SemanticLookup): SemanticLookup {
-  if (next.status === "disabled" || next.status === "not_configured") return next;
-  if (!first.matches.length && !first.seen?.length) return next;
-  if (next.status !== "ok" && next.status !== "no_hits") return first;
+  // Even an empty first probe needs a fresh SQL visibility and budget check
+  // when the retry fails. The retry's own error is recorded separately.
+  if (next.status === "vectorize_error" || next.status === "vectorize_timeout") return first;
+  if (next.status !== "ok" && next.status !== "no_hits") return next;
   const best = new Map(first.matches.map(m=>[m.revision,m]));
   for (const m of next.matches) {
     if ((best.get(m.revision)?.score ?? 0) < m.score) best.set(m.revision,m);

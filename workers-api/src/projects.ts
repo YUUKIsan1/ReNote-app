@@ -919,7 +919,7 @@ export class PostgresProjectReader implements ProjectReader {
   }
 
   async publishDocument(id: string) {
-    return publishDocument(this.client, this.userId, id);
+    return publishDocument(this.client, this.userId, id, () => this.onSaved?.("document", [id]));
   }
 
   async listTasks(params: TaskListParams) {

@@ -391,7 +391,9 @@ function parameterize(value: string): string {
   return transliterated.replace(/[^a-z0-9_-]+/g, "-").replace(/-+/g, "-").replace(/^-+|-+$/g, "");
 }
 
-export async function publishDocument(client: PoolClient, userId: string, documentId: string) {
+export async function publishDocument(client: PoolClient, userId: string, documentId: string, onPublished?: () => void) {
+  let changed = false;
+  let result;
   await client.query("BEGIN");
   try {
     if (!/^\d+$/.test(documentId) || BigInt(documentId) <= 0n) throw new DocumentNotFoundError(documentId);
@@ -425,14 +427,17 @@ export async function publishDocument(client: PoolClient, userId: string, docume
          WHERE id = $1::bigint`,
         [documentId, slug],
       );
+      changed = true;
     }
     const payload = await queryDocumentShow(client, userId, documentId);
     await client.query("COMMIT");
-    return { ...payload, public_url: `/p/${slug}` };
+    result = { ...payload, public_url: `/p/${slug}` };
   } catch (error) {
     await client.query("ROLLBACK");
     throw error;
   }
+  if (changed) onPublished?.();
+  return result;
 }
 
 // A stored link can outlive a move on either side. Resolve it at read time, including two unassigned rows.

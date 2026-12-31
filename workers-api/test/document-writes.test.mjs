@@ -237,7 +237,9 @@ function publishClient(locked = {}) {
 
 test("document publishing makes a Japanese-titled draft public with the Rails fallback slug atomically", async () => {
   const client = publishClient();
-  const result = await publishDocument(client, "7", "20");
+  const notifications = [];
+  const result = await publishDocument(client, "7", "20", () => notifications.push(client.calls.at(-1).text));
+  assert.deepEqual(notifications, ["COMMIT"]);
   const update = client.calls.find((call) => call.text.includes("UPDATE documents"));
   assert.deepEqual(update.values, ["20", "shipper-post-20"]);
   assert.equal(result.document.publication_status, "published");
@@ -255,7 +257,7 @@ test("document publishing parameterizes Latin titles while preserving Rails unde
 
 test("document publishing preserves an existing publication without another UPDATE", async () => {
   const client = publishClient({ publication_status: "published", slug: "shipper-existing-20" });
-  const result = await publishDocument(client, "7", "20");
+  const result = await publishDocument(client, "7", "20", () => assert.fail("unchanged publication"));
   assert.equal(result.public_url, "/p/shipper-existing-20");
   assert.equal(client.calls.some((call) => call.text.includes("UPDATE documents")), false);
   assert.equal(client.calls.at(-1).text, "COMMIT");
@@ -264,7 +266,7 @@ test("document publishing preserves an existing publication without another UPDA
 test("document publishing rejects an article without a body and keeps it private", async () => {
   const client = publishClient({ excerpt: "" });
   await assert.rejects(
-    publishDocument(client, "7", "20"),
+    publishDocument(client, "7", "20", () => assert.fail("failed publication")),
     (error) => error instanceof DocumentValidationError && error.details.excerpt[0] === "can't be blank",
   );
   assert.equal(client.calls.some((call) => call.text.includes("UPDATE documents")), false);

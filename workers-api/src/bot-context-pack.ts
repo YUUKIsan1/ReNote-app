@@ -2,7 +2,7 @@ import { splitOvernightInstruction } from "../../shared/bot-overnight.ts";
 import { inspectReferenceLines, stripReferenceLines } from "../../shared/bot-references.ts";
 import type { PoolClient } from "pg";
 import { z } from "zod";
-import { combineProbes, semanticProbe, type ContextBindings, type SemanticLookup } from "./context-embeddings.ts";
+import { combineProbes, INDEX_BATCH_SIZE, semanticProbe, type ContextBindings, type SemanticLookup } from "./context-embeddings.ts";
 import { AuthenticationError } from "./auth.ts";
 import { BotRequestError, browser, recordDeliveredSources } from "./bot-requests.ts";
 import { documentSearchBody, memoSearchBody, searchPattern } from "./search.ts";
@@ -204,8 +204,8 @@ function search(installed: boolean, hybrid: boolean, automatic: boolean, version
       FROM (${scored}) scored
     ) suggestions
     WHERE priority<5 OR score IS NULL OR match_rank>score OR score>=0.60 OR score=best` : scored;
-  // Only optional, otherwise missing sources inside this exact pack may prompt
-  // another read. next_at is set to the acknowledgement time for ready jobs.
+  // A hit from an earlier upsert does not establish that the final batch is
+  // searchable. Count any observed part of that batch, even below the cutoff.
   const refresh = hybrid ? `EXISTS (
     SELECT 1 FROM available c JOIN context_index_jobs j
       ON j.owner_id=$1 AND j.kind=c.kind AND j.source_id=c.id AND j.action='index'
@@ -214,8 +214,12 @@ function search(installed: boolean, hybrid: boolean, automatic: boolean, version
       AND ((j.state='pending' AND j.queued_at>now()-interval '3 minutes')
         OR (j.state='ready' AND j.source_version=c.version AND j.position>0
           AND j.next_at>now()-interval '90 seconds'
-          AND NOT EXISTS (SELECT FROM matches m WHERE m.revision=j.revision)
-          AND (j.revision::text||':'||(j.position-1))<>ALL($14::text[])))
+          AND NOT EXISTS (
+            SELECT FROM generate_series(
+              ((j.position-1)/${INDEX_BATCH_SIZE})*${INDEX_BATCH_SIZE}, j.position-1
+            ) AS final_batch(part)
+            WHERE (j.revision::text||':'||final_batch.part)=ANY($14::text[])
+          )))
   )` : "false";
   return `WITH a AS (${anchor}), matches AS (${matches}), available AS NOT MATERIALIZED (
       SELECT m.* FROM a CROSS JOIN LATERAL (${materials(installed, versions)}) m

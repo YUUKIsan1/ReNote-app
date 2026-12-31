@@ -1309,7 +1309,61 @@ test("first search: only undelivered eligible material prompts a retry until sea
   assert.equal((await f.read(input)).items.some(i=>i.kind==="memo"),false);
 });
 
-test("first search: committed HTTP saves wake only their own jobs; queue errors leave cron recovery", {skip:!READY},async t=>{
+test("first search: an empty probe and failed retry recheck pending material after protection", {skip:!READY},async t=>{
+  const f=await semanticFixture(t);
+  const projectId=await seedProject(f.c,f.owner.id,"旅程");
+  const task=await seedTask(f.c,f.owner.id,{projectId,title:"旅費"});
+  const input={scope:{task_id:task},query:"旅費"};
+  const memo=await seedMemo(f.c,f.owner.id,{projectId,text:"宿泊費は8300円"});
+  const {client:editor}=await makeAuthzDb();
+  t.after(()=>editor.release());
+  const info=t.mock.method(console,"info",()=>{});
+  let probes=0;
+  f.env.VECTORIZE.query=async()=>{
+    if (++probes%2===1) return {matches:[]};
+    if (probes===4) await editor.query(`UPDATE memos SET protection_enabled=true,memo_text='',
+      memo_text_ciphertext='hidden',protection_label='private',protection_key_version=1,protected_at=now() WHERE id=$1`,[memo]);
+    throw Error("unavailable");
+  };
+  const pending=await f.read(input);
+  assert.equal(probes,2);
+  assert.equal(pending.retry_after_seconds,30);
+  assert.equal(JSON.parse(info.mock.calls.at(-1).arguments[0]).retry_status,"vectorize_error");
+  const after=await f.as(()=>queryBrowserContextPack(f.c,f.session,contextPackSchema.parse(input),true,f.env));
+  assert.equal(probes,4);
+  assert.equal(after.retry_after_seconds,undefined);
+  assert.ok(!after.items.some(i=>i.kind==="memo"));
+});
+
+test("first search: a match in an early batch leaves room for the final batch of the same revision", {skip:!READY},async t=>{
+  const f=await semanticFixture(t);
+  const projectId=await seedProject(f.c,f.owner.id,"旅程");
+  const task=await seedTask(f.c,f.owner.id,{projectId,title:"旅費"});
+  const amount="宿泊費は8300円";
+  const memo=await seedMemo(f.c,f.owner.id,{projectId,
+    text:[...Array(8).fill("前置き"),amount,"備考"].join("\n")});
+  await f.drain();
+  const {revision}=(await f.c.query("SELECT revision FROM context_index_jobs WHERE kind='memo' AND source_id=$1 AND state='ready'",[memo])).rows[0];
+  const input={scope:{task_id:task},query:"ホテル",limit:2};
+  const early={id:revision+":0",score:0.51}, late={id:revision+":8",score:0.94};
+  let probes=0;
+  f.env.VECTORIZE.query=async()=>({matches:++probes===2?[late]:[early]});
+  const ready=await f.read(input);
+  assert.equal(probes,2);
+  assert.equal(ready.items.find(i=>i.kind==="memo")?.excerpt,amount);
+  assert.equal(ready.retry_after_seconds,undefined);
+  const partial=await f.read(input);
+  assert.equal(probes,4);
+  assert.equal(partial.items.find(i=>i.kind==="memo")?.excerpt,"前置き");
+  assert.equal(partial.retry_after_seconds,30);
+  assert.equal((await f.read({...input,limit:1})).retry_after_seconds,undefined);
+  assert.equal(probes,5);
+  f.env.VECTORIZE.query=async()=>{probes++;return {matches:[early,{...late,score:0.1}]}};
+  assert.equal((await f.read(input)).retry_after_seconds,undefined);
+  assert.equal(probes,6);
+});
+
+async function savedContextHttp(t){
   const {createWorker}=await import("../src/index.ts");
   const {SignJWT}=await import("jose");
   const f=await semanticFixture(t,{revisions:true});
@@ -1328,6 +1382,40 @@ test("first search: committed HTTP saves wake only their own jobs; queue errors 
     await Promise.all(background.splice(0));
     return (await response.json())[kind].id;
   };
+  const publish=async id=>{
+    const response=await worker.fetch(new Request("https://worker.example/api/v1/documents/"+id+"/publish",{
+      method:"POST",headers:{authorization:"Bearer "+jwt},
+    }),env,{waitUntil(p){background.push(p)}});
+    assert.equal(response.status,200);
+    assert.equal((await response.json()).document.publication_status,"published");
+    await Promise.all(background.splice(0));
+  };
+  return {f,env,save,publish};
+}
+
+test("first search: publishing a new document immediately replaces the draft ticket before cron", {skip:!READY},async t=>{
+  const {f,save,publish}=await savedContextHttp(t);
+  const id=await save("document",{title:"精算の手順",excerpt:"宿泊費は一泊8300円まで"});
+  assert.equal(f.tickets.length,1);
+  const draft=f.tickets.shift();
+  await publish(id);
+  assert.equal(f.tickets.length,1);
+  const published=f.tickets.shift();
+  assert.notEqual(published.revision,draft.revision);
+  await publish(id);
+  assert.equal(f.tickets.length,0);
+  await f.processTicket(draft);
+  assert.equal(f.inputs.length,0);
+  await f.processTicket(published);
+  assert.ok(f.vectors.has(published.revision+":1"));
+  assert.ok([...f.vectors.keys()].every(key=>key.startsWith(published.revision+":")));
+  const pack=await f.read({scope:{task_id:f.task},query:"ホテル"});
+  assert.deepEqual(pack.items.filter(i=>i.kind==="document").map(i=>[i.id,i.excerpt,i.reason]),
+    [[id,"宿泊費は一泊8300円まで","意味の近さ"]]);
+});
+
+test("first search: committed HTTP saves wake only their own jobs; queue errors leave cron recovery", {skip:!READY},async t=>{
+  const {f,env,save}=await savedContextHttp(t);
   for(const [kind,data] of [["memo",{memo_text:"宿泊費"}],["task",{title:"旅費"}],["document",{title:"明細",excerpt:"宿泊先"}]]){
     const key=kind==="document"?null:crypto.randomUUID();
     const id=await save(kind,data,key);

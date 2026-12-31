@@ -1,14 +1,13 @@
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import { withBotManagementDb } from "./bot-management-db.ts";
-import { bounded, embed, enabled, indexingScope, namespace, paragraphs, type ContextBindings } from "./context-embeddings.ts";
+import { bounded, embed, enabled, indexingScope, namespace, paragraphs, INDEX_BATCH_SIZE, type ContextBindings } from "./context-embeddings.ts";
 import type { Env } from "./types.ts";
 
 type Client = Pick<PoolClient,"query">;
 const ticket = z.strictObject({revision:z.uuid(), lease:z.uuid()});
 type Ticket = z.infer<typeof ticket>;
 export type ContextBatch = {messages: readonly {body:unknown; ack():void; retry():void}[]};
-const PARTS = 8;
 const MAX_ATTEMPTS = 5;
 // Check before limiting the pilot batch and again when consuming a queued revision.
 const ownedOrUnassigned = `(s.project_id IS NULL OR EXISTS (
@@ -136,7 +135,7 @@ async function claim(client: Client, scope: string | null): Promise<Ticket[]> {
         SELECT revision FROM candidates
         ORDER BY (row_number() OVER (PARTITION BY priority ORDER BY next_at,revision)>8),
           priority,next_at,revision LIMIT 32
-      ) ${leaseDue}`,[scope==="all",MAX_ATTEMPTS,PARTS,scope==="all" ? null : scope]);
+      ) ${leaseDue}`,[scope==="all",MAX_ATTEMPTS,INDEX_BATCH_SIZE,scope==="all" ? null : scope]);
     return result.rows as Ticket[];
   });
 }
@@ -185,7 +184,7 @@ export async function dispatchSavedContext(client: Client, env: ContextBindings,
       AND state='pending' AND attempts=0 AND lease IS NULL AND next_at<=clock_timestamp()
       AND ($5::uuid IS NULL OR revision=$5) AND NOT ${pausing}
     ORDER BY next_at,revision LIMIT 50 FOR UPDATE SKIP LOCKED
-  ) ${leaseDue}`, [owner,kind,PARTS,ids,revision ?? null]));
+  ) ${leaseDue}`, [owner,kind,INDEX_BATCH_SIZE,ids,revision ?? null]));
   await enqueue(client,env,tickets.rows);
 }
 
@@ -329,7 +328,7 @@ async function applyJob(c: Client, env: ContextBindings, job: Job): Promise<Outc
   const texts:string[] = [], spans:number[] = [];
   for (const part of paragraphs(row.title,row.body ?? "")) {
     if (i++ < position) continue;
-    if (texts.length === PARTS) { more=true; break; }
+    if (texts.length === INDEX_BATCH_SIZE) { more=true; break; }
     texts.push(part.text);
     spans.push(part.start,part.length);
   }
