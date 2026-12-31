@@ -425,3 +425,17 @@ test("validate each visible notification field even when its counterpart is secr
     }
   }
 });
+
+test("a single semantic owner survives releases without widening access or skipping binding checks", async () => {
+  const settings = (text, items = semanticBindings) => metadata([
+    { name: "CONTEXT_SEMANTIC_ENABLED", type: "plain_text", text }, ...items,
+  ]);
+  const cfg = semanticCandidate();
+  cfg.vars.CONTEXT_SEMANTIC_ENABLED = "true";
+  const value = "owner:9223372036854775807";
+  assert.equal((await release(cfg, settings(value))).vars.CONTEXT_SEMANTIC_ENABLED, value);
+  await assert.rejects(release(cfg, settings(value, [])), {message:"Staging semantic search bindings differ"});
+  for (const invalid of ["owner:0","owner:01","owner:9223372036854775808","owner:8,9","owner:8 "]) {
+    await assert.rejects(release(cfg, settings(invalid)), /Invalid or duplicate staging feature flag/);
+  }
+});

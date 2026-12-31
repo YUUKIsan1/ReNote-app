@@ -3,6 +3,7 @@ import { isIP } from "node:net";
 import { resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import { semanticOwner } from "../workers-api/src/context-embeddings.ts";
 import { allowedWebhookTarget, validPilotId } from "../workers-api/src/bot-request-webhook.ts";
 
 class StagingError extends Error {}
@@ -50,7 +51,8 @@ async function readMetadata({ accountId, token }, path, request) {
 }
 
 function checkSemanticBindings(config, bindings) {
-  if (config.vars.CONTEXT_SEMANTIC_ENABLED !== "true") return;
+  const mode = config.vars.CONTEXT_SEMANTIC_ENABLED;
+  if (mode !== "true" && !semanticOwner(mode)) return;
   const fail = () => { throw new StagingError("Staging semantic search bindings differ"); };
   for (const [name, type, entries, configKey, liveKey] of [
     ["AI", "ai", [config.ai]],
@@ -121,7 +123,8 @@ function retainStagingFlags(vars, bindings) {
   const flags = new Map();
   for (const binding of bindings) {
     if (!releaseFlags.has(binding.name)) continue;
-    if (flags.has(binding.name) || binding.type !== "plain_text" || !["true", "false"].includes(binding.text)) {
+    const pilot = binding.name === "CONTEXT_SEMANTIC_ENABLED" && semanticOwner(binding.text);
+    if (flags.has(binding.name) || binding.type !== "plain_text" || (!pilot && !["true", "false"].includes(binding.text))) {
       throw new StagingError("Invalid or duplicate staging feature flag");
     }
     flags.set(binding.name, binding.text);

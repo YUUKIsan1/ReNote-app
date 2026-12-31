@@ -60,3 +60,18 @@ test("unconfigured cron opens no DB, and invalid messages cannot nominate a reco
   await consumeContextBatch({messages:[{body:{user_id:7,document_id:1},ack(){acked++},retry(){assert.fail()}}]}, bindings());
   assert.equal(acked,1);
 });
+
+test("owner-only search checks the authenticated owner before sending any query", async () => {
+  const env = bindings();
+  const run = env.AI.run;
+  const queries = [];
+  env.AI.run = async (...args) => { queries.push(...args[1].text); return run(...args); };
+  for (const value of ["owner:9","owner:","owner:0","owner:08","owner:8 ", "owner:8,9",
+    "owner:9223372036854775808", "owner:8\n", "true "]) {
+    assert.deepEqual(await findSimilar({...env,CONTEXT_SEMANTIC_ENABLED:value},"8","他人"),[]);
+  }
+  assert.deepEqual(queries,[]);
+  env.CONTEXT_SEMANTIC_ENABLED = "owner:8";
+  assert.deepEqual(await findSimilar(env,"8","旅費"),[{revision,part:3,score:0.8}]);
+  assert.deepEqual(queries,["旅費"]);
+});

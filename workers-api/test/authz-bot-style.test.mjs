@@ -1017,3 +1017,66 @@ test("semantic receipts combine the delivered page and pack without tracking a l
   assert.equal(links.filter(r=>r.parent_kind==="document"&&r.parent_id===one).length,1);
   assert.equal(links.filter(r=>r.parent_kind==="memo"&&r.parent_id===extra).length,1);
 });
+
+test("single semantic owner limits backfill, queue, stale deliveries and search but keeps purging", {skip:!READY}, async t=>{
+  const f=await semanticFixture(t);
+  const {owner,other,c,env,project,inputs,deleted,vectors,tickets}=f;
+  const progress=async()=> (await c.query("SELECT * FROM context_index_progress ORDER BY kind")).rows;
+  const initial=await progress();
+  const allowed=await seedMemo(c,owner.id,{projectId:project,text:"宿泊施設の上限は8300円"});
+  await seedMemo(c,other.id,{text:"別人のメモ"});
+  const otherJobs=async()=> (await c.query("SELECT kind,source_id,attempts,state FROM context_index_jobs WHERE owner_id=$1 AND action='index' ORDER BY kind,source_id",[other.id])).rows;
+  const waiting=await otherJobs();
+  assert.ok(waiting.length);
+  env.CONTEXT_SEMANTIC_ENABLED="owner:"+owner.id;
+  await f.drain();
+  assert.deepEqual(await progress(),initial);
+  assert.deepEqual(await otherJobs(),waiting);
+  assert.ok(inputs.includes("スタイル")); // existed before the migration
+  assert.ok(!inputs.includes("別人のメモ"));
+  assert.ok([...vectors.values()].every(v=>v.namespace==="owner-"+owner.id));
+  assert.ok((await f.read()).items.some(i=>i.kind==="memo" && i.id===allowed && i.reason==="意味の近さ"));
+  await seedMemo(c,owner.id,{projectId:project,text:"切替後の送信禁止"});
+  await f.dispatch();
+  assert.ok(tickets.length);
+  const before=inputs.length;
+  env.CONTEXT_SEMANTIC_ENABLED="owner:"+other.id;
+  while(tickets.length) await f.processTicket(tickets.shift());
+  assert.ok(!(await f.read()).items.some(i=>i.kind==="memo" && i.id===allowed));
+  assert.equal(inputs.length,before);
+  await c.query("DELETE FROM memos WHERE id=$1",[allowed]);
+  await f.drain();
+  assert.ok(deleted.length);
+  assert.ok(!inputs.includes("切替後の送信禁止"));
+  assert.ok(inputs.includes("別人のメモ"));
+  env.CONTEXT_SEMANTIC_ENABLED="true";
+  await f.drain();
+  assert.ok(inputs.includes("切替後の送信禁止"));
+  assert.ok((await progress()).every(r=>r.last_id===r.until_id));
+});
+
+test("owner-only draft and redo retrieve unattached evidence beyond lexical matches", {skip:!READY}, async t=>{
+  const f=await semanticFixture(t);
+  f.env.CONTEXT_SEMANTIC_ENABLED="owner:"+f.owner.id;
+  const text="宿泊施設は一泊8300円まで。領収証の提出先は経理室。";
+  const memo=await seedMemo(f.c,f.owner.id,{projectId:f.project,text});
+  await f.drain();
+  const request=await f.create(f.task,{instruction:"旅費 ホテル代の精算案内"});
+  const evidence=pack=>pack.items.find(i=>i.kind==="memo" && i.id===memo);
+  const initial={bot_request_id:request.id};
+  const excluded={...f.env,CONTEXT_SEMANTIC_ENABLED:"owner:"+f.other.id};
+  const lexical=await f.read(initial,excluded);
+  assert.ok(lexical.items.some(i=>i.kind==="task" && i.id===f.task));
+  assert.equal(evidence(lexical),undefined);
+  const firstPack=await f.read(initial);
+  assert.equal(evidence(firstPack)?.reason,"意味の近さ");
+  assert.equal(evidence(firstPack)?.excerpt,text);
+  const first=await completeDraft(f,request.id,"ホテル代の手続き");
+  const redo=await f.as(()=>reviewBrowserBotRequest(f.c,f.session,request.id,
+    {decision:"redo",note:"金額を先頭に二行で",client_operation_id:crypto.randomUUID()},
+    {overnight:true,canNotify:()=>false}));
+  const next=await f.read({bot_request_id:redo.reply.id});
+  assert.equal(next.previous_draft?.id,first);
+  assert.equal(evidence(next)?.reason,"意味の近さ");
+  assert.equal(evidence(next)?.excerpt,text);
+});

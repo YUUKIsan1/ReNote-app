@@ -1,7 +1,7 @@
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import { withBotManagementDb } from "./bot-management-db.ts";
-import { bounded, embed, enabled, namespace, paragraphs, type ContextBindings } from "./context-embeddings.ts";
+import { bounded, embed, enabled, indexingScope, namespace, paragraphs, type ContextBindings } from "./context-embeddings.ts";
 import type { Env } from "./types.ts";
 
 type Client = Pick<PoolClient,"query">;
@@ -55,6 +55,27 @@ export function backfillContext(client: Client, limit = 32) {
   });
 }
 
+// The migration cursor is global. A pilot must leave it untouched for the other owners.
+// Existing jobs (including failed ones) are durable markers for the selected account.
+function backfillOwner(client: Client, owner: string) {
+  return transaction(client, async () => {
+    let remaining = 32;
+    for (const [kind, {table, allowed}] of Object.entries(sources)) {
+      const result = await client.query(`WITH page AS MATERIALIZED (
+        SELECT s.user_id,s.id FROM ${table} s
+        WHERE s.user_id=$1 AND s.id <= (SELECT until_id FROM context_index_progress WHERE kind=$2)
+          AND NOT EXISTS (SELECT FROM context_index_jobs j WHERE j.owner_id=$1 AND j.kind=$2
+            AND j.source_id=s.id AND j.action='index')
+          AND ${allowed}
+        ORDER BY s.id LIMIT $3 FOR SHARE OF s SKIP LOCKED
+      ) INSERT INTO context_index_jobs(owner_id,kind,source_id,action)
+          SELECT user_id,$2,id,'index' FROM page ON CONFLICT DO NOTHING`, [owner,kind,remaining]);
+      remaining -= result.rowCount ?? 0;
+      if (!remaining) break;
+    }
+  });
+}
+
 function reportFailure() {
   console.error({event:"context_index.failed"});
 }
@@ -65,7 +86,7 @@ function reportFailure() {
 const pausing = `EXISTS (SELECT FROM users u JOIN withdrawal_storage_cleanups w ON w.supabase_id=u.supabase_id
   WHERE u.id=owner_id AND NOT EXISTS (SELECT FROM withdrawn_users x WHERE x.supabase_id=u.supabase_id))`;
 
-async function claim(client: Client, indexing: boolean): Promise<Ticket[]> {
+async function claim(client: Client, scope: string | null): Promise<Ticket[]> {
   return transaction(client, async () => {
     // A paused attempt does not spend the retry budget, even if its consumer crashed.
     await client.query(`UPDATE context_index_jobs SET lease=NULL,attempts=0,next_at=clock_timestamp(),
@@ -82,7 +103,7 @@ async function claim(client: Client, indexing: boolean): Promise<Ticket[]> {
         CROSS JOIN LATERAL (
           SELECT revision,next_at FROM context_index_jobs
           WHERE state='pending' AND next_at<=clock_timestamp() AND attempts<$2 AND NOT ${pausing}
-            AND action=lane.action AND rechecking=lane.watch AND ($1::boolean OR action='delete')
+            AND action=lane.action AND rechecking=lane.watch AND (action='delete' OR $1::boolean OR owner_id=$4::bigint)
           ORDER BY next_at,revision LIMIT lane.slots FOR UPDATE SKIP LOCKED
         ) work
       ), due AS (
@@ -93,7 +114,7 @@ async function claim(client: Client, indexing: boolean): Promise<Ticket[]> {
         uncertain=uncertain OR (action='index' AND written>position),
         next_at=clock_timestamp()+interval '5 minutes',
         reserved=CASE WHEN action='index' THEN greatest(reserved,position+$3) ELSE reserved END
-        FROM due WHERE j.revision=due.revision RETURNING j.revision,j.lease`,[indexing,MAX_ATTEMPTS,PARTS]);
+        FROM due WHERE j.revision=due.revision RETURNING j.revision,j.lease`,[scope==="all",MAX_ATTEMPTS,PARTS,scope==="all" ? null : scope]);
     return result.rows as Ticket[];
   });
 }
@@ -110,10 +131,11 @@ async function fail(client:Client, work:Ticket, possibleWrite=false) {
 
 export async function dispatchContext(client: Client, env: ContextBindings) {
   if (!env.CONTEXT_QUEUE?.send || !env.VECTORIZE?.deleteByIds || !env.VECTORIZE.getByIds) return;
-  const indexing = enabled(env);
+  const scope = indexingScope(env);
   // A locked backfill page must not block unrelated protection/deletion jobs.
-  if (indexing) await backfillContext(client).catch(reportFailure);
-  const tickets = await claim(client,indexing);
+  if (scope === "all") await backfillContext(client).catch(reportFailure);
+  else if (scope) await backfillOwner(client,scope).catch(reportFailure);
+  const tickets = await claim(client,scope);
   for (const work of tickets) {
     try { await env.CONTEXT_QUEUE.send(work); }
     catch { await fail(client,work); }
@@ -212,7 +234,7 @@ async function paused(c: Client, owner:string) {
 
 async function applyJob(c: Client, env: ContextBindings, job: Job) {
   const {owner_id,source_id,revision,position} = job;
-  if (await paused(c,owner_id) || (job.action==="index" && !enabled(env))) {
+  if ((job.action==="index" && !enabled(env,owner_id)) || await paused(c,owner_id)) {
     await c.query("UPDATE context_index_jobs SET lease=NULL,attempts=0,written=CASE WHEN action='index' THEN position ELSE written END,next_at=clock_timestamp() WHERE revision=$1",[revision]);
     return;
   }
