@@ -83,9 +83,8 @@ function reportFailure() {
   console.error({event:"context_index.failed"});
 }
 
-// One line per job attempt so the time from queueing to searchable can be
-// measured. Fixed codes, counts and durations only: never a revision, owner,
-// source ID, text or error message. Logging never changes job handling.
+// "ready" covers DB completion after write acknowledgement. Visibility in
+// search may follow later. Log only fixed codes, counts and durations.
 type AttemptLog = {
   job_action?: "index" | "delete"; kind?: string; attempt?: number;
   outcome: string; reason: string;
@@ -341,7 +340,11 @@ export async function processContextTicket(client:Client, env:ContextBindings, w
         AND state='pending' AND next_at>clock_timestamp() FOR UPDATE`,[work.revision,work.lease]);
       if (row.rows[0]) {
         seen = row.rows[0];
-        timing = {queued_ms: ms(row.rows[0].queued_ms), started_ms: ms(row.rows[0].queued_ms)};
+        // The DB age already includes reservation or deletion checks. Align
+        // it with the start of this attempt before adding its full duration.
+        const age = ms(row.rows[0].queued_ms);
+        const start = age === null ? null : Math.max(0, age - since(startedAt));
+        timing = {queued_ms: start, started_ms: start};
         result = await applyJob(client,env,row.rows[0] as Job);
       }
     });
@@ -352,8 +355,9 @@ export async function processContextTicket(client:Client, env:ContextBindings, w
   }
   const done: Outcome = result ?? {outcome:"skipped", reason:"stale_lease"};
   const job = seen as {action:"index"|"delete"; kind:string; attempts:number} | null;
+  const duration = since(startedAt);
   logAttempt({...(job ? {job_action:job.action, kind:job.kind, attempt:job.attempts} : {}),
-    ...done, ...timing, duration_ms: since(startedAt), completed_ms: timing.queued_ms == null ? null : timing.queued_ms + since(startedAt)});
+    ...done, ...timing, duration_ms: duration, completed_ms: timing.started_ms == null ? null : timing.started_ms + duration});
 }
 
 export async function consumeContextBatch(batch:ContextBatch, env:Env) {

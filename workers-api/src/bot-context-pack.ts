@@ -231,20 +231,20 @@ function search(installed: boolean, hybrid: boolean, automatic: boolean, version
 type IndexCounts = {not_ready: number; failed: number; stale_revision: number; unindexed: number};
 // Counts only. Sources follow the same visibility rules as indexing, and the
 // project is the one already resolved for this pack. Nothing here is returned.
-async function indexCounts(client: Client, owner: string, project: string | null): Promise<IndexCounts | null> {
+async function indexCounts(client: Client, owner: string, project: string): Promise<IndexCounts | null> {
   let saved = false;
   try {
     await client.query("SAVEPOINT context_search_log");
     saved = true;
     const { rows } = await client.query(`WITH src AS (
         SELECT 'task' AS kind, s.id, s.xmin::text AS version FROM tasks s
-          WHERE s.user_id=$1 AND s.project_id IS NOT DISTINCT FROM $2::bigint AND public.context_task_visible(s.user_id,s.id)
+          WHERE s.user_id=$1 AND s.project_id=$2::bigint AND public.context_task_visible(s.user_id,s.id)
         UNION ALL
         SELECT 'document', s.id, s.xmin::text FROM documents s
-          WHERE s.user_id=$1 AND s.project_id IS NOT DISTINCT FROM $2::bigint AND public.context_document_visible(s.user_id,s.id)
+          WHERE s.user_id=$1 AND s.project_id=$2::bigint AND public.context_document_visible(s.user_id,s.id)
         UNION ALL
         SELECT 'memo', s.id, s.xmin::text FROM memos s
-          WHERE s.user_id=$1 AND s.project_id IS NOT DISTINCT FROM $2::bigint AND NOT s.protection_enabled
+          WHERE s.user_id=$1 AND s.project_id=$2::bigint AND NOT s.protection_enabled
       ), jobs AS (
         SELECT kind, source_id, state, source_version FROM context_index_jobs WHERE owner_id=$1 AND action='index'
       )
@@ -263,9 +263,10 @@ async function indexCounts(client: Client, owner: string, project: string | null
 }
 
 async function logSemanticSearch(client: Client, owner: string, lookup: SemanticLookup,
-  hits: {reason?: string}[], pack: ReturnType<typeof buildContextPack>, project: string | null, installed: boolean) {
+  hits: {reason?: string}[], pack: ReturnType<typeof buildContextPack>, project: string | null) {
   try {
-    const index = installed && lookup.status !== "not_installed" ? await indexCounts(client, owner, project) : null;
+    // Unassigned sources do not belong to a shared project.
+    const index = project != null && lookup.status !== "not_installed" ? await indexCounts(client, owner, project) : null;
     const delivered = [...pack.items, ...(pack.previous_draft ? [pack.previous_draft] : [])];
     console.info(JSON.stringify({
       event: "context_search",
@@ -324,7 +325,7 @@ async function readPack(client: Client, owner: string, subject: string, connecti
       kind:s.kind==="draft" || s.kind==="style_note" ? "document" : s.kind,
     })));
   }
-  await logSemanticSearch(client, owner, lookup, rows.filter(r => r.id), pack, current.project_id, installed);
+  await logSemanticSearch(client, owner, lookup, rows.filter(r => r.id), pack, current.project_id);
   return {
     ...pack,
     request: current.request_id ? { id: current.request_id, operation: current.operation } : null,

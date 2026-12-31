@@ -57,6 +57,22 @@ test("semantic lookup reports a distinct internal status for every outcome", asy
   assert.equal(noHits.matched_revisions, 0);
 });
 
+test("malformed Vectorize responses are errors, not empty search results", async () => {
+  const baseline = await packWith({});
+  for (const response of [null, {}, { matches: 1 }, { matches: null }]) {
+    const env = bindings();
+    env.VECTORIZE.query = async () => response;
+    const lookup = await lookupSimilar(env, "8", "旅費");
+    assert.equal(lookup.status, "vectorize_error");
+    assert.equal(lookup.vector_rows, null);
+    assert.equal(lookup.matched_revisions, 0);
+    assert.deepEqual(await findSimilar(env, "8", "旅費"), []);
+    const { pack, logs } = await packWith(env);
+    assert.equal(JSON.parse(logs[0][0]).semantic_status, "vectorize_error");
+    assert.deepEqual(pack, baseline.pack);
+  }
+});
+
 test("semantic lookup separates embedding and Vectorize timeouts", async () => {
   const slowEmbed = await lookupSimilar({ ...bindings(), AI: { run: never } }, "8", "本文");
   assert.equal(slowEmbed.status, "embedding_timeout");
@@ -165,8 +181,47 @@ const jobRow = (patch = {}) => ({ ...work, owner_id: "8", kind: "memo", source_i
   reserved: 8, written: 0, uncertain: false, rechecking: false, checked_through: 0, deletion_pending: false,
   source_version: null, attempts: 2, queued_ms: 1500, ...patch });
 
-test("index attempts log outcome, reason, attempt number and queue timing without identifiers", async () => {
+for (const action of ["index", "delete"]) {
+  test(`the ${action} attempt counts the first transaction once`, async t => {
+    let now = 0;
+    t.mock.method(performance, "now", () => now);
+    const env = bindings();
+    const job = jobRow({action, reserved: 1, written: 1, checked_through: 1, queued_ms: 1200});
+    const db = ticketDb([
+      ["SET written=reserved", () => {
+        if (action === "delete") return {rowCount: 0};
+        now += 200;
+        return {rowCount: 1};
+      }],
+      ["SELECT revision,position,reserved,written", {rows: [job]}],
+      ["FOR UPDATE", {rows: [job]}],
+      ["FROM memos s", {rows: [{version: "5", body: "本文"}]}],
+    ]);
+    let removed = false;
+    env.VECTORIZE.getByIds = async ids => {
+      if (removed) return [];
+      now += 200;
+      return ids.map(id => ({id}));
+    };
+    env.VECTORIZE.upsert = env.VECTORIZE.deleteByIds = async () => {
+      removed = action === "delete";
+      now += 30;
+      return {mutationId: "ok"};
+    };
+    const {info: [line]} = await capture(() => processContextTicket(db, env, work));
+    assert.equal(line.outcome, action === "index" ? "ready" : "removed");
+    assert.equal(line.duration_ms, 230);
+    assert.equal(line.completed_ms, 1230);
+    assert.equal(line.queued_ms, 1000);
+    assert.equal(line.started_ms, 1000);
+  });
+}
+
+test("index attempts log outcome, reason, attempt number and queue timing without identifiers", async t => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
   const env = bindings();
+  env.VECTORIZE.upsert = async () => { now += 77; return {mutationId: "ok"}; };
   const ready = ticketDb([
     ["SET written=reserved", { rows: [], rowCount: 1 }],
     ["FOR UPDATE", { rows: [jobRow()], rowCount: 1 }],
@@ -183,10 +238,11 @@ test("index attempts log outcome, reason, attempt number and queue timing withou
   assert.equal(line.kind, "memo");
   assert.equal(line.queued_ms, 1500);
   assert.equal(line.started_ms, 1500);
-  assert.ok(line.completed_ms >= 1500 && line.duration_ms >= 0);
+  assert.equal(line.duration_ms, 77);
+  assert.equal(line.completed_ms, 1577);
   assert.deepEqual(Object.keys(line).sort(), ["attempt", "completed_ms", "duration_ms", "event", "job_action", "kind",
     "outcome", "queued_ms", "reason", "started_ms"]);
-  const text = JSON.stringify(line);
+  const text = Object.values(line).filter(value => typeof value === "string").join("\n");
   for (const secret of [work.revision, work.lease, "宿泊費", "77"]) assert.ok(!text.includes(secret), secret);
 
   const failing = { ...env, AI: { run: async () => { throw Error("private provider body"); } } };

@@ -110,11 +110,12 @@ export async function lookupSimilar(env: ContextBindings, owner: string, query: 
     return {...result, status: timedOut(error) ? "vectorize_timeout" : "vectorize_error", vectorize_ms: elapsed(started)};
   }
   result.vectorize_ms = elapsed(started);
-  // An unexpected response shape used to surface as an empty result from the outer catch.
   try {
-    const matches = parseMatches(response?.matches);
+    const rows = response?.matches;
+    if (!Array.isArray(rows)) return {...result, status:"vectorize_error"};
+    const matches = parseMatches(rows);
     return {...result, status: matches.length ? "ok" : "no_hits", matches,
-      vector_rows: Array.isArray(response?.matches) ? response.matches.length : null, matched_revisions: matches.length};
+      vector_rows: rows.length, matched_revisions: matches.length};
   } catch {
     return {...result, status:"vectorize_error"};
   }

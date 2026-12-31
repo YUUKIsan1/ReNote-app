@@ -413,6 +413,28 @@ async function semanticFixture(t,{legacy=false}={}) {
     backfill:()=>f.as(()=>backfillContext(c,1))};
 }
 
+test("context search counts only a resolved project, never all unassigned sources", {skip:!READY}, async t=>{
+  const {c, owner, read} = await semanticFixture(t);
+  const info = t.mock.method(console, "info", () => {});
+  const task = await seedTask(c, owner.id);
+  const input = {scope: {task_id: task}, query: "旅費"};
+  const before = await read(input);
+  await seedMemo(c, owner.id, {text: "旅費"});
+  await seedDocument(c, owner.id, {title: "旅費"});
+  const after = await read(input);
+  assert.deepEqual(before.items.map(i => [i.kind, i.id]), [["task", task]]);
+  assert.deepEqual(after, before);
+  await read(); // The fixture's project has one pending task.
+  const logs = info.mock.calls.map(call => JSON.parse(call.arguments[0])).filter(line => line.event === "context_search");
+  assert.equal(logs.length, 3);
+  assert.deepEqual(logs.map(line => line.index_not_ready), [null, null, 1]);
+  for (const line of logs.slice(0, 2)) {
+    assert.equal(line.index_failed, null);
+    assert.equal(line.index_stale_revision, null);
+    assert.equal(line.index_unindexed, null);
+  }
+});
+
 test("semantic hits use current authorized paragraphs and fall back to keywords without bindings", {skip:!READY}, async t=>{
   const f=await semanticFixture(t);
   const {owner,c,project,other,env,read}=f;
