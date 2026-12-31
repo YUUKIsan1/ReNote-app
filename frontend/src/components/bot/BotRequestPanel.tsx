@@ -1,11 +1,15 @@
 "use client"
 
+import { tokyoDay } from "../../../../shared/task-line.ts"
+import { DailyLimitNotice } from "@/components/common/DailyLimitNotice"
+
 import { ActionLabel, RetryLabel } from "@/components/common/ActionFeedback"
 import { useCallback, useContext, useEffect, useId, useRef, useState, type ComponentProps } from "react"
 import Link from "./BotRequestLink"
 import { BotRequestSourceStateContext } from "./BotRequestSourceStateContext"
+import { DraftCheckBadge } from "./DraftCheckBadge"
 import { BotConversationHistory } from "./BotConversationHistory"
-import { completionDeadline, localDeadlineValue, formatBotDeadlineJst, botDeadlineErrorMessage, OVERNIGHT_COPY, OVERNIGHT_NOTE_MAX_CHARS, overnightNoteLength, reissueDraft, type BotRequestMode, type BotRequestPreferences, type ConversationTurn } from "@/lib/bot/conversations"
+import { draftCorrection, completionDeadline, localDeadlineValue, formatBotDeadlineJst, botDeadlineErrorMessage, OVERNIGHT_COPY, OVERNIGHT_NOTE_MAX_CHARS, overnightNoteLength, reissueDraft, type BotRequestMode, type BotRequestPreferences, type ConversationTurn } from "@/lib/bot/conversations"
 import { Bot, Check, ChevronDown, FileText, Paperclip } from "lucide-react"
 import { TASK_STATUS_LABELS } from "@/lib/tasks/standard-statuses"
 import type { TaskStatus } from "@/types/task"
@@ -26,7 +30,7 @@ import { BotAgentMenu, type BotAgentPickerControl } from "./BotAgentMenu"
 
 type SourceKind = "task" | "document"
 type Operation = "create_document_draft" | "set_task_status"
-type Saved = { request: { id: string; state: string; source_href: string; result_href: string | null; expires_at?: string }; wake: WakeCode }
+type Saved = { usage_limited?: boolean; usage_day?: string; request: { id: string; state: string; source_href: string; result_href: string | null; expires_at?: string }; wake: WakeCode }
 type HistoryItem = ConversationTurn & { created_by_bot?: boolean }
 type HistoryPage = { requests: HistoryItem[]; truncated: boolean; latest_draft_href?: string | null }
 
@@ -197,7 +201,7 @@ export function BotRequestComposer({ referenceSelection, active = true, agentPic
   </>
 }
 
-function BotRequestForm({ referenceSelection, active = true, agentPicker, historyInList = false, initialPreferences, onPreferencesChange, embedded = false, reissue, replyToRequestId, replyConnectionId, otherPending = false, onPreviewTitle, onChangeSource, owner, sourceKind, sourceId, status, instruction, initialOperationId, onBusyChange, onInstructionChange, onClose, onSaved }: { referenceSelection: ReferenceSelection; active?: boolean; agentPicker?: BotAgentPickerControl; historyInList?: boolean; onChangeSource?: () => void; initialPreferences?: BotRequestPreferences; onPreferencesChange?: (value: BotRequestPreferences) => void; embedded?: boolean; reissue?: ConversationTurn; replyToRequestId?: string; replyConnectionId?: string; otherPending?: boolean; onPreviewTitle?: (kind: SourceKind, id: string, title: string) => void; owner: string; sourceKind: SourceKind; sourceId: string; status?: string; instruction: string; initialOperationId?: string; onBusyChange?: (busy: boolean) => void; onInstructionChange: (text: string) => void; onClose: () => void; onSaved: () => void }) {
+function BotRequestForm({ referenceSelection, active = true, agentPicker, historyInList = false, initialPreferences, onPreferencesChange, embedded = false, reissue, replyToRequestId, replyConnectionId, replyAttachment, otherPending = false, onPreviewTitle, onChangeSource, owner, sourceKind, sourceId, status, instruction, initialOperationId, onBusyChange, onInstructionChange, onClose, onSaved }: { referenceSelection: ReferenceSelection; active?: boolean; agentPicker?: BotAgentPickerControl; historyInList?: boolean; onChangeSource?: () => void; initialPreferences?: BotRequestPreferences; onPreferencesChange?: (value: BotRequestPreferences) => void; embedded?: boolean; reissue?: ConversationTurn; replyToRequestId?: string; replyConnectionId?: string; replyAttachment?: ConversationTurn["source_attachment"]; otherPending?: boolean; onPreviewTitle?: (kind: SourceKind, id: string, title: string) => void; owner: string; sourceKind: SourceKind; sourceId: string; status?: string; instruction: string; initialOperationId?: string; onBusyChange?: (busy: boolean) => void; onInstructionChange: (text: string) => void; onClose: () => void; onSaved: (limitedDay: string | null) => void }) {
   const sourceState = useContext(BotRequestSourceStateContext)
   const [previewRevision, setPreviewRevision] = useState(sourceState.revision)
   const sourceReady = !sourceState.blockedReason && previewRevision === sourceState.revision
@@ -288,8 +292,15 @@ function BotRequestForm({ referenceSelection, active = true, agentPicker, histor
   const selected = operations.includes(operation) ? operation : operations[0]
   const needsBinding = !connection
   const taskBodyBytes = preview?.task_body_supported === true ? preview.task_body_attachment_bytes : undefined
-  const includesTaskBody = sourceKind === "task" && typeof taskBodyBytes === "number"
-  const attachmentBytes = includesTaskBody ? taskBodyBytes : preview?.attachment_bytes ?? 0
+  const [expandAttachment, setExpandAttachment] = useState(false)
+  const priorAttachment = reissue?.source_attachment ?? replyAttachment
+  const followUp = Boolean(replyToRequestId || reissue)
+  const canExpand = followUp && priorAttachment !== "body" && (sourceKind === "document" || typeof taskBodyBytes === "number")
+  const expand = canExpand && expandAttachment
+  const includeSource = !followUp || priorAttachment === "body" || (sourceKind === "task" && priorAttachment === "title") || expand
+  const includesTaskBody = sourceKind === "task" && typeof taskBodyBytes === "number" && (!followUp || priorAttachment === "body" || expand)
+  const attachmentLabel = !includeSource ? "添付なし" : sourceKind === "task" && !includesTaskBody ? "タイトルのみ" : "タイトルと本文"
+  const attachmentBytes = !includeSource ? 0 : includesTaskBody ? taskBodyBytes : preview?.attachment_bytes ?? 0
   const oversized = Boolean(preview && attachmentBytes > preview.attachment_limit)
   const conversations = preview?.request_options?.enabled === true
   const deadlineOptions = preview ? botRequestDeadlineOptions(preview, connectionId) : undefined
@@ -354,6 +365,7 @@ function BotRequestForm({ referenceSelection, active = true, agentPicker, histor
           // A browser request stays explicitly connection-scoped when the shared MCP route cannot change.
         }
       }
+      const submittedDay = tokyoDay()
       const result = await apiFetchForOwner<Saved>("/api/v1/bot/requests", owner, {
         method: "POST",
         body: JSON.stringify({
@@ -366,15 +378,17 @@ function BotRequestForm({ referenceSelection, active = true, agentPicker, histor
           // Overnight uses the Worker's fixed production-pack template plus the optional note.
           ...(overnight ? (cleanedPrompt.trim() ? { overnight_note: cleanedPrompt.trim() } : {}) : { instruction: cleanedPrompt }),
           ...(references.length ? { reference_document_ids: references.map(item => item.id) } : {}),
-          include_source_text: true,
+          include_source_text: includeSource,
+          ...(replyToRequestId && expand ? { expand_source_attachment: true } : {}),
           ...(includesTaskBody ? { include_task_body: true } : {}),
           ...(conversations ? { request_mode: mode, ...(dueAt ? { due_at: dueAt } : {}), ...(replyToRequestId ? { reply_to_request_id: replyToRequestId } : {}) } : {}),
           ...(selected === "set_task_status" && !overnight ? { target_status: targetStatus } : {}),
         }),
       })
       if (!replyToRequestId && !reissue) rememberBotChoice(owner, connection.id, rememberedRoute)
-      setSaved(result)
-      onSaved()
+      const limitedDay = result.usage_limited ? result.usage_day ?? submittedDay : null
+      setSaved({ ...result, usage_day: limitedDay ?? undefined })
+      onSaved(limitedDay)
     } catch (cause) {
       const failure = requestFailure(cause)
       setError(failure)
@@ -399,7 +413,12 @@ function BotRequestForm({ referenceSelection, active = true, agentPicker, histor
         <h2 id={titleId} className="text-base font-semibold text-text-primary">{reissue ? "依頼を出し直す" : "Botに頼む"}</h2>
         <button ref={opener} className="action-secondary" disabled={Boolean((replyToRequestId || reissue) && pending) || otherPending} onClick={onClose} type="button">閉じる</button>
       </div>}
-      {!embedded && (!error || preview) && <p className="mt-3 text-sm leading-6 text-text-secondary">依頼文と対象の保存済みの内容をBotへ渡します。公開・承認はしません。</p>}
+      {!embedded && (!error || preview) && <p className="mt-3 text-sm leading-6 text-text-secondary">
+        {preview && (includeSource
+          ? `依頼文に対象の${attachmentLabel}を添付します。`
+          : references.length ? "依頼文と選んだ参考資料のリンクを渡します。" : "依頼文のみを渡します。")}
+        公開・承認はしません。
+      </p>}
       {!preview && pending && <p role="status" className="text-sm leading-6 text-text-secondary">対象とBot接続を確認しています…</p>}
       {error && <div className="mt-3">
         <BotRequestNotice {...error} separate={separateSettings}
@@ -410,6 +429,7 @@ function BotRequestForm({ referenceSelection, active = true, agentPicker, histor
       ) : saved ? (
         <div className="mt-4 space-y-3">
           <p role="status" className="text-sm text-text-primary">依頼を保存しました。{historyInList ? "結果は「履歴一覧」で確認できます。" : "結果は下の依頼の履歴で確認できます。"}</p>
+          {saved.usage_day && <DailyLimitNotice key={saved.usage_day} day={saved.usage_day} />}
           {conversations && <p className="text-sm leading-6 text-text-secondary">{wakeMessage(saved.wake)}</p>}
           {/* Restore this block to show wake details and retry controls. */}
           <DeferredBotRequestUi>
@@ -495,14 +515,26 @@ function BotRequestForm({ referenceSelection, active = true, agentPicker, histor
           </DeferredBotRequestUi>
           {mode !== "overnight" && <BotInstructionEditor id={titleId} value={instruction} disabled={!active || pending || otherPending} inputRef={instructionRef} onChange={changeInstruction} canUndo={instructionUndo.length > 0} onUndo={() => { if (pending || otherPending) return; const previous = instructionUndo.at(-1); if (previous !== undefined) { setInstructionUndo(current => current.slice(0, -1)); onInstructionChange(previous) } }} />}
           <div className="space-y-3">
-            <div className="flex items-center justify-between gap-2"><h3 className="flex items-center gap-2 text-sm font-semibold text-text-primary"><Paperclip aria-hidden className="h-4 w-4 text-text-secondary" />参照するドキュメント・資料</h3>{preview && <span className="shrink-0 text-xs text-text-secondary">{1 + references.length}件</span>}</div>
+            <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="flex items-center gap-2 text-sm font-semibold text-text-primary"><Paperclip aria-hidden className="h-4 w-4 text-text-secondary" />参照するドキュメント・資料</h3>{preview && <span className="shrink-0 text-xs text-text-secondary">添付 {references.length + (includeSource ? 1 : 0)}件</span>}</div>
             <div className="rounded-xl border border-border-default bg-card p-4">
+              <p className="mb-2 text-xs font-semibold text-text-secondary">依頼対象</p>
               <div className="flex min-w-0 items-center gap-3">
                 <FileText aria-hidden className="h-5 w-5 shrink-0 text-brand" />
-                <div className="min-w-0 flex-1"><p className="break-words text-sm font-medium text-text-primary">{preview ? preview.title_preview || "無題" : "対象を確認しています…"}</p><p className="mt-1 text-xs text-text-secondary">対象の内容: {(attachmentBytes / 1024).toFixed(1)} KB / 上限 {((preview?.attachment_limit ?? 16384) / 1024).toFixed(0)} KB</p></div>
-                {preview && !oversized && <Check aria-hidden className="h-4 w-4 shrink-0 text-brand" />}
+                <div className="min-w-0 flex-1">
+                  <p className="break-words text-sm font-medium text-text-primary">{preview ? preview.title_preview || "無題" : "対象を確認しています…"}</p>
+                  {preview && <p className="mt-1 text-xs text-text-secondary">
+                    {attachmentLabel}
+                    {includeSource && ` · ${(attachmentBytes / 1024).toFixed(1)} KB / 上限 ${((preview.attachment_limit ?? 16384) / 1024).toFixed(0)} KB`}
+                  </p>}
+                </div>
+                {preview && includeSource && !oversized && <Check aria-hidden className="h-4 w-4 shrink-0 text-brand" />}
               </div>
-              <p className="mt-3 text-xs leading-6 text-text-secondary">{sourceKind === "document" ? "依頼文・タイトル・保存済み本文を渡します。未保存の編集内容は含みません。" : includesTaskBody ? "依頼文・タイトル・保存済みの目的・判断・問題・成果・説明を渡します。関連資料と未保存の編集内容は含みません。" : "依頼文・タイトルを渡します。タスクの説明文は含みません。"}</p>
+              {canExpand && <label className="mt-2 flex min-h-11 items-center gap-2 text-sm text-text-primary">
+                <input type="checkbox" disabled={pending || otherPending} checked={expand} onChange={event => setExpandAttachment(event.target.checked)}
+                  aria-label={sourceKind === "task" ? "タスクのタイトルと本文を添付する" : "ドキュメントのタイトルと本文を添付する"} />
+                {sourceKind === "task" ? "タスク" : "ドキュメント"}のタイトルと本文を添付する
+              </label>}
+              <p className="mt-3 text-xs leading-6 text-text-secondary">{!includeSource ? "依頼文に対象のタイトルと本文は添付しません。" : sourceKind === "document" ? "依頼文・タイトル・保存済み本文を渡します。未保存の編集内容は含みません。" : includesTaskBody ? "依頼文・タイトル・保存済みの目的・判断・問題・成果・説明を渡します。関連資料と未保存の編集内容は含みません。" : "依頼文・タイトルを渡します。タスクの説明文は含みません。"}</p>
               <p className="mt-1 text-xs leading-6 text-text-secondary">文脈パックを許可した接続は、同じスペースと添付資料の関連箇所も別途取得できます。保護中の資料は対象外です。</p>
               {oversized && <div role="alert" className="mt-3 space-y-2"><p className="text-sm leading-6 text-text-primary">対象の内容が上限を超えています。対象を短く保存してから、内容を再取得してください。長い本文を切り捨てて送ることはありません。</p><button className="action-secondary" disabled={pending || otherPending} onClick={() => void load()} type="button">対象の内容を再取得</button></div>}
             </div>
@@ -566,7 +598,19 @@ function BotRequestForm({ referenceSelection, active = true, agentPicker, histor
   }
 }
 
+// A saved reply closes its form immediately. The owner of the history
+// retains only the notice while fresh rows replace the previous conversation.
+export function useHistoryLimit(owner: string) {
+  const [limit, setLimit] = useState<{ owner: string; day: string } | null>(null)
+  if (limit && limit.owner !== owner) setLimit(null)
+  return {
+    saved: (day: string | null) => setLimit(day ? { owner, day } : null),
+    notice: limit?.owner === owner && <DailyLimitNotice key={limit.day} day={limit.day} />,
+  }
+}
+
 export function BotRequestHistory({ owner, sourceKind, sourceId, revision, onBusyChange, blocked = false, showGuide = true, active = true }: { active?: boolean; showGuide?: boolean; owner: string; sourceKind: SourceKind; sourceId: string; revision: number; onBusyChange?: (busy: boolean) => void; blocked?: boolean }) {
+  const limit = useHistoryLimit(owner)
   const [history, setHistory] = useState<(HistoryPage & { version: number }) | null>(null)
   const items = history?.requests ?? null
   const truncated = history?.truncated ?? false
@@ -629,13 +673,14 @@ export function BotRequestHistory({ owner, sourceKind, sourceId, revision, onBus
   const draftLink = sourceKind === "task" && typeof latestDraft === "string" && /^\/documents\/[1-9]\d*$/.test(latestDraft) && (
     <Link className="action-secondary" href={latestDraft}>最新の下書きを開く</Link>
   )
-  if (threaded && items) return <>{draftLink}<BotConversationHistory showGuide={showGuide} owner={owner} rows={items} truncated={truncated} error={notice} revision={version} resultsCurrent={resultsCurrent} blocked={blocked || refreshing} onBusyChange={onBusyChange} onRefresh={refresh} renderReply={(turn, done, busy, close) => <ConversationReply key={turn.id} owner={owner} sourceKind={sourceKind} sourceId={sourceId} turn={turn} onClose={close} onSaved={done} onBusyChange={busy} />} /></>
+  if (threaded && items) return <>{limit.notice}{draftLink}<BotConversationHistory showGuide={showGuide} owner={owner} rows={items} truncated={truncated} error={notice} revision={version} resultsCurrent={resultsCurrent} blocked={blocked || refreshing} onBusyChange={onBusyChange} onRefresh={refresh} renderReply={(turn, done, busy, close) => <ConversationReply key={turn.id} owner={owner} sourceKind={sourceKind} sourceId={sourceId} turn={turn} onClose={close} onSaved={limited => { limit.saved(limited); done() }} onBusyChange={busy} />} /></>
   const pendingItems = items?.filter(item => requestIsOpen(item.state, item.expires_at)) ?? []
   const reachable = pendingItems.filter(item => !item.reference_needs_edit && !requestDisconnected(item))
   const locked = blocked || saving || Boolean(pending) || refreshing
   const summary = !items ? null : items.length === 0 ? "この項目への依頼はまだありません" : pendingItems.some(item => item.reference_needs_edit) ? "参照条件の修正が必要な依頼があります。" : pendingItems.some(requestDisconnected) ? "接続切れの依頼があります。履歴から出し直してください。" : reachable.length ? "未処理の依頼があります" : `最新の依頼: ${historyStateLabel(items[0])}`
   return (
     <section aria-busy={refreshing} className="space-y-3">
+      {limit.notice}
       {notice}
       {draftLink}
       {summary && (!error || items?.length) ? <p className="text-sm leading-6 text-text-secondary">{summary}</p> : null}
@@ -665,6 +710,7 @@ export function BotRequestHistory({ owner, sourceKind, sourceId, revision, onBus
                 {disconnected && reissued === item.id && <p role="status" className="mt-2 text-sm text-text-primary">{REISSUED_NOTICE}</p>}
                 <div className="mt-3 flex flex-wrap gap-2">
                   {disconnected && reissuing !== item.id && reissued !== item.id && <button className="action-secondary" disabled={locked} type="button" onClick={() => setReissuing(item.id)}>出し直す</button>}
+                  {resultsCurrent && item.result_available !== false && item.result_href && <DraftCheckBadge check={item.draft_check} />}
                   {resultsCurrent && item.result_available !== false && item.result_href && <Link className="action-secondary" href={item.result_href}>結果を開く</Link>}
                   {resultsCurrent && item.state === "completed" && item.result_available === false && <p className="text-sm text-text-secondary">返信先のドキュメントは削除されたか、表示できません。</p>}
                   {requestIsOpen(item.state, item.expires_at) && (
@@ -679,7 +725,7 @@ export function BotRequestHistory({ owner, sourceKind, sourceId, revision, onBus
                 </div>
                 {disconnected && reissuing === item.id && <ConversationReply owner={owner} sourceKind={sourceKind} sourceId={sourceId}
                   turn={item} onClose={() => setReissuing(null)} onBusyChange={changeSaving}
-                  onSaved={() => { setReissuing(null); setReissued(item.id); refresh() }} />}
+                  onSaved={limited => { limit.saved(limited); setReissuing(null); setReissued(item.id); refresh() }} />}
               </li>
             )
           })}
@@ -732,19 +778,20 @@ export function BotRequestHistory({ owner, sourceKind, sourceId, revision, onBus
 
 export function ConversationReply({ owner, sourceKind, sourceId, turn, onSaved, onBusyChange, onClose }: {
   owner: string; sourceKind: SourceKind; sourceId: string; turn: ConversationTurn
-  onSaved: () => void; onBusyChange: (value: boolean) => void; onClose: () => void
+  onSaved: (limitedDay: string | null) => void; onBusyChange: (value: boolean) => void; onClose: () => void
 }) {
   const reissue = turn.connection_disconnected === true && turn.state === "pending"
-  const [instruction, setInstruction] = useState(() => reissue ? stripReferenceLines(turn.instruction ?? "") : "")
+  const correction = draftCorrection(turn)
+  const [instruction, setInstruction] = useState(() => reissue ? stripReferenceLines(turn.instruction ?? "") : correction)
   const [references, setReferences] = useState<InstructionReference[]>([])
   const [operationId] = useState(() => crypto.randomUUID())
   const [closed, setClosed] = useState(false)
   if (closed) return <p className="text-sm text-text-secondary">再依頼の入力を閉じました。履歴を閉じて開くと再入力できます。</p>
   const overnight = reissue && turn.request_mode === "overnight"
   const form = <BotRequestForm referenceSelection={{ references, onChange: setReferences }} owner={owner} sourceKind={sourceKind} sourceId={sourceId} instruction={instruction} initialOperationId={operationId}
-      initialPreferences={overnight ? { mode: "overnight", deadline: "" } : undefined}
-      {...(reissue ? { reissue: turn } : { replyToRequestId: turn.id, replyConnectionId: turn.connection_id })}
+      initialPreferences={overnight ? { mode: "overnight", deadline: "" } : correction ? { mode: "deadline", deadline: "", note: correction } : undefined}
+      {...(reissue ? { reissue: turn } : { replyToRequestId: turn.id, replyConnectionId: turn.connection_id, replyAttachment: turn.source_attachment })}
       onInstructionChange={setInstruction} onBusyChange={onBusyChange} onClose={reissue ? onClose : () => setClosed(true)} onSaved={onSaved} />
   if (reissue) return form
-  return <div className="rounded-lg border border-border-default bg-card p-3"><h4 className="mb-3 text-sm font-semibold text-text-primary">続けて依頼する</h4>{form}</div>
+  return <div className="rounded-lg border border-border-default bg-card p-3"><h4 className="mb-3 text-sm font-semibold text-text-primary">{correction ? "やり直しを依頼" : "続けて依頼する"}</h4>{correction && <p className="mb-2 text-sm leading-6 text-text-secondary">注意点と前回の依頼文を編集できます。添付資料は必要に応じて選び直してください。</p>}{form}</div>
 }

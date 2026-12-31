@@ -1,5 +1,7 @@
+import { collectUsage } from "./ai-usage.ts";
 import { ReviewShareError } from "./document-review-shares.ts";
 import { TemplateError, type TemplateAction } from "./project-templates.ts";
+import { handleAppAI } from "./app-ai.ts";
 import { parseSearch } from "./search.ts";
 import { reviewRange } from "./journal-review.ts";
 import { ProtectionError, requireProtectionAccess } from "./content-protection.ts";
@@ -17,6 +19,7 @@ import { corsHeaders, withCors } from "./cors.ts";
 import { errorResponse, json, readJsonBody, readTextBody } from "./http.ts";
 import { OVERNIGHT_CRON, scheduleOvernightWake } from "./bot-overnight-wake.ts";
 import { scheduleJournalReminders } from "./journal-reminders.ts";
+import { scheduleDraftChecks } from "./draft-quality.ts";
 import { consumeContextBatch, scheduleContextIndex } from "./context-index.ts";
 import { scheduleNotionSync } from "./notion-sync-cron.ts";
 import { scheduleEventReminders } from "./event-reminders.ts";
@@ -230,6 +233,7 @@ function migratedReadError(error: unknown): Response | null {
 async function route(request: Request, env: Env, readerFactory?: ReaderFactory, accountDelete: AccountDelete = deleteAccountWithWriter, accountRejoin: AccountRejoin = rejoinAccountWithWriter, ctx?: WaitUntilContext): Promise<Response> {
   const { pathname } = new URL(request.url);
 
+  if (pathname === "/api/v1/app_ai" && request.method !== "OPTIONS") return handleAppAI(request, env);
   if (pathname === "/api/v1/bot/style-settings" && request.method !== "OPTIONS") return handleBotStyleSettings(request, env);
   if ((pathname === "/api/v1/bot/context-pack" || BOT_REQUEST_PATH.test(pathname)) && request.method !== "OPTIONS") return handleBotRequests(request, env, undefined, undefined, ctx);
   if (BOT_MANAGEMENT_PATH.test(pathname) && request.method !== "OPTIONS") return handleBotManagement(request, env);
@@ -2035,9 +2039,12 @@ async function handleRequest(request: Request, env: Env, readerFactory?: ReaderF
   let response: Response;
   try {
     const limited = await rateLimitGate(request, env);
+    const usage = !limited && /^\/(?:mcp$|api\/v1\/(?:app_ai$|bot\/))/.test(new URL(request.url).pathname)
+      ? collectUsage(env,ctx) : undefined;
     response = limited
       ? withCors(limited, request, env, performance.now() - startedAt)
-      : withCors(await route(request, env, readerFactory, accountDelete, accountRejoin ?? rejoinAccountWithWriter, ctx), request, env, performance.now() - startedAt);
+      : withCors(await route(request, usage?.env ?? env, readerFactory, accountDelete, accountRejoin ?? rejoinAccountWithWriter, ctx), request, env, performance.now() - startedAt);
+    usage?.flush();
   } catch {
     response = withCors(errorResponse("internal_error", "Internal Server Error", 500), request, env, performance.now() - startedAt);
   }
@@ -2064,6 +2071,7 @@ export function createWorker(readerFactory?: ReaderFactory, accountDelete?: Acco
     scheduled(controller: { scheduledTime: number; cron: string }, env: Env, ctx: { waitUntil(promise: Promise<unknown>): void }): void {
       if (controller.cron === "*/2 * * * *") {
         scheduleContextIndex(env,ctx);
+        scheduleDraftChecks(env,ctx);
         return;
       }
       if (controller.cron === OVERNIGHT_CRON) {

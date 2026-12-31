@@ -1,10 +1,11 @@
+import type { UsageEnv } from "./ai-usage.ts";
 import type { Env } from "./types.ts";
 
 const MODEL = "@cf/baai/bge-m3";
 const DIMENSIONS = 1024;
 const TOP_K = 64;
 export type Match = {revision: string; part: number; score: number};
-export type ContextBindings = Pick<Env,"CONTEXT_SEMANTIC_ENABLED"|"VECTORIZE"|"AI"|"CONTEXT_QUEUE">;
+export type ContextBindings = UsageEnv & Pick<Env,"BOT_DRAFT_CHECKS_ENABLED"|"CONTEXT_SEMANTIC_ENABLED"|"VECTORIZE"|"AI"|"CONTEXT_QUEUE">;
 export function enabled(env: ContextBindings) {
   return env.CONTEXT_SEMANTIC_ENABLED === "true" && !!env.AI?.run && !!env.VECTORIZE?.query
     && !!env.VECTORIZE.upsert && !!env.VECTORIZE.deleteByIds && !!env.VECTORIZE.getByIds && !!env.CONTEXT_QUEUE?.send;
@@ -61,10 +62,11 @@ export async function bounded<T>(fn: () => Promise<T>, ms: number): Promise<T> {
   } finally { clearTimeout(timer); }
 }
 
-export async function findSimilar(env: ContextBindings, owner: string, query: string): Promise<Match[]> {
+export async function findSimilar(env: ContextBindings, owner: string, query: string, onEmbedded?: (bytes:number)=>void): Promise<Match[]> {
   if (!enabled(env) || !query.trim()) return [];
   try {
     const [vector] = await bounded(() => embed(env.AI!, [Array.from(query).slice(0,640).join("")]), 1200);
+    onEmbedded?.(vector.length * 4);
     const result = await bounded(() => env.VECTORIZE!.query(vector,{
       namespace:namespace(owner), topK:TOP_K, returnValues:false, returnMetadata:"none",
     }), 600) as {matches?:unknown};

@@ -1,3 +1,4 @@
+import { usageNotice } from "../../../../shared/ai-usage.ts"
 // Home 「朝の受け取り」. Pure helpers shared by BotInboxSection and its tests.
 
 export const INBOX_VISIBLE = 5
@@ -13,6 +14,7 @@ export function appendRedoNote(current: string, suggestion: string): string | nu
 }
 
 export type BotInboxItem = {
+  draft_check?: import("../../../../shared/draft-quality.ts").DraftCheck
   id: string
   source_kind: "task" | "document"
   source_id: string
@@ -32,7 +34,7 @@ export type BotReviewResponse = {
     replayed: boolean
     task_update: "approved" | "skipped" | "not_applicable" | null
     task_message?: string
-    reply: { id: string; request_mode: string; due_at: string | null } | null
+    reply: { usage_limited?: boolean; usage_day?: string; id: string; request_mode: string; due_at: string | null } | null
   }
 }
 
@@ -85,9 +87,10 @@ export function redoBody(note: string, operationId: string) {
 }
 
 /** Toast text after the server answered. */
-export function reviewResultMessage(response: BotReviewResponse["review"]): string {
+export function reviewResultMessage(response: BotReviewResponse["review"], showLimit = true): string {
   if (response.decision === "redo") {
-    return response.reply?.request_mode === "overnight" ? "やり直しを依頼しました。朝までに届きます。" : "やり直しを依頼しました。"
+    const saved = response.reply?.request_mode === "overnight" ? "やり直しを依頼しました。朝までに届きます。" : "やり直しを依頼しました。"
+    return showLimit && response.reply?.usage_limited ? saved + usageNotice : saved
   }
   if (response.task_update === "approved") return "受け取りました。タスクを承認済みにしました。"
   if (response.task_update === "skipped") return `受け取りました。${response.task_message ?? "タスクは開いて確認してください"}`

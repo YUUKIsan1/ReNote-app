@@ -331,7 +331,7 @@ async function serve(
             if (input.bot_request_id && !can.received) return failedTool("Context is unavailable");
             try {
               signal.throwIfAborted();
-              const pack = await queryBotContextPack(client, session, input, env.MCP_STYLE_NOTE_ENABLED === "true", env);
+              const pack = await queryBotContextPack(client, session, input, env.MCP_STYLE_NOTE_ENABLED === "true", env, signal);
               signal.throwIfAborted();
               return textResult(pack);
             } catch { return failedTool("Context is unavailable"); }
@@ -469,7 +469,7 @@ async function serve(
                 if (!("direction" in parsed && parsed.direction === "sent") && !session.scopes.includes("bot_requests:read"))
                   throw new AuthenticationError("Unauthorized");
                 const cursor = await decodeBotRequestCursor(env.MCP_CURSOR_SECRET!, token, parsed);
-                const page = await queryBotRequests(client, session, parsed, cursor, { assignees: botRequestAssigneesEnabled(env), delegation: mcpBotRequestCreateEnabled(env), conversations: botRequestConversationsEnabled(env), overnight: overnightRequests });
+                const page = await queryBotRequests(client, session, parsed, cursor, { assignees: botRequestAssigneesEnabled(env), delegation: mcpBotRequestCreateEnabled(env), conversations: botRequestConversationsEnabled(env), overnight: overnightRequests, draftChecks: env.BOT_DRAFT_CHECKS_ENABLED === "true" });
                 const next_cursor = page.has_more && page.last
                   ? await encodeBotRequestCursor(env.MCP_CURSOR_SECRET!, token, parsed, page.last)
                   : null;
@@ -490,7 +490,7 @@ async function serve(
               signal.throwIfAborted();
               if (input.source_kind === "document" && !mcpDocumentReadsEnabled(env))
                 return failedTool("Source data is unavailable");
-              const saved = await createMcpBotRequest(client, session, input);
+              const saved = await createMcpBotRequest(client, session, input, env);
               signal.throwIfAborted();
               return textResult(saved);
             } catch (error) {
@@ -524,7 +524,7 @@ async function serve(
                       attemptId,
                       signal,
                       entry => audits.push(entry),
-                      { botRequestsEnabled: can.received, assigneesEnabled: botRequestAssigneesEnabled(env) },
+                      { botRequestsEnabled: can.received, assigneesEnabled: botRequestAssigneesEnabled(env), draftChecks: env.BOT_DRAFT_CHECKS_ENABLED === "true" },
                     ),
                   );
                 } catch (error) {

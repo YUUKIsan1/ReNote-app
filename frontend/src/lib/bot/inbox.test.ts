@@ -43,6 +43,8 @@ test("result and error messages", () => {
   assert.match(reviewResultMessage({ ...base, decision: "accepted", task_update: "approved" }), /承認済み/)
   assert.match(reviewResultMessage({ ...base, decision: "accepted", task_update: "skipped", task_message: "タスクは開いて確認してください" }), /タスクは開いて確認してください/)
   assert.match(reviewResultMessage({ ...base, decision: "redo", task_update: null, reply: { id: "b", request_mode: "overnight", due_at: null } }), /朝までに/)
+  assert.match(reviewResultMessage({ ...base, decision: "redo", task_update: null,
+    reply: { id: "b", request_mode: "deadline", due_at: null, usage_limited: true } }), /やり直しを依頼しました。今日の上限/)
   assert.match(reviewErrorMessage("reference_ambiguous"), /参照条件/)
   assert.match(reviewErrorMessage("snapshot_too_large"), /短く/)
   assert.match(reviewErrorMessage("review_exists"), /確認済み/)

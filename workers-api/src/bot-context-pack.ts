@@ -1,12 +1,15 @@
+import { bytes, cancelPackUsage, reserveUsage, reserveChecked, skipInference, finishUsage, limitNotice, type Meter } from "./ai-usage.ts";
+import { passageReceipt, recordCheck } from "./draft-quality.ts";
 import { splitOvernightInstruction } from "../../shared/bot-overnight.ts";
 import { inspectReferenceLines, stripReferenceLines } from "../../shared/bot-references.ts";
 import type { PoolClient } from "pg";
 import { z } from "zod";
-import { findSimilar, type ContextBindings } from "./context-embeddings.ts";
+import { enabled, findSimilar, type ContextBindings } from "./context-embeddings.ts";
 import { AuthenticationError } from "./auth.ts";
 import { BotRequestError, browser, recordDeliveredSources } from "./bot-requests.ts";
 import { documentSearchBody, memoSearchBody, searchPattern } from "./search.ts";
-import type { AuthenticatedSession, BotSession } from "./types.ts";
+import type { ConnectedBotSession } from "./bot-connections.ts";
+import type { AuthenticatedSession } from "./types.ts";
 
 type Client = Pick<PoolClient, "query">;
 const id = z.string().regex(/^[1-9]\d{0,18}$/).refine(v => /^[1-9]\d{0,18}$/.test(v) && BigInt(v) <= 9223372036854775807n);
@@ -178,6 +181,7 @@ function search(installed: boolean, hybrid: boolean) {
     FROM a LEFT JOIN LATERAL (
       SELECT ranked.kind,ranked.id::text,left(coalesce(ranked.title,'メモ'),201) AS title,
         to_char(ranked.updated_at,'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at,
+        ranked.version, CASE WHEN part_start>0 THEN part_start ELSE greatest(1,pos-400) END AS start_pos,
         ranked.previous,CASE WHEN priority=5 AND score IS NOT NULL THEN '意味の近さ' ELSE reason END AS reason,
         CASE WHEN priority=5 AND part_start=0 AND NOT (body ILIKE ANY($8::text[])) THEN ''
           WHEN part_start>0 THEN substr(body,part_start,part_length)
@@ -202,8 +206,8 @@ function search(installed: boolean, hybrid: boolean) {
       ${installed ? "AND (a.document_id IS NULL OR public.context_document_visible($1,a.document_id)) AND (a.task_id IS NULL OR public.context_task_visible($1,a.task_id))" : ""}`;
 }
 
-async function readPack(client: Client, owner: string, subject: string, connection: string | null, input: Input,
-  style: boolean, env: ContextBindings, expiresAt?: number) {
+async function preparePack(client: Client, owner: string, subject: string, connection: string | null, input: Input,
+  style: boolean, env: ContextBindings, expiresAt?: number, signal?: AbortSignal) {
   const args = [owner, input.bot_request_id ?? null, subject, connection, input.scope?.task_id ?? null, input.scope?.project_id ?? null];
   const first = await client.query(`SELECT left(title,200) AS title,instruction,request_mode,document_id::text,task_id::text,source_version,request_version,
     to_regprocedure('public.context_document_visible(bigint,bigint)') IS NOT NULL AS installed
@@ -217,7 +221,40 @@ async function readPack(client: Client, owner: string, subject: string, connecti
     if (!ok.rows[0]?.safe) throw new BotRequestError("target_unavailable");
   }
   const terms = input.query ? [input.query] : termsFor(source.title, source.instruction ?? "", source.request_mode);
-  const matches = installed ? await findSimilar(env,owner,input.query ?? terms.join(" ")) : [];
+  const query=input.query ?? terms.join(" ");
+  const semantic = !!(installed && enabled(env) && query.trim());
+  let packUsage:Meter|undefined;
+  let embedUsage:Meter|undefined;
+  if (env.AI_USAGE_ENABLED==="true") {
+    const slot=await reserveChecked(client,async()=>{
+      packUsage=await reserveUsage(client,env,owner,"context",bytes(query),{related:!!input.bot_request_id});
+      if (semantic && !skipInference(packUsage))
+        return reserveUsage(client,env,owner,"embedding",bytes(Array.from(query).slice(0,640).join("")));
+    },async()=>{
+      const valid=await client.query(`SELECT FROM (${anchor}) a WHERE a.source_version=$7
+        AND a.request_version IS NOT DISTINCT FROM $8::text
+        ${installed ? "AND (a.document_id IS NULL OR public.context_document_visible($1,a.document_id)) AND (a.task_id IS NULL OR public.context_task_visible($1,a.task_id))" : ""}`,
+        [...args,source.source_version,source.request_version]);
+      return !signal?.aborted && !!valid.rowCount && (expiresAt===undefined || expiresAt*1000>Date.now());
+    });
+    if (slot===null) throw new BotRequestError("target_unavailable");
+    embedUsage=slot;
+  }
+  return {owner,connection,input,style,env,expiresAt,args,source,installed,terms,query,packUsage,embedUsage,
+    dispatch:semantic && !skipInference(packUsage) && !skipInference(embedUsage)};
+}
+
+type Plan=Awaited<ReturnType<typeof preparePack>>;
+
+async function matchPack({dispatch,env,owner,query}:Plan) {
+  let vectorBytes=0;
+  const matches=dispatch ? await findSimilar(env,owner,query,size=>{vectorBytes=size;}) : [];
+  return {matches,vectorBytes};
+}
+
+async function deliverPack(client:Client,plan:Plan,{matches,vectorBytes}:Awaited<ReturnType<typeof matchPack>>) {
+  const {owner,connection,input,style,env,expiresAt,args,source,installed,terms,packUsage,embedUsage}=plan;
+  if (embedUsage) await finishUsage(client,env,embedUsage,vectorBytes);
   const params = [...args, style && input.include_style, terms.map(searchPattern), input.limit + 1, terms,
     source.source_version, source.request_version];
   const { rows } = await client.query(search(installed,matches.length>0),matches.length ? [...params,JSON.stringify(matches)] : params);
@@ -232,20 +269,47 @@ async function readPack(client: Client, owner: string, subject: string, connecti
       requestId:current.request_id, id:s.id,
       kind:s.kind==="draft" || s.kind==="style_note" ? "document" : s.kind,
     })));
+    if (connection && env.BOT_DRAFT_CHECKS_ENABLED==="true") {
+      await recordCheck(client,current.request_id,sources.map(item=>passageReceipt(
+        rows.find(hit=>hit.kind===item.kind && hit.id===item.id),item)));
+    }
   }
+  if(packUsage) await finishUsage(client,env,packUsage,bytes(JSON.stringify(pack)));
   return {
+    ...limitNotice(skipInference(packUsage) ? packUsage : embedUsage),
     ...pack,
     request: current.request_id ? { id: current.request_id, operation: current.operation } : null,
     scope: { task_id: current.task_id, project_id: current.project_id },
   };
 }
 
-export function queryBrowserContextPack(client: Client, session: AuthenticatedSession, input: Input, style: boolean, env: ContextBindings = {}) {
-  return browser(client, session, false, owner => readPack(client, owner, session.subject, null, contextPackSchema.parse(input), style, env));
+export async function queryBrowserContextPack(client: Client, session: AuthenticatedSession, input: Input, style: boolean, env: ContextBindings = {}) {
+  const prepare=(owner:string)=>preparePack(client,owner,session.subject,null,contextPackSchema.parse(input),style,env);
+  if (env.AI_USAGE_ENABLED!=="true" || !enabled(env)) return browser(client,session,false,async owner=>{
+    const plan=await prepare(owner);
+    return deliverPack(client,plan,await matchPack(plan));
+  });
+  // Commit the validated dispatch before calling the provider. A stale
+  // result or a failed receipt cannot give back an already spent slot.
+  const plan=await browser(client,session,false,prepare);
+  const matches=await matchPack(plan);
+  return browser(client,session,false,owner=>{
+    if (owner!==plan.owner) throw new BotRequestError("target_unavailable");
+    return deliverPack(client,plan,matches);
+  });
 }
 
-export async function queryBotContextPack(client: Client, session: BotSession, input: Input, style: boolean, env: ContextBindings = {}) {
+export async function queryBotContextPack(client: Client, session: ConnectedBotSession, input: Input, style: boolean, env: ContextBindings = {}, signal?: AbortSignal) {
   if (session.kind !== "bot" || !session.connectionId || !session.scopes.includes("context:read")
     || (input.bot_request_id && !session.scopes.includes("bot_requests:read"))) throw new AuthenticationError("Unauthorized");
-  return readPack(client, session.userId, session.subject, session.connectionId, contextPackSchema.parse(input), style, env, session.expiresAt);
+  const plan=await preparePack(client, session.userId, session.subject, session.connectionId, contextPackSchema.parse(input), style, env, session.expiresAt, signal);
+  if (plan.dispatch && plan.embedUsage?.counter) {
+    if (!session.dispatchEmbedding) throw new BotRequestError("target_unavailable");
+    const matches = await session.dispatchEmbedding(() => matchPack(plan), signal,
+      () => cancelPackUsage(client, plan.packUsage, plan.embedUsage));
+    signal?.throwIfAborted();
+    return deliverPack(client, plan, matches);
+  }
+  signal?.throwIfAborted();
+  return deliverPack(client,plan,await matchPack(plan));
 }

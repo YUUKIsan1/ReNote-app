@@ -26,12 +26,17 @@ export async function accountContext(client: Client, subject: string, shared: bo
 
 export interface BotConnectionOptions { exclusive?: boolean }
 
-/** The callback is already inside a transaction; never BEGIN/COMMIT or return the DB client from it. */
+// Only a metered context lookup can settle the dispatch before the response.
+// The callback never handles a token or controls BEGIN/COMMIT itself.
+export type ConnectedBotSession = BotSession & {
+  dispatchEmbedding?: <T>(send: () => Promise<T>, signal: AbortSignal | undefined, cancel: () => Promise<void>) => Promise<T>;
+};
+
 export async function useBotConnection<T>(client: Client, token: VerifiedBotToken, required: BotScope[],
-  callback: (session: BotSession, client: Client) => Promise<T>, options: BotConnectionOptions = {}): Promise<T> {
+  callback: (session: ConnectedBotSession, client: Client) => Promise<T>, options: BotConnectionOptions = {}): Promise<T> {
   if (!validBotScopes(required) || !required.every(scope => token.scopes.includes(scope))) throw DENIED();
-  await client.query("BEGIN");
-  try {
+  async function begin(): Promise<BotSession> {
+    await client.query("BEGIN");
     // Transaction-local limits also work through transaction-pooling Hyperdrive.
     await client.query("SET LOCAL statement_timeout = '2000ms'; SET LOCAL lock_timeout = '2000ms'");
     // Only an explicit create call serializes with browser writes. Reads and
@@ -52,14 +57,46 @@ export async function useBotConnection<T>(client: Client, token: VerifiedBotToke
       [token.connectionId],
     );
     const scopes = token.scopes.filter(scope => connection.rows[0].scopes.includes(scope));
-    const result = await callback({ kind: "bot", userId, subject: token.subject, connectionId: token.connectionId, scopes, expiresAt: token.expiresAt }, client);
+    return { kind: "bot", userId, subject: token.subject, connectionId: token.connectionId, scopes, expiresAt: token.expiresAt };
+  }
+
+  let inTransaction = false;
+  try {
+    const session: ConnectedBotSession = await begin();
+    inTransaction = true;
+    if (!options.exclusive && required.includes("context:read")) {
+      session.dispatchEmbedding = async (send, signal, cancel) => {
+        if (!inTransaction || !session.dispatchEmbedding) throw DENIED();
+        delete session.dispatchEmbedding;
+        inTransaction = false;
+        signal?.throwIfAborted();
+        await client.query("COMMIT");
+        // No asynchronous work between the final check and provider dispatch.
+        // A lost response after dispatch never triggers compensation.
+        if (signal?.aborted) {
+          await cancel();
+          signal.throwIfAborted();
+        }
+        const result = await send();
+        // Reacquire account locks, validate the complete grant and restore
+        // transaction-local RLS settings before selecting or recording sources.
+        const current = await begin();
+        if (current.userId !== session.userId || !session.scopes.every(scope => current.scopes.includes(scope))) throw DENIED();
+        inTransaction = true;
+        return result;
+      };
+    }
+    const result = await callback(session, client);
+    // The MCP handler can turn a failed tool call into an ordinary response.
+    if (!inTransaction) throw DENIED();
     await client.query("COMMIT");
     return result;
   } catch (error) { await client.query("ROLLBACK"); throw error; }
+  finally { inTransaction = false; }
 }
 
 export async function withBotConnection<T>(env: Env, token: VerifiedBotToken, required: BotScope[],
-  callback: (session: BotSession, client: Client) => Promise<T>, options: BotConnectionOptions = {}): Promise<T> {
+  callback: (session: ConnectedBotSession, client: Client) => Promise<T>, options: BotConnectionOptions = {}): Promise<T> {
   if (!env.HYPERDRIVE_WRITER?.connectionString) throw new DatabaseUnavailableError();
   const pool = new Pool({ connectionString: env.HYPERDRIVE_WRITER.connectionString, ...WORKER_PG_POOL_OPTIONS });
   try {

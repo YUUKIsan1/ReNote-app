@@ -1,3 +1,4 @@
+import { bytes, reserveUsage, skipInference, finishUsage } from "./ai-usage.ts";
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import { withBotManagementDb } from "./bot-management-db.ts";
@@ -225,7 +226,7 @@ async function applyJob(c: Client, env: ContextBindings, job: Job) {
     return purge(c,env,job);
   }
   const source = sources[job.kind];
-  const {rows} = await c.query(`SELECT s.xmin::text AS version,${source.text} FROM ${source.table} s
+  const {rows} = await c.query(`SELECT s.xmin::text AS version,u.supabase_id::text AS subject,${source.text} FROM ${source.table} s
     JOIN users u ON u.id=s.user_id WHERE s.user_id=$1 AND s.id=$2 AND ${source.allowed}
       AND (s.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.id=s.project_id AND p.user_id=s.user_id))
       AND NOT EXISTS(SELECT 1 FROM withdrawn_users w WHERE w.supabase_id=u.supabase_id)
@@ -245,10 +246,28 @@ async function applyJob(c: Client, env: ContextBindings, job: Job) {
     spans.push(part.start,part.length);
   }
   if (texts.length) {
-    const vectors = await bounded(() => embed(env.AI!,texts),2000);
-    await mutate(() => env.VECTORIZE!.upsert(vectors.map((values,index) => ({
-      id:revision+":"+(position+index), namespace:namespace(owner_id), values,
-    }))));
+    let meter;
+    if (env.AI_USAGE_ENABLED==="true") {
+      await c.query("SELECT set_config('renote.bot_subject',$1,true)",[row.subject]);
+      meter=await reserveUsage(c,env,owner_id,"embedding",bytes(texts.join("")));
+      if (meter && skipInference(meter)) {
+        // No dispatch for this lease. Preserve prior uncertain writes, spans and retry budget.
+        await c.query(`UPDATE context_index_jobs SET lease=NULL,written=position,attempts=greatest(0,attempts-1),
+          next_at=CASE WHEN $2 THEN clock_timestamp()+interval '1 minute' ELSE $3::timestamptz END
+          WHERE revision=$1`,[revision,!meter.limited,meter.reset]);
+        return;
+      }
+    }
+    try {
+      const vectors = await bounded(() => embed(env.AI!,texts),2000);
+      if (meter) await finishUsage(c,env,meter,vectors.length*vectors[0].length*4);
+      await mutate(() => env.VECTORIZE!.upsert(vectors.map((values,index) => ({
+        id:revision+":"+(position+index), namespace:namespace(owner_id), values,
+      }))));
+    } catch {
+      // Commit the dispatched attempt before releasing this job for retry.
+      return "retry";
+    }
   }
   await c.query(`UPDATE context_index_jobs SET position=$2,written=$2,spans=spans||$3::integer[],source_version=$4,
     state=$5,lease=NULL,attempts=0,next_at=clock_timestamp() WHERE revision=$1`,
@@ -268,14 +287,15 @@ export async function processContextTicket(client:Client, env:ContextBindings, w
         [work.revision,work.lease]);
       if (!reserved.rowCount) await observeWrites(client,env,work);
     });
-    await transaction(client, async () => {
+    const outcome = await transaction(client, async () => {
       // The same row is invalidated by every source change. Keep the lock until
       // the bounded external call ends. A stale delivery cannot read any source.
       const row = await client.query(`SELECT revision,lease,owner_id::text,kind,source_id::text,action,
         position,reserved,written,uncertain,rechecking,checked_through,deletion_pending,source_version FROM context_index_jobs WHERE revision=$1 AND lease=$2
         AND state='pending' AND next_at>clock_timestamp() FOR UPDATE`,[work.revision,work.lease]);
-      if (row.rows[0]) await applyJob(client,env,row.rows[0] as Job);
+      if (row.rows[0]) return applyJob(client,env,row.rows[0] as Job);
     });
+    if (outcome==="retry") await fail(client,work,true);
   } catch {
     await fail(client,work,true);
   }

@@ -1,5 +1,6 @@
 "use client"
 
+import { AppSummary } from "@/components/assistant/AppAI"
 import { LoadingRows } from "@/components/common/LoadingRows"
 import { ActionLabel, ActionSpinner } from "@/components/common/ActionFeedback"
 import { ActionGlass } from "@/components/glass/Glass"
@@ -542,6 +543,7 @@ function TaskDetailContent({
           </div>
         </div>
       </header>
+      {botSection !== "history" && <AppSummary kind="task" id={task.id} projectId={task.project_id} />}
       <BotRequestPanel sourceId={task.id} sourceKind="task" status={task.status} section={botSection} onSectionChange={setBotSection} />
       {error && <p className="mt-4 text-sm text-status-failed" role="alert">{error}</p>}
 

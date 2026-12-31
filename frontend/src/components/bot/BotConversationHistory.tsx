@@ -1,10 +1,11 @@
 "use client"
 
+import { DraftCheckBadge } from "./DraftCheckBadge"
 import { LoadingRows } from "@/components/common/LoadingRows"
 import { RetryLabel } from "@/components/common/ActionFeedback"
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react"
 import { apiFetchForOwner } from "@/lib/api/client"
-import { conversationItems, type ConversationTurn } from "@/lib/bot/conversations"
+import { conversationItems, draftCorrection, type ConversationTurn } from "@/lib/bot/conversations"
 import { canRetryWake, knownWake, requestIsOpen, requestDisconnected, historyStateLabel, DISCONNECTED_GUIDE, REFERENCE_HOLD_GUIDE, REISSUED_NOTICE, wakeMessage } from "@/lib/bot/requests"
 import Link from "./BotRequestLink"
 import { BotRequestPendingGuide } from "./BotRequestPendingGuide"
@@ -23,8 +24,10 @@ export function BotConversationHistory({ listDetail = false, owner, rows, trunca
   const [actionError, setActionError] = useState<string | null>(null)
   const [refresh, setRefresh] = useState(0)
   const [reply, setReply] = useState<{ owner: string; turn: ConversationTurn } | null>(null)
-  // Keep the in-progress reply mounted while a refresh invalidates the result.
-  const replying = reply?.owner === owner ? reply.turn : null
+  // Only an ordinary user-authored reply can outlive a result refresh.
+  const staleCorrection = Boolean(reply?.turn.draft_check && (!resultsCurrent || reply.owner !== owner))
+  if (staleCorrection) setReply(null)
+  const replying = !staleCorrection && reply?.owner === owner ? reply.turn : null
   const [reissued, setReissued] = useState<string | null>(null)
   const [replyBusy, setReplyBusy] = useState(false)
   const [actionBusy, setActionBusy] = useState(false)
@@ -68,7 +71,7 @@ export function BotConversationHistory({ listDetail = false, owner, rows, trunca
   const latestWake = knownWake(rows.find(row => row.id === latest?.id)?.wake_state)
   return <section aria-labelledby={titleId} className="space-y-3">
     {listDetail && openRoot && <button type="button" className="action-secondary" disabled={locked} onClick={() => { setOpenRoot(null); setReply(null); setActionError(null) }}>履歴一覧に戻る</button>}
-    <div className="flex flex-wrap items-center justify-between gap-2"><h3 ref={detailTitle} tabIndex={-1} id={titleId} className="text-sm font-semibold text-text-primary">{listDetail ? openRoot ? "依頼・返信" : "履歴一覧" : "依頼の履歴"}</h3><button type="button" className="action-secondary" disabled={locked || loading || Boolean(replying)} onClick={() => { setActionError(null); onRefresh(); setRefresh(value => value + 1) }}>{error || threadError ? <RetryLabel /> : "履歴を再取得"}</button></div>
+    <div className="flex flex-wrap items-center justify-between gap-2"><h3 ref={detailTitle} tabIndex={-1} id={titleId} className="text-sm font-semibold text-text-primary">{listDetail ? openRoot ? "依頼・返信" : "履歴一覧" : "依頼の履歴"}</h3><button type="button" className="action-secondary" disabled={locked || loading || Boolean(replying && !replying.draft_check)} onClick={() => { setActionError(null); setReply(null); onRefresh(); setRefresh(value => value + 1) }}>{error || threadError ? <RetryLabel /> : "履歴を再取得"}</button></div>
     {error}
     {showGuide && !listDetail && reachable.length > 0 && <BotRequestPendingGuide notificationAccepted={reachable.every(row => row.wake_state === "accepted")} />}
     {listDetail && openRoot && !displayed.length && <p role="status" className="text-sm text-text-secondary">この依頼は最新の一覧にありません。「履歴一覧に戻る」から確認してください。</p>}
@@ -99,6 +102,7 @@ export function BotConversationHistory({ listDetail = false, owner, rows, trunca
                     {turn.result_title && <p className="text-sm font-medium text-text-primary">{turn.result_title}</p>}
                     {turn.result_text && <p className="whitespace-pre-wrap break-words text-sm leading-6 text-text-primary">{turn.result_text}</p>}
                     {turn.result_text_truncated && <p className="text-xs text-text-muted">本文の一部です。全文は結果から確認できます。</p>}
+                    <DraftCheckBadge check={turn.draft_check} />
                     <Link className="action-secondary" href={turn.result_href}>結果を開く</Link>
                   </>}
               </div>}
@@ -113,7 +117,10 @@ export function BotConversationHistory({ listDetail = false, owner, rows, trunca
                 {!disconnected && !latest.reference_needs_edit && latestWake && canRetryWake(latestWake) && <button type="button" className="action-secondary" disabled={locked || loading} onClick={() => void actOnRequest(latest.id, "wake")}>通知を再送する</button>}
               </div>
             </div>}
-            {!legacy && latest?.state === "completed" && latest.operation === "create_document_draft" && !replying && <button type="button" className="action-primary w-full" disabled={locked || loading} onClick={() => setReply({ owner, turn: latest })}>続けて依頼する</button>}
+            {!legacy && latest?.state === "completed" && latest.operation === "create_document_draft" && !replying && <>
+              {resultsCurrent && draftCorrection(latest) && <button type="button" className="action-secondary w-full" disabled={locked || loading} onClick={() => setReply({ owner, turn: latest })}>注意点を添えてやり直しを依頼</button>}
+              <button type="button" className="action-primary w-full" disabled={locked || loading} onClick={() => setReply({ owner, turn: { ...latest, draft_check: undefined } })}>続けて依頼する</button>
+            </>}
             {replying && renderReply(replying, () => {
               if (requestDisconnected(replying)) setReissued(replying.id)
               setReply(null)
