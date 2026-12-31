@@ -73,16 +73,53 @@ export async function bounded<T>(fn: () => Promise<T>, ms: number): Promise<T> {
   } finally { clearTimeout(timer); }
 }
 
-export async function findSimilar(env: ContextBindings, owner: string, query: string): Promise<Match[]> {
-  if (!enabled(env, owner) || !query.trim()) return [];
+// Internal outcome of one semantic lookup. Callers keep treating every
+// non-ok status exactly like the previous empty result.
+export type SemanticStatus = "ok" | "no_hits" | "disabled" | "not_configured" | "empty_query" | "not_installed"
+  | "embedding_timeout" | "embedding_error" | "vectorize_timeout" | "vectorize_error";
+export type SemanticLookup = {
+  status: SemanticStatus; matches: Match[];
+  embedding_ms: number | null; vectorize_ms: number | null;
+  // Raw Vectorize rows, and revisions left after score and ID validation.
+  vector_rows: number | null; matched_revisions: number;
+};
+const elapsed = (from: number) => Math.max(0, Math.round(performance.now() - from));
+const timedOut = (error: unknown) => error instanceof Error && error.message === "Context service timeout";
+
+export async function lookupSimilar(env: ContextBindings, owner: string, query: string): Promise<SemanticLookup> {
+  const result: SemanticLookup = {status:"not_configured", matches:[], embedding_ms:null, vectorize_ms:null,
+    vector_rows:null, matched_revisions:0};
+  if (indexingScope(env) === null) return result;
+  if (!enabled(env, owner)) return {...result, status:"disabled"};
+  if (!query.trim()) return {...result, status:"empty_query"};
+  let vector: number[];
+  let started = performance.now();
   try {
-    const [vector] = await bounded(() => embed(env.AI!, [Array.from(query).slice(0,640).join("")]), 1200);
-    const result = await bounded(() => env.VECTORIZE!.query(vector,{
+    [vector] = await bounded(() => embed(env.AI!, [Array.from(query).slice(0,640).join("")]), 1200);
+  } catch (error) {
+    return {...result, status: timedOut(error) ? "embedding_timeout" : "embedding_error", embedding_ms: elapsed(started)};
+  }
+  result.embedding_ms = elapsed(started);
+  let response: {matches?:unknown};
+  started = performance.now();
+  try {
+    response = await bounded(() => env.VECTORIZE!.query(vector,{
       namespace:namespace(owner), topK:TOP_K, returnValues:false, returnMetadata:"none",
     }), 600) as {matches?:unknown};
-    return parseMatches(result?.matches);
-  } catch {
-    // No service payload, query or exception enters logs or the public response.
-    return [];
+  } catch (error) {
+    return {...result, status: timedOut(error) ? "vectorize_timeout" : "vectorize_error", vectorize_ms: elapsed(started)};
   }
+  result.vectorize_ms = elapsed(started);
+  // An unexpected response shape used to surface as an empty result from the outer catch.
+  try {
+    const matches = parseMatches(response?.matches);
+    return {...result, status: matches.length ? "ok" : "no_hits", matches,
+      vector_rows: Array.isArray(response?.matches) ? response.matches.length : null, matched_revisions: matches.length};
+  } catch {
+    return {...result, status:"vectorize_error"};
+  }
+}
+
+export async function findSimilar(env: ContextBindings, owner: string, query: string): Promise<Match[]> {
+  return (await lookupSimilar(env, owner, query)).matches;
 }
