@@ -2,7 +2,7 @@ import { splitOvernightInstruction } from "../../shared/bot-overnight.ts";
 import { inspectReferenceLines, stripReferenceLines } from "../../shared/bot-references.ts";
 import type { PoolClient } from "pg";
 import { z } from "zod";
-import { combineProbes, enabled, FRESH_BODY_CHARS, FRESH_PARTS, INDEX_BATCH_SIZE, TOP_K, semanticProbe,
+import { combineProbes, enabled, FRESH_BODY_CHARS, FRESH_PARTS, PART_CHARS, INDEX_BATCH_SIZE, TOP_K, semanticProbe,
   type ContextBindings, type FreshResult, type FreshSource, type SemanticLookup } from "./context-embeddings.ts";
 import { AuthenticationError } from "./auth.ts";
 import { measured, type ContextPackTiming } from "./bot-mcp-observation.ts";
@@ -188,6 +188,15 @@ const nonLexical = `c.priority=5 AND NOT coalesce(c.title ILIKE ANY($8::text[]),
     AND NOT coalesce(c.body ILIKE ANY($8::text[]),false)`;
 
 type ProjectSource = FreshSource & {position:number};
+// Pending jobs have position zero. Bound the transfer before returning
+// their bodies, reserving one slot for the query. Count Unicode code points
+// per line like paragraphs(); uncommon whitespace can only overestimate.
+const pendingParts = `CASE WHEN j.state='pending' THEN greatest(1,
+  CASE WHEN coalesce(c.title,'')='' THEN 0 ELSE 1 END +
+  (SELECT coalesce(sum((length(btrim(line,E' \\t\\r\\f　'))+${PART_CHARS-1})/${PART_CHARS}),0)
+   FROM string_to_table(left(c.body,${FRESH_BODY_CHARS}),E'\\n') AS lines(line))
+) ELSE 0 END`;
+
 // Only for an explicit task/project query. Count every visible source before
 // checking eligibility, including an overflow row and sources without jobs.
 // A fixed source, lexical hit or non-empty task body can change the ranking.
@@ -198,12 +207,13 @@ const projectSources = `,
   ) THEN (
     SELECT jsonb_agg(jsonb_build_object(
       'revision',j.revision,'state',j.state,'version',c.version,'position',j.position,
-      'title',CASE WHEN j.state='pending' THEN left(c.title,640) END,
+      'title',CASE WHEN j.state='pending' THEN left(c.title,${PART_CHARS}) END,
       'body',CASE WHEN j.state='pending' THEN left(coalesce(c.body,''),${FRESH_BODY_CHARS}) END,
       'clipped',false) ORDER BY c.updated_at DESC,j.revision)
     FROM (SELECT * FROM (${materials(true,false)}) m WHERE m.kind<>'task' LIMIT ${FRESH_SOURCES+1}) c
     LEFT JOIN context_index_jobs j ON j.owner_id=$1 AND j.action='index' AND j.kind=c.kind AND j.source_id=c.id
     HAVING count(*)<=${FRESH_SOURCES} AND count(DISTINCT j.state)=1 AND sum(j.position)<=${FRESH_PARTS}
+      AND sum(${pendingParts})<${FRESH_PARTS}
       AND bool_and((${nonLexical} AND c.updated_at>(now() AT TIME ZONE 'UTC')-interval '3 minutes'
         AND ((j.state='pending' AND j.position=0 AND j.queued_at>now()-interval '3 minutes'
           AND (j.source_version IS NULL OR j.source_version=c.version) AND length(coalesce(c.body,''))<=${FRESH_BODY_CHARS})
@@ -214,7 +224,7 @@ const projectSources = `,
 // Re-read the exact waiting revisions under the current request/connection
 // right before embedding. A new backfill job alone is not a recent edit.
 function freshSources(versions: boolean) {
-  return `SELECT j.revision,j.state,c.version,left(c.title,640) AS title,left(coalesce(c.body,''),${FRESH_BODY_CHARS}) AS body,
+  return `SELECT j.revision,j.state,c.version,left(c.title,${PART_CHARS}) AS title,left(coalesce(c.body,''),${FRESH_BODY_CHARS}) AS body,
       length(coalesce(c.body,''))>${FRESH_BODY_CHARS} AS clipped
     FROM (${anchor}) a CROSS JOIN LATERAL (${materials(true,versions)}) c
     JOIN context_index_jobs j ON j.owner_id=$1 AND j.action='index' AND j.state IN ('pending','ready')
@@ -230,7 +240,9 @@ function freshSources(versions: boolean) {
 
 // Scores never override the owner, project, attachment and style boundaries.
 // Fresh offsets are generated inside this request for one exact row version.
-function search(installed: boolean, hybrid: boolean, automatic: boolean, versions: boolean, pending: boolean) {
+function search(installed: boolean, hybrid: boolean, automatic: boolean, versions: boolean,
+  mode: "prefetch" | "check_missing" | "normal") {
+  const pending = mode==="prefetch";
   const matches = hybrid ? `
     SELECT DISTINCT ON (j.revision) j.revision,j.kind,j.source_id,coalesce(m.version,j.source_version) AS source_version,
       m.score,coalesce(m.part_start,j.spans[2*m.part+1]) AS part_start,
@@ -265,7 +277,7 @@ function search(installed: boolean, hybrid: boolean, automatic: boolean, version
   const jobs = hybrid ? `, optional_jobs AS (
     SELECT j.state,j.revision,j.position,j.next_at,c.updated_at,c.version
       ${pending ? `, j.source_version,
-        CASE WHEN j.state='pending' THEN left(c.title,640) END AS title,
+        CASE WHEN j.state='pending' THEN left(c.title,${PART_CHARS}) END AS title,
         CASE WHEN j.state='pending' THEN left(coalesce(c.body,''),${FRESH_BODY_CHARS}) END AS body,
         CASE WHEN j.state='pending' THEN length(coalesce(c.body,''))>${FRESH_BODY_CHARS} END AS clipped` : ""}
     FROM available c JOIN context_index_jobs j
@@ -305,6 +317,8 @@ function search(installed: boolean, hybrid: boolean, automatic: boolean, version
       ) src) END AS pending_sources,` : "";
   const progress = hybrid ? `
     EXISTS (SELECT FROM waiting WHERE state='pending') AS index_pending,
+    ${mode==="check_missing" ? `EXISTS (SELECT FROM optional_jobs WHERE state='ready'
+      AND (revision::text||':'||version)=ANY($17::text[])) AS missing_parts,` : ""}
     EXISTS (SELECT FROM waiting WHERE state='ready') AS refresh_suggested,
     ARRAY(SELECT revision::text||':'||version FROM recent ORDER BY updated_at DESC,revision) AS fresh_versions,
     ${pendingSources}
@@ -328,7 +342,7 @@ function search(installed: boolean, hybrid: boolean, automatic: boolean, version
         CASE WHEN priority=5 AND part_start=0 AND NOT (body ILIKE ANY($8::text[])) THEN ''
           WHEN part_start>0 THEN substr(body,part_start,part_length)
           ELSE substr(body,greatest(1,pos-400),1600) END AS body,
-        CASE WHEN part_start>0 THEN part_length=640 AND part_start+part_length<=length(body)
+        CASE WHEN part_start>0 THEN part_length=${PART_CHARS} AND part_start+part_length<=length(body)
           ELSE pos>401 OR length(body)>1600 END AS clipped
       FROM (
         ${eligible}
@@ -434,15 +448,25 @@ async function readPack(client: Client, owner: string, subject: string, connecti
   }
   const filters = [...args, style && input.include_style, terms.map(searchPattern)];
   const params = [...filters, input.limit + 1, terms, source.source_version, source.request_version];
+  const project: ProjectSource[] = source.project_sources ?? [];
+  const readyParts = project[0]?.state==="ready" ? project.map(({revision,version,position})=>({
+    key:revision+":"+version, ids:Array.from({length:position},(_,i)=>revision+":"+i),
+  })) : undefined;
+  const readyIds = readyParts?.flatMap(source=>source.ids);
   const select = async (result: SemanticLookup, fresh?: FreshResult, firstPass = false) => {
     // A failed index read may still leave a usable request-local embedding.
     const hybrid = ["ok","no_hits","vectorize_timeout","vectorize_error"].includes(result.status);
     const prefetch = firstPass && !!connection && !!input.scope && !!source.project_id
       && input.limit > 1 && (result.status==="ok" || result.status==="no_hits");
-    const sql = search(installed,hybrid,!!input.bot_request_id,source.draft_versions === true,prefetch);
+    // A final-batch hit alone does not cover a known missing part. Recheck
+    // these exact versions against visible, unfinished jobs after each probe.
+    const missing = readyParts?.filter(({key,ids})=>!fresh?.complete.includes(key) && ids.some(id=>!result.seen?.includes(id)))
+      .map(source=>source.key) ?? [];
+    const mode = prefetch ? "prefetch" : missing.length ? "check_missing" : "normal";
+    const sql = search(installed,hybrid,!!input.bot_request_id,source.draft_versions === true,mode);
     const {rows} = await measured(timing,"rank",client.query(sql,hybrid ? [...params,
       JSON.stringify([...result.matches,...(fresh?.matches ?? [])]),result.seen ?? [],!!result.saturated,fresh?.complete ?? [],
-      ...(prefetch ? [input.max_chars] : [])] : params));
+      ...(mode==="prefetch" ? [input.max_chars] : mode==="check_missing" ? [missing] : [])] : params));
     checkActive();
     const current = rows[0];
     if (!current) throw new BotRequestError("target_unavailable");
@@ -453,7 +477,7 @@ async function readPack(client: Client, owner: string, subject: string, connecti
     const room = (
       (used < input.limit && pack.budget.used_chars < input.max_chars) ||
       rows.slice(0,used).some(r=>r.priority===5));
-    const refresh = room && (current.index_pending === true || current.refresh_suggested === true);
+    const refresh = room && (current.index_pending === true || current.refresh_suggested === true || current.missing_parts === true);
     const scopedIds: string[] = room && current.project_id && (result.saturated || current.refresh_suggested)
       ? current.scoped_ids ?? [] : [];
     const freshVersions: string[] = current.fresh_versions ?? [];
@@ -474,9 +498,6 @@ async function readPack(client: Client, owner: string, subject: string, connecti
     await client.query("ROLLBACK TO SAVEPOINT context_optional");
     return null;
   }
-  const project: ProjectSource[] = source.project_sources ?? [];
-  const readyIds = project[0]?.state==="ready"
-    ? project.flatMap(s=>Array.from({length:s.position},(_,i)=>s.revision+":"+i)) : undefined;
   // Both branches overlap. Only the SQL branch uses this connection.
   async function initialLookup() {
     if (installed && project[0]?.state==="pending") {
@@ -538,7 +559,6 @@ async function readPack(client: Client, owner: string, subject: string, connecti
   }
 
   let direct: FreshResult | undefined;
-  let incompleteIndex = false;
   let lookup: SemanticLookup;
   if ("compare" in initial) {
     direct=initial.compare();
@@ -556,11 +576,6 @@ async function readPack(client: Client, owner: string, subject: string, connecti
       // authorization snapshot only after the network round trip.
       if (lookup.seen?.length!==readyIds.length) {
         direct=await compareRecent(lookup,project.map(s=>s.revision));
-        // One visible part can clear the propagation hint. It does not prove
-        // that a failed read compared every remaining paragraph.
-        const complete=direct?.complete;
-        incompleteIndex=diagnostics.fresh_status==="source_timeout" ||
-          (!!complete && project.some(s=>!complete.includes(s.revision+":"+s.version)));
       }
     }
   }
@@ -585,10 +600,10 @@ async function readPack(client: Client, owner: string, subject: string, connecti
   // was fully compared, even when a provisional hit has already been found.
   const needsRetry = compareFirst && (!selection.hasOptionalHit ||
     !freshVersions.every(key=>early?.complete.includes(key)));
-  if (needsRetry || selection.refresh || incompleteIndex || (!readyIds && lookup.status === "vectorize_timeout")) {
+  if (needsRetry || selection.refresh || (!readyIds && lookup.status === "vectorize_timeout")) {
     // Keep the grant transaction short. Reuse the embedding, never a previous
     // result set: the request, authorization and source version may have changed.
-    if (!compareFirst && !incompleteIndex && lookup.status !== "vectorize_timeout" && !selection.revisions.length) {
+    if (!compareFirst && !selection.current.missing_parts && lookup.status !== "vectorize_timeout" && !selection.revisions.length) {
       await measured(timing,"retry_wait",new Promise(resolve=>setTimeout(resolve,300)));
     }
     checkActive();

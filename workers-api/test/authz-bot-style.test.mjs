@@ -1947,17 +1947,19 @@ for (const [scenario,budget,prefetch,reread] of [
   ["keyword hit",{},0,4],
   ["partially indexed",{},0,4],
   ["room for new sources",{},4,0],
+  ["four large memos",{},4,0],
 ]) {
   test("MCP pending transfer: "+scenario, {skip:!READY}, async t=>{
     const f=await freshMaterial(t);
     const {c,owner,projectId,task}=f;
     const description=scenario==="room after trimming" ? "貸出窓口".padEnd(40) : "貸出窓口";
-    await c.query("UPDATE tasks SET objective='',description=$2 WHERE id=$1",[task,description]);
+    const direct=scenario==="four large memos";
+    if(!direct)await c.query("UPDATE tasks SET objective='',description=$2 WHERE id=$1",[task,description]);
     if(scenario==="task and linked draft"){
       const draft=await seedDocument(c,owner.id,{projectId});
       await c.query("UPDATE documents SET source_task_id=$2,excerpt='原稿' WHERE id=$1",[draft,task]);
     }
-    for(let i=0;i<5;i++){
+    for(let i=0;i<(direct?4:5);i++){
       await seedMemo(c,owner.id,{projectId,text:"貸出"+String(i).repeat(9998)});
     }
     const keyword=scenario==="keyword hit"
@@ -1966,11 +1968,11 @@ for (const [scenario,budget,prefetch,reread] of [
       const {rows}=await c.query("SELECT revision FROM context_index_jobs WHERE owner_id=$1 AND kind='memo' AND state='pending'",[owner.id]);
       f.env.VECTORIZE.query=async()=>({matches:rows.map(r=>({id:r.revision+":0",score:0.8}))});
     }
-    const early=[],late=[];
+    const project=[],early=[],late=[];
     const query=c.query.bind(c);
     t.mock.method(c,"query",async(sql,...args)=>{
       const result=await query(sql,...args);
-      for(const row of result.rows??[])early.push(...(row.project_sources??[]));
+      for(const row of result.rows??[])project.push(...(row.project_sources??[]));
       if(sql.includes("AS match_rank")){
         for(const row of result.rows)early.push(...(row.pending_sources??[]));
       }
@@ -1979,8 +1981,8 @@ for (const [scenario,budget,prefetch,reread] of [
     });
     const pack=await f.read({scope:{task_id:task,project_id:projectId},query:"レンタル",...budget});
     const size=rows=>[rows.length,rows.reduce((n,row)=>n+row.body.length,0)];
-    assert.deepEqual({early:size(early),late:size(late)},
-      {early:[prefetch,prefetch*10000],late:[reread,reread*10000]},"rows and characters transferred");
+    assert.deepEqual({project:size(project),early:size(early),late:size(late)},
+      {project:[0,0],early:[prefetch,prefetch*10000],late:[reread,reread*10000]},"rows and characters transferred");
     assert.equal(pack.items[0].id,task);
     if(!prefetch && !reread){
       assert.deepEqual(pack.items.map(item=>item.kind),scenario==="task and linked draft"?["task","draft"]:["task"]);
@@ -1992,6 +1994,29 @@ for (const [scenario,budget,prefetch,reread] of [
     }
   });
 }
+
+test("MCP pending transfer: query and title share the 16 slots with Unicode paragraphs", {skip:!READY}, async t=>{
+  const f=await freshMaterial(t);
+  const {c,owner,task,projectId}=f;
+  const doc=await seedDocument(c,owner.id,{projectId,title:"会場"});
+  const query=c.query.bind(c);
+  const counts=[];
+  t.mock.method(c,"query",async(sql,...args)=>{
+    const result=await query(sql,...args);
+    if(sql.includes("AS project_sources"))counts.push(result.rows[0].project_sources?.length??0);
+    return result;
+  });
+  for(const [length,extra] of [[640,false],[641,false],[640,true]]){
+    const body=["🌿".repeat(length),"　","貸出",...Array(12).fill("花壇")].join("\r\n\n");
+    await c.query("UPDATE documents SET excerpt=$2 WHERE id=$1",[doc,body]);
+    if(extra)await seedMemo(c,owner.id,{projectId,text:"追加の段落"});
+    f.calls.length=0;
+    const pack=await f.read({scope:{task_id:task,project_id:projectId},query:"レンタル"});
+    assert.equal(pack.items.find(i=>i.kind==="document")?.excerpt,"貸出");
+    assert.equal(f.calls[0].length,length===640 && !extra?16:1);
+  }
+  assert.deepEqual(counts,[1,0,0]);
+});
 
 // Count actual writer round trips, including the grant and commit. Wall-clock
 // thresholds in CI would mostly measure the speed of the test machine.
@@ -2095,6 +2120,7 @@ test("MCP project: missing ready parts still need a lookup if their comparison f
   const pack=await f.read({scope:{task_id:task,project_id:projectId},query:"レンタル"});
   assert.equal(pack.items.find(i=>i.id===memo && i.kind==="memo")?.excerpt,"貸出 窓口");
   assert.equal(global.mock.calls.length,1);
+  assert.equal(pack.retry_after_seconds,undefined);
   assert.deepEqual(f.calls,[["レンタル"]]);
 });
 
@@ -2233,13 +2259,9 @@ for (const {parts,visible,answerAt,extra=false,probesExpected} of [
   });
 }
 
-test("MCP pipeline: the HTTP handler measures the real writer transaction and returns only the allowed excerpt", {skip:!READY}, async t=>{
+async function getMcpPack(f) {
   const {handleBotMcp}=await import("../src/bot-mcp.ts");
-  const f=await freshMaterial(t);
-  const {c,owner,projectId,task,env}=f;
-  const memo=await seedMemo(c,owner.id,{projectId,text:"貸出は受付へ\n\n未採用の段落"});
-  const excluded=await seedMemo(c,owner.id,{projectId,text:"保護中"});
-  await c.query("UPDATE memos SET protection_enabled=true,memo_text='',memo_text_ciphertext='保護済み',protection_label='非公開',protection_key_version=1,protected_at=now() WHERE id=$1",[excluded]);
+  const {owner,projectId,task,env}=f;
   const grant=await f.connection(owner,["context:read"]);
   const db=new URL(authzDbUrl());
   db.searchParams.set("options","-c role=renote_prod_workers_writer");
@@ -2252,12 +2274,51 @@ test("MCP pipeline: the HTTP handler measures the real writer transaction and re
     accept:"application/json, text/event-stream","MCP-Protocol-Version":"2025-06-18"},
     body:JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/call",params:{name:"get_context_pack",arguments:{
       scope:{task_id:task,project_id:projectId},query:"レンタル",include_style:false}}})});
-  const info=t.mock.method(console,"info",()=>{});
   const response=await handleBotMcp(request,api);
   assert.equal(response.status,200);
   const raw=await response.text();
   const msg=JSON.parse(raw.startsWith("{")?raw:raw.split("\n").find(s=>s.startsWith("data:")).slice(5));
-  const pack=JSON.parse(msg.result.content[0].text);
+  return {pack:JSON.parse(msg.result.content[0].text),raw};
+}
+
+for (const outcome of ["error","empty","weak","protected","moved"]) {
+  test("MCP pipeline: missing second part after failed comparison and global "+outcome,{skip:!READY},async t=>{
+    const f=await freshMaterial(t);
+    const {c,owner,projectId,task,env}=f;
+    const memo=await seedMemo(c,owner.id,{projectId,text:"花壇\n貸出 窓口"});
+    await f.drain();
+    f.calls.length=0;
+    const {revision}=(await c.query("SELECT revision FROM context_index_jobs WHERE kind='memo' AND source_id=$1",[memo])).rows[0];
+    env.VECTORIZE.getByIds=async()=>[{id:revision+":0",namespace:"owner-"+owner.id,values:unitVector(0.1)}];
+    const run=env.AI.run;
+    const ai=t.mock.method(env.AI,"run",async(model,args)=>{
+      if(args.text.includes("貸出 窓口"))throw new Error("comparison unavailable");
+      return run(model,args);
+    });
+    const global=t.mock.method(env.VECTORIZE,"query",async()=>{
+      if(outcome==="error")throw new Error("lookup unavailable");
+      if(outcome==="protected")await c.query("UPDATE memos SET protection_enabled=true,memo_text='',memo_text_ciphertext='hidden',protection_label='秘密',protection_key_version=1,protected_at=now() WHERE id=$1",[memo]);
+      if(outcome==="moved")await c.query("UPDATE memos SET project_id=$2 WHERE id=$1",[memo,f.project]);
+      return {matches:outcome==="weak"?[{id:revision+":1",score:0.1}]:[]};
+    });
+    const {pack}=await getMcpPack(f);
+    assert.equal(global.mock.calls.length,1);
+    assert.deepEqual(ai.mock.calls.map(call=>call.arguments[1].text),[["レンタル"],["貸出 窓口"]]);
+    assert.deepEqual(pack.items.map(item=>item.id),[task]);
+    const retry=outcome==="error" || outcome==="empty";
+    assert.equal(pack.retry_after_seconds,retry?30:undefined);
+    assert.equal(pack.retry_reason,retry?"index_propagating":undefined);
+  });
+}
+
+test("MCP pipeline: the HTTP handler measures the real writer transaction and returns only the allowed excerpt", {skip:!READY}, async t=>{
+  const f=await freshMaterial(t);
+  const {c,owner,projectId,task}=f;
+  const memo=await seedMemo(c,owner.id,{projectId,text:"貸出は受付へ\n\n未採用の段落"});
+  const excluded=await seedMemo(c,owner.id,{projectId,text:"保護中"});
+  await c.query("UPDATE memos SET protection_enabled=true,memo_text='',memo_text_ciphertext='保護済み',protection_label='非公開',protection_key_version=1,protected_at=now() WHERE id=$1",[excluded]);
+  const info=t.mock.method(console,"info",()=>{});
+  const {pack,raw}=await getMcpPack(f);
   assert.deepEqual(pack.items.map(i=>i.id),[task,memo]);
   assert.equal(pack.items[1].excerpt,"貸出は受付へ");
   assert.doesNotMatch(raw,/未採用|保護|非公開|pending_sources|timing/);
