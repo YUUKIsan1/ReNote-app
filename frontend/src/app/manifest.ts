@@ -1,13 +1,13 @@
 import type { MetadataRoute } from "next"
 
 type ShareManifest = MetadataRoute.Manifest & {
-  share_target: { action: string; method: "GET"; params: { title: string; text: string; url: string } }
+  share_target: { action: string; method: "POST"; enctype: "application/x-www-form-urlencoded"; params: { title: string; text: string; url: string } }
 }
 
 export default function manifest(): ShareManifest {
   return {
     id: "/",
-    share_target: { action: "/share", method: "GET", params: { title: "title", text: "text", url: "url" } },
+    share_target: { action: "/share/receive", method: "POST", enctype: "application/x-www-form-urlencoded", params: { title: "title", text: "text", url: "url" } },
     name: "ReNote",
     short_name: "ReNote",
     description: "プロジェクト、タスク、ドキュメントをひとつの流れにするワークスペース。",

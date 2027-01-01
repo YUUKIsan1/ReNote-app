@@ -14,6 +14,7 @@ import type {
   StrategyHandler,
 } from "serwist"
 import { reviewNavigation } from "../lib/pwa/review-navigation"
+import { receiveShare } from "../lib/share/handoff"
 import { handleShareShell } from "../lib/pwa/share-shell"
 import {
   CACHE_LIMITS,
@@ -57,6 +58,11 @@ function isReviewUrl(url: URL) {
 }
 
 const runtimeCaching: RuntimeCaching[] = [
+  {
+    method: "POST",
+    matcher: ({ url }) => url.origin === self.location.origin && url.pathname === "/share/receive",
+    handler: ({ request }) => receiveShare(request),
+  },
   {
     matcher: ({ request, url }) => request.destination === "document" && isReviewUrl(url),
     handler: reviewNavigation,

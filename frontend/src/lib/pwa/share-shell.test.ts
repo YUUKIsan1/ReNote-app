@@ -34,13 +34,13 @@ test("offline queries reuse the clean shell without putting share content in cac
   assert.deepEqual([...f.cache.keys()], [origin + "/share"])
   assert.ok(f.fetched.every(r => r.url === origin + "/share"))
 })
-test("auth redirect retains the original login next and is never cached", async () => {
+test("auth redirect uses only a fixed login next and is never cached", async () => {
   const f = fixture(async () => new Response(null, { status: 307, headers: { Location: origin + "/login?next=%2Fshare" } }))
   const req = request()
   const response = await handleShareShell(req, f.deps)
   const login = new URL(response.headers.get("Location")!)
   assert.equal(login.pathname, "/login")
-  assert.equal(login.searchParams.get("next"), "/share" + new URL(req.url).search)
+  assert.equal(login.searchParams.get("next"), "/share")
   assert.equal(f.cache.size, 0)
 })
 test("bad responses cannot replace a known clean shell", async () => {

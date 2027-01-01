@@ -32,7 +32,7 @@ export async function handleShareShell(request: Request, store: ShellStore, time
     const location = response.headers.get("Location")
     if (response.type === "opaqueredirect" || (location && new URL(location, clean.url).pathname === "/login" && response.status >= 300 && response.status < 400)) {
       const original = new URL(request.url)
-      return Response.redirect(new URL(createLoginPath(original.pathname + original.search), original.origin), 307)
+      return Response.redirect(new URL(createLoginPath("/share"), original.origin), 307)
     }
     const contentType = response.headers.get("Content-Type") ?? ""
     const expectedType = request.headers.get("RSC") === "1" ? "text/x-component" : "text/html"

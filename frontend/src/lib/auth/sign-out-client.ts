@@ -11,6 +11,7 @@ import { clearCreatedProjects } from "@/lib/projects/created-projects"
 import { clearAllDocumentDrafts } from "@/lib/documents/unsaved-draft"
 import { invalidateTaskCreateDrafts } from "@/lib/tasks/create-draft"
 import { clearSearchHistory } from "@/lib/home/search-history"
+import { observeShareAccount } from "@/lib/share/pending"
 import { clearAppLock } from "@/lib/auth/app-lock/store"
 
 type SignOutOptions = {
@@ -82,6 +83,7 @@ export async function signOutAndRedirect(
 
   // Publish once on confirmed sign-out or forced recovery, even if this
   // tab has no draft and other tabs miss the auth event.
+  observeShareAccount(null, true)
   invalidateTaskCreateDrafts()
 
   // Clear browser-managed session state after the server response has expired
