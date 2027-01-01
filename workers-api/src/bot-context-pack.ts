@@ -238,7 +238,7 @@ function search(installed: boolean, hybrid: boolean, automatic: boolean, version
   // Only unresolved versions can trigger another wait. A completed direct
   // comparison stays valid if the same index job becomes ready meanwhile.
   const jobs = hybrid ? `, optional_jobs AS (
-    SELECT j.state,j.revision,j.position,j.next_at,c.updated_at
+    SELECT j.state,j.revision,j.position,j.next_at,c.updated_at,c.version
     FROM available c JOIN context_index_jobs j
       ON j.owner_id=$1 AND j.kind=c.kind AND j.source_id=c.id AND j.action='index'
     WHERE ${nonLexical} AND (j.revision::text||':'||c.version)<>ALL($16::text[])
@@ -257,8 +257,8 @@ function search(installed: boolean, hybrid: boolean, automatic: boolean, version
   const progress = hybrid ? `
     EXISTS (SELECT FROM waiting WHERE state='pending') AS index_pending,
     EXISTS (SELECT FROM waiting WHERE state='ready') AS refresh_suggested,
-    ARRAY(SELECT revision FROM waiting WHERE updated_at>(now() AT TIME ZONE 'UTC')-interval '3 minutes'
-      ORDER BY updated_at DESC,revision LIMIT ${FRESH_SOURCES}) AS fresh_revisions,
+    ARRAY(SELECT revision::text||':'||version FROM waiting WHERE updated_at>(now() AT TIME ZONE 'UTC')-interval '3 minutes'
+      ORDER BY updated_at DESC,revision LIMIT ${FRESH_SOURCES}) AS fresh_versions,
     ARRAY(
       SELECT j.revision::text||':'||(j.position-1-g.n)
       FROM (SELECT * FROM optional_jobs WHERE state='ready'
@@ -400,7 +400,9 @@ async function readPack(client: Client, owner: string, subject: string, connecti
     const refresh = room && (current.index_pending === true || current.refresh_suggested === true);
     const scopedIds: string[] = room && current.project_id && (result.saturated || current.refresh_suggested)
       ? current.scoped_ids ?? [] : [];
-    return {rows,current,pack,refresh,scopedIds,hasOptionalHit: rows.some(row=>row.priority===5)};
+    const freshVersions: string[] = current.fresh_versions ?? [];
+    const revisions = freshVersions.map(key=>key.split(":")[0]);
+    return {rows,current,pack,refresh,scopedIds,freshVersions,revisions,hasOptionalHit: rows.some(row=>row.priority===5)};
   };
   checkActive();
   const probe = semanticProbe(env,owner,semantic);
@@ -465,7 +467,7 @@ async function readPack(client: Client, owner: string, subject: string, connecti
 
   // Only accelerate a task with no competing optional hits. A later global
   // probe can displace an existing weak hit, so preserve its ranking path.
-  const recent: string[] = selection.current.fresh_revisions ?? [];
+  const {freshVersions, revisions:recent} = selection;
   const recentPart = (key: string) => recent.includes(key.split(":")[0]);
   const compareFirst = !!connection && !!input.scope && !!selection.current.project_id
     && selection.refresh && recent.length > 0 && !selection.hasOptionalHit
@@ -477,11 +479,15 @@ async function readPack(client: Client, owner: string, subject: string, connecti
   let combined = scoped ? combineProbes(lookup,scoped) : lookup;
   const early = compareFirst ? await compareRecent(combined,recent) : undefined;
   if (compareFirst) selection = await select(combined,early);
-  const missed = compareFirst && !selection.hasOptionalHit;
-  if (missed || selection.refresh || lookup.status === "vectorize_timeout") {
+  // A single visible part of the final batch clears the propagation hint.
+  // Skip the retry only if every originally selected revision and row version
+  // was fully compared, even when a provisional hit has already been found.
+  const needsRetry = compareFirst && (!selection.hasOptionalHit ||
+    !freshVersions.every(key=>early?.complete.includes(key)));
+  if (needsRetry || selection.refresh || lookup.status === "vectorize_timeout") {
     // Keep the grant transaction short. Reuse the embedding, never a previous
     // result set: the request, authorization and source version may have changed.
-    if (!compareFirst && lookup.status !== "vectorize_timeout" && !selection.current.fresh_revisions?.length) {
+    if (!compareFirst && lookup.status !== "vectorize_timeout" && !selection.revisions.length) {
       await new Promise(resolve=>setTimeout(resolve,300));
     }
     checkActive();
@@ -506,7 +512,7 @@ async function readPack(client: Client, owner: string, subject: string, connecti
     combined = combineProbes(lookup,scoped);
     selection = await select(combined,early);
   }
-  const revisions: string[] = selection.current.fresh_revisions ?? [];
+  const {revisions} = selection;
   if (!compareFirst && selection.refresh && selection.current.project_id && revisions.length) {
     const fresh = await compareRecent(combined,revisions);
     selection = await select(combined,fresh);

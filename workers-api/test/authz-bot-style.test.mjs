@@ -2010,20 +2010,46 @@ test("MCP latency: recheck the project and protection after a direct comparison"
   assert.equal(pack.retry_after_seconds,undefined);
 });
 
-test("MCP latency: an incomplete direct comparison keeps later, stronger index matches", {skip:!READY},async t=>{
-  const f=await freshMaterial(t);
-  const {c,owner,projectId,task,env}=f;
-  const answer="貸出 受付";
-  const memo=await seedMemo(c,owner.id,{projectId,text:["貸出 仮",...Array(15).fill("庭園"),answer].join("\n")});
-  await f.drain();
-  f.calls.length=0;
-  const {revision}=(await c.query("SELECT revision FROM context_index_jobs WHERE kind='memo' AND source_id=$1",[memo])).rows[0];
-  let probes=0;
-  env.VECTORIZE.query=async()=>({matches:++probes===1?[]:[{id:revision+":16",score:0.98}]});
-  const pack=await f.read({scope:{task_id:task},query:"レンタル"});
-  assert.equal(probes,2);
-  assert.equal(f.calls[1].length,16);
-  assert.equal(f.calls.length,2);
-  assert.equal(pack.items.find(i=>i.kind==="memo"&&i.id===memo)?.excerpt,answer);
-  assert.equal(pack.retry_after_seconds,undefined);
-});
+// Seeing part of the final batch proves the index is visible, not that
+// every paragraph participated in ranking. Part numbers below are one-based.
+for (const {parts,visible,answerAt,extra=false,probesExpected} of [
+  {parts:17,visible:[],answerAt:17,probesExpected:2},
+  {parts:18,visible:[],answerAt:18,probesExpected:2},
+  {parts:18,visible:[17],answerAt:18,probesExpected:2},
+  {parts:81,visible:Array.from({length:64},(_,i)=>18+i),answerAt:17,probesExpected:2},
+  {parts:18,visible:[17],answerAt:18,extra:true,probesExpected:2},
+  // Even a strong indexed answer doesn't prove the other parts were checked.
+  {parts:18,visible:[18],answerAt:18,probesExpected:2},
+  {parts:18,visible:[17,18],answerAt:18,probesExpected:1},
+]) {
+  const range=visible.length ? `${visible[0]}–${visible.at(-1)}` : "none";
+  test(`MCP latency: ${parts} paragraphs, visible parts ${range}, extra memo=${extra}`, {skip:!READY},async t=>{
+    const f=await freshMaterial(t);
+    const {c,owner,projectId,task,env}=f;
+    const answer="貸出 受付";
+    const lines=Array(parts).fill("庭園");
+    lines[0]="貸出 仮";
+    lines[answerAt-1]=answer;
+    const memo=await seedMemo(c,owner.id,{projectId,text:lines.join("\n")});
+    if(extra)await seedMemo(c,owner.id,{projectId,text:"花壇"});
+    await f.drain();
+    f.calls.length=0;
+    const {revision}=(await c.query("SELECT revision FROM context_index_jobs WHERE kind='memo' AND source_id=$1",[memo])).rows[0];
+    const key=n=>revision+":"+(n-1);
+    let probes=0,scoped=0;
+    env.VECTORIZE.query=async()=>({matches:++probes===1?[]:[{id:key(answerAt),score:0.98}]});
+    env.VECTORIZE.getByIds=async ids=>{
+      scoped++;
+      return visible.filter(n=>ids.includes(key(n))).map(n=>({
+        id:key(n),namespace:"owner-"+owner.id,values:unitVector(n===answerAt?0.98:0.1),
+      }));
+    };
+    const pack=await f.read({scope:{task_id:task},query:"レンタル"});
+    assert.equal(pack.items.find(i=>i.kind==="memo"&&i.id===memo)?.excerpt,answer);
+    assert.equal(probes,probesExpected);
+    assert.equal(scoped,1);
+    assert.equal(f.calls[1].length,16);
+    assert.equal(f.calls.length,2);
+    assert.equal(pack.retry_after_seconds,undefined);
+  });
+}
