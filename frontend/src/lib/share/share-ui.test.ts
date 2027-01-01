@@ -17,7 +17,7 @@ const mocks = {
   "@/lib/supabase/proxy": `export const updateSession=async()=>({user:globalThis.__share.owner?{}:null,response:{cookies:{getAll:()=>[]}}});`,
   "@serwist/turbopack": `export const withSerwist=config=>config;`,
 }
-await build({absWorkingDir:frontend,outfile:join(dir,"ui.cjs"),platform:"node",format:"cjs",bundle:true,logLevel:"silent",define:{"import.meta.url":JSON.stringify(new URL("../../../next.config.ts",import.meta.url).href)},stdin:{resolveDir:frontend,loader:"tsx",contents:`export{act,createElement,StrictMode}from'react';export{createRoot}from'react-dom/client';export{ShareTargetClient}from'./src/components/share/ShareTargetClient';export{QueuedOfflineError}from'./src/lib/pwa/outbox';export{proxy}from'./src/proxy';export{NextRequest}from'next/server';export{default as manifest}from'./src/app/manifest';export{default as config}from'./next.config';`},plugins:[{name:"share-ui",setup(b){
+await build({absWorkingDir:frontend,outfile:join(dir,"ui.cjs"),platform:"node",format:"cjs",bundle:true,logLevel:"silent",define:{"import.meta.url":JSON.stringify(new URL("../../../next.config.ts",import.meta.url).href)},stdin:{resolveDir:frontend,loader:"tsx",contents:`export{act,createElement,StrictMode}from'react';export{createRoot}from'react-dom/client';export{ShareShellWarmup}from'./src/components/pwa/ShareShellWarmup';export{ShareTargetClient}from'./src/components/share/ShareTargetClient';export{QueuedOfflineError}from'./src/lib/pwa/outbox';export{proxy}from'./src/proxy';export{NextRequest}from'next/server';export{default as manifest}from'./src/app/manifest';export{default as config}from'./next.config';`},plugins:[{name:"share-ui",setup(b){
   b.onResolve({filter:/^(?:react|react-dom|next\/server)(?:\/.*)?$/},a=>({path:req.resolve(a.path),external:true}))
   b.onResolve({filter:/.*/},a=>Object.hasOwn(mocks,a.path)?{path:a.path,namespace:"mock"}:undefined)
   b.onLoad({filter:/.*/,namespace:"mock"},a=>({contents:mocks[a.path],loader:"tsx",resolveDir:frontend}))
@@ -26,7 +26,7 @@ const win = new Window({url:"https://app.example/share"})
 for(const name of ["document","navigator","HTMLElement","HTMLInputElement","Element","Node","Event","MouseEvent"]) Object.defineProperty(globalThis,name,{configurable:true,value:win[name]})
 Object.defineProperty(globalThis,"window",{configurable:true,value:win})
 globalThis.IS_REACT_ACT_ENVIRONMENT=true
-const {act,createElement,StrictMode,createRoot,ShareTargetClient,QueuedOfflineError,proxy,NextRequest,manifest,config}=req(join(dir,"ui.cjs"))
+const {act,createElement,StrictMode,createRoot,ShareShellWarmup,ShareTargetClient,QueuedOfflineError,proxy,NextRequest,manifest,config}=req(join(dir,"ui.cjs"))
 after(()=>{stop();win.happyDOM.close();rmSync(dir,{recursive:true,force:true})})
 async function fixture(t,options={}){
   const search=options.search??new URLSearchParams({title:"記事を読む",text:"確認する本文",url:"https://example.com/read"}).toString()
@@ -37,7 +37,7 @@ async function fixture(t,options={}){
   s.save=async(kind,input,owner)=>{s.writes.push({kind,input,owner});if(s.pending)await s.pending;if(s.offline)throw new QueuedOfflineError();if(s.fail)throw Error("failure");return{id:"1"}}
   globalThis.__share=s
   const container=document.createElement("div");document.body.append(container);const root=createRoot(container)
-  await act(async()=>root.render(createElement(StrictMode,null,createElement(ShareTargetClient))))
+  await act(async()=>root.render(createElement(StrictMode,null,createElement(options.warmup ? ShareShellWarmup : ShareTargetClient))))
   t.after(async()=>{await act(()=>root.unmount());container.remove()})
   const click=async label=>{const button=[...container.querySelectorAll("button")].find(b=>b.textContent===label);assert.ok(button,label);await act(async()=>{button.click();button.click()})}
   const input=async(selector,value)=>{const el=container.querySelector(selector);assert.ok(el);await act(async()=>{Object.getOwnPropertyDescriptor(el.tagName==="TEXTAREA"?win.HTMLTextAreaElement.prototype:win.HTMLInputElement.prototype,"value").set.call(el,value);el.dispatchEvent(new win.Event("input",{bubbles:true}))})}
@@ -128,7 +128,7 @@ test("manifest adds POST text sharing and keeps its existing launch and assets",
 })
 test("share and login receive no-referrer and private no-store headers",async()=>{
   const headers=await config.headers()
-  for(const source of ["/share","/login"]){const entry=headers.find(h=>h.source===source);assert.ok(entry);assert.ok(entry.headers.some(h=>h.key==="Referrer-Policy"&&h.value==="no-referrer"));assert.ok(entry.headers.some(h=>h.key==="Cache-Control"&&h.value.includes("private, no-store")))}
+  for(const source of ["/share","/share/receive","/login"]){const entry=headers.find(h=>h.source===source);assert.ok(entry);assert.ok(entry.headers.some(h=>h.key==="Referrer-Policy"&&h.value==="no-referrer"));assert.ok(entry.headers.some(h=>h.key==="Cache-Control"&&h.value.includes("private, no-store")))}
   const shellless=readFileSync(join(frontend,"src/lib/app-shell-paths.ts"),"utf8")
   assert.doesNotMatch(shellless,/"\/share"/)
 })
@@ -199,4 +199,82 @@ test("account changes in another tab discard a pending share during login", asyn
   })
   assert.equal(f.container.querySelector("textarea").value, "")
   assert.equal(f.s.writes.length, 0)
+})
+
+async function authEvent(f, event, id = null) {
+  await act(async () => {
+    for (const cb of f.s.listeners) cb(event, id ? { user: { id } } : null)
+  })
+}
+
+test("empty initial session after offline read suspends edits until the same owner returns", async t => {
+  const f = await fixture(t, { offline: true })
+  await f.input("textarea", "保存前の編集")
+  const check = Promise.withResolvers()
+  f.s.owner = check.promise
+  await authEvent(f, "INITIAL_SESSION")
+  assert.equal(f.container.querySelector("textarea"), null)
+  assert.ok(win.sessionStorage.getItem("renote.share.pending"))
+  await act(async () => check.resolve("owner-a"))
+  assert.equal(f.container.querySelector("textarea")?.value, "保存前の編集")
+  assert.equal(f.s.writes.length, 0)
+})
+
+test("empty initial session before offline read rechecks and ignores the older result", async t => {
+  const old = Promise.withResolvers()
+  const f = await fixture(t, { owner: old.promise, offline: true })
+  f.s.owner = "owner-a"
+  await authEvent(f, "INITIAL_SESSION")
+  await act(async () => old.resolve("owner-b"))
+  assert.match(f.container.querySelector("textarea")?.value ?? "", /確認する本文/)
+})
+
+test("an unresolved recheck keeps the handoff hidden until same-owner sign-in", async t => {
+  const f = await fixture(t)
+  f.s.owner = null
+  await authEvent(f, "INITIAL_SESSION")
+  assert.equal(f.container.querySelector("textarea"), null)
+  assert.ok(win.sessionStorage.getItem("renote.share.pending"))
+  await authEvent(f, "SIGNED_IN", "owner-a")
+  assert.match(f.container.querySelector("textarea")?.value ?? "", /確認する本文/)
+})
+
+test("an empty initial event in another tab leaves the shared account marker intact", async t => {
+  const key = "renote.share.owner"
+  win.localStorage.setItem(key, "owner-a")
+  t.after(() => win.localStorage.removeItem(key))
+  const f = await fixture(t, { owner: null, warmup: true })
+  await authEvent(f, "INITIAL_SESSION")
+  assert.equal(win.localStorage.getItem(key), "owner-a")
+  f.s.owner = "owner-b"
+  await authEvent(f, "INITIAL_SESSION")
+  assert.equal(win.localStorage.getItem(key), "owner-b")
+  assert.equal(win.sessionStorage.getItem("renote.share.pending"), null)
+  await authEvent(f, "SIGNED_OUT")
+  assert.equal(win.localStorage.getItem(key), null)
+})
+
+for (const event of ["SIGNED_OUT", "SIGNED_IN"]) {
+  test("late offline recheck cannot reverse " + event, async t => {
+    const f = await fixture(t)
+    const check = Promise.withResolvers()
+    f.s.owner = check.promise
+    await authEvent(f, "INITIAL_SESSION")
+    await authEvent(f, event, event === "SIGNED_IN" ? "owner-b" : null)
+    await act(async () => check.resolve("owner-a"))
+    assert.equal(f.container.querySelector("textarea"), null)
+    assert.equal(win.sessionStorage.getItem("renote.share.pending"), null)
+  })
+}
+
+test("warmup does not publish a stale owner over another tab's account switch", async t => {
+  const key = "renote.share.owner"
+  const check = Promise.withResolvers()
+  const f = await fixture(t, { owner: check.promise, warmup: true })
+  t.after(() => win.localStorage.removeItem(key))
+  await authEvent(f, "INITIAL_SESSION")
+  win.localStorage.setItem(key, "owner-b")
+  win.dispatchEvent(new win.StorageEvent("storage", { key, newValue: "owner-b" }))
+  await act(async () => check.resolve("owner-a"))
+  assert.equal(win.localStorage.getItem(key), "owner-b")
 })

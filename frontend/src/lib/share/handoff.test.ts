@@ -33,3 +33,21 @@ test("a same-origin navigation keeps the browser host when Next normalizes loopb
   assert.equal((await fallback("http://127.0.0.1:4321")).status, 200)
   assert.equal((await fallback("http://other.example")).status, 403)
 })
+
+test("rejected shares offer a fixed recovery link without echoing or forwarding input", async () => {
+  const body = new URLSearchParams({text:"private-example"})
+  for (const [status, response] of [
+    [403, await post(body, { Origin: "https://other.example" })],
+    [415, await post("private-example")],
+    [413, await post(new URLSearchParams({text:"private-example" + "文".repeat(18300)}))],
+  ] as const) {
+    assert.equal(response.status, status)
+    assert.equal(response.headers.get("Location"), null)
+    assert.equal(response.headers.get("Referrer-Policy"), "no-referrer")
+    assert.match(response.headers.get("Content-Type")!, /text\/html/)
+    assert.match(response.headers.get("Content-Security-Policy")!, /default-src 'none'/)
+    const html = await response.text()
+    assert.match(html, /<a href="\/share">/)
+    assert.doesNotMatch(html, /private-example|other\.example|文文文|<script|<form/)
+  }
+})

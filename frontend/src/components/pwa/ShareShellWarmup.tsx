@@ -3,7 +3,7 @@
 import { useEffect } from "react"
 import { observeShareAccount, watchPendingShare } from "@/lib/share/pending"
 import { readFreshBrowserSessionUserId } from "@/lib/api/client"
-import { createSupabaseBrowserClient } from "@/lib/supabase/client"
+import { watchShareSession } from "@/lib/share/session"
 
 /** Prepare a query-free capture shell before the first offline share arrives. */
 export function ShareShellWarmup() {
@@ -23,18 +23,18 @@ export function ShareShellWarmup() {
       } catch { /* An offline or unconfigured session can retry on the next online event. */ }
     }
     const controllerChanged = () => { warmedOwner = null; void warm() }
-    const { data } = createSupabaseBrowserClient().auth.onAuthStateChange((event, session) => {
-      observeShareAccount(session?.user.id ?? null, event === "SIGNED_OUT")
-      if (!session) warmedOwner = null
+    const stopSession = watchShareSession((owner, signedOut) => {
+      observeShareAccount(owner ?? null, signedOut)
+      if (!owner) warmedOwner = null
       // Leave the auth callback before reading a fresh session (auth-js holds its lock).
-      if (session) queueMicrotask(() => { void warm() })
-    })
+      if (owner) queueMicrotask(() => { void warm() })
+    }, "warmup")
     void warm()
     window.addEventListener("online", controllerChanged)
     if (enabled) navigator.serviceWorker.addEventListener("controllerchange", controllerChanged)
     return () => {
       active = false
-      data.subscription.unsubscribe()
+      stopSession()
       window.removeEventListener("online", controllerChanged)
       stop?.()
       if (enabled) navigator.serviceWorker.removeEventListener("controllerchange", controllerChanged)

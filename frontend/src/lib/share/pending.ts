@@ -22,6 +22,8 @@ export function pendingShare(owner?: string | null): PendingShare | null {
 
 // Only the account marker is shared across tabs. Never use it to authorize a save.
 export function observeShareAccount(owner: string | null, signedOut: boolean) {
+  // An inconclusive read is not a logout. Removing the marker also clears other tabs.
+  if (!owner && !signedOut) return
   if (signedOut) discardShare()
   else pendingShare(owner)
   try {

@@ -10,8 +10,8 @@ import { createLoginPath } from "@/lib/auth/redirects"
 import { QueuedOfflineError } from "@/lib/pwa/outbox"
 import { discardShare, pendingShare } from "@/lib/share/pending"
 import { SHARE_OWNER } from "@/lib/share/handoff"
+import { watchShareSession } from "@/lib/share/session"
 import { cleanShareText, readShareTarget, SHARE_LIMITS } from "@/lib/share/share-target"
-import { createSupabaseBrowserClient } from "@/lib/supabase/client"
 
 type Draft = ReturnType<typeof readShareTarget>
 type Result = { kind: "memo" | "task"; queued: boolean }
@@ -53,7 +53,6 @@ export function ShareTargetClient() {
     if (window.location.search || window.location.hash) {
       window.history.replaceState(window.history.state, "", "/share")
     }
-    let active = true, changed = false
     let timer: number | undefined
     let pinnedOwner: string | null = null
     const expire = () => {
@@ -62,10 +61,14 @@ export function ShareTargetClient() {
         setError("共有内容の有効期限が切れました。もう一度共有してください。")
       }
     }
-    const accept = (id: string | null) => {
-      if (!active) return
-      liveOwner.current = id
-      if (pinnedOwner && id !== pinnedOwner) invalidate()
+    const stop = watchShareSession((id, signedOut) => {
+      liveOwner.current = id ?? null
+      if (signedOut || (id && pinnedOwner && id !== pinnedOwner)) {
+        invalidate()
+        setOwner(null)
+        return
+      }
+      if (id) expire()
       if (id && !pinnedOwner) {
         pinnedOwner = id
         const pending = pendingShare(id)
@@ -77,13 +80,7 @@ export function ShareTargetClient() {
         setTaskTitle(initial.taskTitle)
       }
       setOwner(id)
-    }
-    const { data } = createSupabaseBrowserClient().auth.onAuthStateChange((event, session) => {
-      changed = true
-      if (event === "SIGNED_OUT") invalidate()
-      accept(session?.user.id ?? null)
-    })
-    void readFreshBrowserSessionUserId().then(id => { if (!changed) accept(id) }).catch(() => { if (!changed) accept(null) })
+    }, "editor")
     const storage = (event: StorageEvent) => {
       if (pinnedOwner && (event.key === null || (event.key === SHARE_OWNER && event.newValue !== pinnedOwner))) invalidate()
     }
@@ -92,10 +89,9 @@ export function ShareTargetClient() {
     window.addEventListener("pagehide", hide)
     window.addEventListener("focus", expire)
     return () => {
-      active = false
       alive.current = false
       window.clearTimeout(timer)
-      data.subscription.unsubscribe()
+      stop()
       window.removeEventListener("storage", storage)
       window.removeEventListener("pagehide", hide)
       window.removeEventListener("focus", expire)
@@ -112,7 +108,14 @@ export function ShareTargetClient() {
     setSaving(kind)
     setError(null)
     try {
-      if (await readFreshBrowserSessionUserId() !== owner || liveOwner.current !== owner) {
+      const current = await readFreshBrowserSessionUserId()
+      if (!alive.current || liveOwner.current !== owner) return
+      if (!current) {
+        setOwner(null)
+        liveOwner.current = null
+        return
+      }
+      if (current !== owner) {
         invalidate()
         return
       }

@@ -263,11 +263,12 @@ async function checkShareCapture() {
     }
   }
   const view = window.open("about:blank", "share-test")
-  const post = async (owner, body) => {
+  const post = async (owner, body, rejection) => {
     if (owner) localStorage.setItem("renote.share.owner", owner)
     else localStorage.removeItem("renote.share.owner")
     const form = document.createElement("form")
     Object.assign(form, { method: "post", target: "share-test", action: "/share/receive" })
+    if (rejection === 415) form.enctype = "text/plain"
     const input = document.createElement("input")
     Object.assign(input, { name: "text", value: body })
     form.append(input)
@@ -275,6 +276,14 @@ async function checkShareCapture() {
     const old = view.document
     form.submit()
     form.remove()
+    if (rejection) {
+      await wait(() => view.document !== old && view.document.readyState === "complete")
+      const link = view.document.querySelector('a[href="/share"]')
+      check(link && view.location.href === location.origin + "/share/receive", "missing recovery on " + rejection)
+      check(!view.document.body.innerText.includes("private-example"), "reflected share")
+      check(link.getBoundingClientRect().height >= 44, "small recovery link")
+      link.click()
+    }
     await wait(() => view.document !== old && view.location.pathname === "/share" && view.document.readyState === "complete")
     check(view.location.href === location.origin + "/share", "share URL contained data")
     const pending = JSON.parse(view.sessionStorage.getItem("renote.share.pending"))
@@ -283,6 +292,11 @@ async function checkShareCapture() {
       check(!view.document.body.innerText.includes(body), "content in shell")
     } else check(!pending, "ownerless handoff")
   }
+  const recover = async () => {
+    await post(null, "private-example" + "文".repeat(18300), 413)
+    await post(null, "private-example", 415)
+  }
+  await recover()
   await post(null, "no-owner")
   await post("a", "before worker")
   await navigator.serviceWorker.register("/sw.js")
@@ -290,39 +304,42 @@ async function checkShareCapture() {
   await wait(() => navigator.serviceWorker.controller)
   await post("a", "worker online")
   await fetch("/offline", { method: "POST" })
+  view.sessionStorage.removeItem("renote.share.pending")
+  await recover()
   await post("a", "worker offline")
   view.close()
 }
 
 test("share POST stays tab-local with or without a worker and reuses the offline shell", {timeout:45000}, async t => {
-  const { receiveShare } = await import("../src/lib/share/handoff.ts")
+  const { default: next } = await import("next")
   const worker = await build({
     entryPoints: ["src/app/sw.ts"], bundle: true, write: false,
     define: { "process.env.NODE_ENV": '"production"', "self.__SW_MANIFEST": '[{"url":"/~offline","revision":"fixture"}]' },
   })
-  let offline = false, posts = 0
-  await checkInChrome(t, checkShareCapture, (port, reject) => (req, res, path) => {
-    if (req.url.includes("?")) return reject(Error("unexpected navigation query"))
-    if (path === "/sw.js") {
-      res.setHeader("Content-Type", "application/javascript")
-      return res.end(worker.outputFiles[0].contents)
+  const responses = []
+  let offline = false
+  await checkInChrome(t, checkShareCapture, async (port, reject) => {
+    const app = next({ dev: false, hostname: "127.0.0.1", port })
+    t.after(() => app.close())
+    await app.prepare()
+    const handle = app.getRequestHandler()
+    return (req, res, path) => {
+      if (req.url.includes("?")) return reject(Error("unexpected navigation query"))
+      if (path === "/sw.js") {
+        res.setHeader("Content-Type", "application/javascript")
+        return res.end(worker.outputFiles[0].contents)
+      }
+      if (path === "/offline") { offline = true; return res.end() }
+      if (offline) return req.socket.destroy()
+      if (path === "/share/receive" && req.method === "POST") {
+        res.on("finish", () => responses.push([res.statusCode, res.getHeader("Referrer-Policy")]))
+        return handle(req, res)
+      }
+      res.setHeader("Content-Type", "text/html; charset=utf-8")
+      if (path === "/share" || path === "/~offline") return res.end("<body>shell</body>")
+      res.writeHead(404).end()
     }
-    if (path === "/offline") { offline = true; return res.end() }
-    if (offline) return req.socket.destroy()
-    if (path === "/share/receive" && req.method === "POST") {
-      posts++
-      const request = new Request("http://127.0.0.1:" + port + path, {
-        method: "POST", headers: req.headers, body: req, duplex: "half",
-      })
-      receiveShare(request).then(async response => {
-        res.writeHead(response.status, Object.fromEntries(response.headers))
-        res.end(await response.text())
-      }).catch(reject)
-      return
-    }
-    res.setHeader("Content-Type", "text/html; charset=utf-8")
-    if (path === "/share" || path === "/~offline") return res.end("<body>shell</body>")
-    res.writeHead(404).end()
   })
-  assert.equal(posts, 2, "only requests before SW activation should reach the server")
+  // Only the pre-registration navigations reach Next. Verify its final headers, including config overrides.
+  assert.deepEqual(responses, [413, 415, 200, 200].map(status => [status, "no-referrer"]))
 })
