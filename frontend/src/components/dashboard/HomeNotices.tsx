@@ -7,6 +7,7 @@ import { ArrowRight, MessageSquareWarning, X } from "lucide-react"
 import { useEffect, useState } from "react"
 import {
   dismissOperatorAnnouncement,
+  formatAnnouncementDate,
   readDismissedOperatorAnnouncement,
   visibleOperatorAnnouncement,
 } from "@/lib/home/announcement-dismissal"
@@ -141,16 +142,6 @@ function latestOperatorAnnouncement(
     const rightTime = right.published_at ? new Date(right.published_at).getTime() : 0
     return rightTime - leftTime
   })[0]
-}
-
-function formatAnnouncementDate(value: string): string {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value
-
-  return new Intl.DateTimeFormat("ja-JP", {
-    dateStyle: "long",
-    timeStyle: "short",
-  }).format(date)
 }
 
 function HomeNoticesSkeleton() {
