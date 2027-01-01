@@ -9,16 +9,38 @@ import { fileURLToPath } from "node:url"
 
 const frontend = fileURLToPath(new URL("../../../", import.meta.url)), req = createRequire(join(frontend, "package.json"))
 const { build, stop } = req("esbuild"), { Window } = req("happy-dom"), dir = mkdtempSync(join(tmpdir(), "renote-share-ui-"))
+const provider = name => `export const ${name}=({children})=>children`
 const mocks = {
+  "next/dynamic": "export default () => () => null",
+  "next/navigation": "export const usePathname=()=>window.location.pathname",
+  "@/lib/navigation/history-guard": "export const setPopStateGuard=()=>{}",
+  "@/lib/supabase/env": "export const hasSupabasePublicEnv=()=>true",
+  "@/lib/use-is-desktop": "export const useIsDesktop=()=>false",
+  "@/lib/navigation/mobile-keyboard": "export const useMobileKeyboardOpen=()=>false",
+  "@/lib/tasks/create-draft": "export const watchTaskDraftExpiry=()=>({stop(){}}),reconcileTaskCreateDraft=()=>{}",
+  "@/components/layout/MobileAppChrome": "export const MobileHeader=()=>null,MobileNavigation=()=>null",
+  "@/components/layout/Sidebar": "export const Sidebar=()=>null,TopBar=()=>null",
+  "@/components/common/OutboxStatusBar": "export const OutboxStatusBar=()=>null",
+  "@/components/common/RouteLoadingSkeleton": "export const RouteLoadingSkeleton=()=>null",
+  "@/components/tasks/TaskCreateDock": "export const TaskCreateDock=()=>null",
+  "@/components/dashboard/CreateFab": "export const CreateFab=()=>null",
+  "@/lib/auth/guest-gate": provider("GuestGateProvider"),
+  "@/components/memos/QuickMemoProvider": provider("QuickMemoProvider"),
+  "@/components/bot/BotRequestDockProvider": provider("BotRequestDockProvider"),
+  "@/components/tasks/TaskPopupProvider": provider("TaskPopupProvider"),
+  "@/components/onboarding/OnboardingGate": provider("OnboardingGate"),
+  "@/lib/notifications-context": provider("NotificationsProvider"),
+  "@/components/journal/JournalReminderProvider": provider("JournalReminderProvider"),
+
   "next/link": `import React from 'react';export default function Link({children,...props}){return <a {...props}>{children}</a>}`,
   "@/lib/api/client": `export class ApiException extends Error{};export const readFreshBrowserSessionUserId=async()=>globalThis.__share.owner;`,
-  "@/lib/supabase/client": `export const createSupabaseBrowserClient=()=>({auth:{onAuthStateChange(cb){globalThis.__share.listeners.add(cb);return{data:{subscription:{unsubscribe(){globalThis.__share.listeners.delete(cb)}}}}}}});`,
+  "@/lib/supabase/client": `export const createSupabaseBrowserClient=()=>({auth:{getSession:async()=>({data:{session:null}}),onAuthStateChange(cb){globalThis.__share.listeners.add(cb);return{data:{subscription:{unsubscribe(){globalThis.__share.listeners.delete(cb)}}}}}}});`,
   "@/lib/api/memos": `export const createMemo=(input,owner)=>globalThis.__share.save('memo',input,owner);`,
   "@/lib/api/tasks": `export const createTask=(input,owner)=>globalThis.__share.save('task',input,owner);`,
   "@/lib/supabase/proxy": `export const updateSession=async()=>({user:globalThis.__share.owner?{}:null,response:{cookies:{getAll:()=>[]}}});`,
   "@serwist/turbopack": `export const withSerwist=config=>config;`,
 }
-await build({absWorkingDir:frontend,outfile:join(dir,"ui.cjs"),platform:"node",format:"cjs",bundle:true,logLevel:"silent",define:{"import.meta.url":JSON.stringify(new URL("../../../next.config.ts",import.meta.url).href)},stdin:{resolveDir:frontend,loader:"tsx",contents:`export{act,createElement,StrictMode}from'react';export{createRoot}from'react-dom/client';export{ShareShellWarmup}from'./src/components/pwa/ShareShellWarmup';export{ShareTargetClient}from'./src/components/share/ShareTargetClient';export{QueuedOfflineError,sendOrQueue,enqueueOutbox,listOutbox}from'./src/lib/pwa/outbox';export{proxy}from'./src/proxy';export{NextRequest}from'next/server';export{default as manifest}from'./src/app/manifest';export{default as config}from'./next.config';`},plugins:[{name:"share-ui",setup(b){
+await build({absWorkingDir:frontend,outfile:join(dir,"ui.cjs"),platform:"node",format:"cjs",bundle:true,logLevel:"silent",define:{"import.meta.url":JSON.stringify(new URL("../../../next.config.ts",import.meta.url).href)},stdin:{resolveDir:frontend,loader:"tsx",contents:`export{act,createElement,StrictMode}from'react';export{createRoot}from'react-dom/client';export{reconcileEditor}from'./src/lib/share/editor';export{AppShell}from'./src/components/layout/AppShell';export{ShareShellWarmup}from'./src/components/pwa/ShareShellWarmup';export{ShareTargetClient}from'./src/components/share/ShareTargetClient';export{QueuedOfflineError,sendOrQueue,enqueueOutbox,listOutbox}from'./src/lib/pwa/outbox';export{proxy}from'./src/proxy';export{NextRequest}from'next/server';export{default as manifest}from'./src/app/manifest';export{default as config}from'./next.config';`},plugins:[{name:"share-ui",setup(b){
   b.onResolve({filter:/^(?:react|react-dom|next\/server)(?:\/.*)?$/},a=>({path:req.resolve(a.path),external:true}))
   b.onResolve({filter:/.*/},a=>Object.hasOwn(mocks,a.path)?{path:a.path,namespace:"mock"}:undefined)
   b.onLoad({filter:/.*/,namespace:"mock"},a=>({contents:mocks[a.path],loader:"tsx",resolveDir:frontend}))
@@ -27,7 +49,7 @@ const win = new Window({url:"https://app.example/share"})
 for(const name of ["document","navigator","HTMLElement","HTMLInputElement","Element","Node","Event","MouseEvent"]) Object.defineProperty(globalThis,name,{configurable:true,value:win[name]})
 Object.defineProperty(globalThis,"window",{configurable:true,value:win})
 globalThis.IS_REACT_ACT_ENVIRONMENT=true
-const {act,createElement,StrictMode,createRoot,ShareShellWarmup,ShareTargetClient,QueuedOfflineError,sendOrQueue,enqueueOutbox,listOutbox,proxy,NextRequest,manifest,config}=req(join(dir,"ui.cjs"))
+const {act,createElement,StrictMode,createRoot,reconcileEditor,AppShell,ShareShellWarmup,ShareTargetClient,QueuedOfflineError,sendOrQueue,enqueueOutbox,listOutbox,proxy,NextRequest,manifest,config}=req(join(dir,"ui.cjs"))
 after(()=>{stop();win.happyDOM.close();rmSync(dir,{recursive:true,force:true})})
 async function fixture(t,options={}){
   const search=options.search??new URLSearchParams({title:"記事を読む",text:"確認する本文",url:"https://example.com/read"}).toString()
@@ -38,11 +60,18 @@ async function fixture(t,options={}){
   s.save=async(kind,input,owner)=>{s.writes.push({kind,input,owner});if(s.pending)await s.pending;if(s.offline)throw new QueuedOfflineError();if(s.fail)throw Error("failure");return{id:"1"}}
   globalThis.__share=s
   const container=document.createElement("div");document.body.append(container);const root=createRoot(container)
-  await act(async()=>root.render(createElement(StrictMode,null,createElement(options.warmup ? ShareShellWarmup : ShareTargetClient))))
-  t.after(async()=>{await act(()=>root.unmount());container.remove()})
+  const navigate = async (path = "/share") => {
+    win.history.replaceState(win.history.state, "", path)
+    const page = path === "/share" ? createElement(ShareTargetClient) : null
+    await act(async () => root.render(createElement(StrictMode, null,
+      createElement(ShareShellWarmup), createElement(AppShell, null, page))))
+  }
+  if (options.shell) await navigate()
+  else await act(async()=>root.render(createElement(StrictMode,null,createElement(options.warmup ? ShareShellWarmup : ShareTargetClient))))
+  t.after(async()=>{await act(()=>root.unmount());reconcileEditor(null);container.remove()})
   const click=async label=>{const button=[...container.querySelectorAll("button")].find(b=>b.textContent===label);assert.ok(button,label);await act(async()=>{button.click();button.click()})}
   const input=async(selector,value)=>{const el=container.querySelector(selector);assert.ok(el);await act(async()=>{Object.getOwnPropertyDescriptor(el.tagName==="TEXTAREA"?win.HTMLTextAreaElement.prototype:win.HTMLInputElement.prototype,"value").set.call(el,value);el.dispatchEvent(new win.Event("input",{bubbles:true}))})}
-  return{s,container,click,input}
+  return{s,container,click,input,navigate}
 }
 test("share is protected and legacy data never enters login or history",async t=>{
   const f=await fixture(t,{owner:null,legacy:"?text=private"})
@@ -193,7 +222,7 @@ test("account changes in another tab discard a pending share during login", asyn
   const stop = watchPendingShare()
   t.after(() => stop?.())
   assert.ok(win.sessionStorage.getItem(PENDING_SHARE))
-  win.dispatchEvent(new win.StorageEvent("storage", { key: SHARE_OWNER, newValue: "owner-b" }))
+  await act(async () => win.dispatchEvent(new win.StorageEvent("storage", { key: SHARE_OWNER, newValue: "owner-b" })))
   assert.equal(win.sessionStorage.getItem(PENDING_SHARE), null)
   await act(async () => {
     for (const cb of f.s.listeners) cb("SIGNED_IN", { user: { id: "owner-a" } })
@@ -282,9 +311,10 @@ test("warmup does not publish a stale owner over another tab's account switch", 
 
 for (const [kind, label, path] of [["memo", "メモに保存", "/memos"], ["task", "タスクとして保存", "/tasks"]]) {
   for (const mode of ["online", "offline", "network-error"]) {
-    for (const first of ["save", "session"]) {
-      test(`${kind} ${mode}: ${first} finishes first during account recheck`, async t => {
-        const f = await fixture(t)
+    for (const first of ["save", "session", "remount", "completed", "away", "expiry"]) {
+      test(`${kind} ${mode}: share lifecycle (${first})`, async t => {
+        const shell = first !== "save" && first !== "session"
+        const f = await fixture(t, { shell })
         const session = Promise.withResolvers()
         const save = Promise.withResolvers()
         const queued = mode !== "online"
@@ -308,15 +338,36 @@ for (const [kind, label, path] of [["memo", "メモに保存", "/memos"], ["task
         }
         await f.click(label)
         assert.deepEqual(f.s.writes, [{ type: kind, owner: "owner-a" }])
-        f.s.owner = session.promise
-        await authEvent(f, "INITIAL_SESSION")
+        if (!shell) {
+          f.s.owner = session.promise
+          await authEvent(f, "INITIAL_SESSION")
+        }
         const finishSave = () => act(async () => {
           save.resolve()
           if (queued) await assert.rejects(write, QueuedOfflineError)
           else await write
         })
         const resume = () => act(async () => session.resolve("owner-a"))
-        if (first === "save") {
+        if (shell) {
+          const original = f.container.querySelector("textarea")
+          if (first === "remount") {
+            await authEvent(f, "SIGNED_IN", "owner-a")
+            assert.ok(original !== f.container.querySelector("textarea"))
+            assert.ok(f.container.querySelector("textarea")?.disabled)
+          }
+          if (first === "away") await f.navigate("/tasks")
+          if (first === "expiry") {
+            const deadline = JSON.parse(win.sessionStorage.getItem("renote.share.pending")).expires
+            t.mock.method(Date, "now", () => deadline + 1)
+            await act(async () => win.dispatchEvent(new win.Event("focus")))
+            assert.equal(win.sessionStorage.getItem("renote.share.pending"), null)
+            assert.equal(f.container.querySelector("textarea")?.value ?? "", "")
+            assert.doesNotMatch(f.container.textContent, /もう一度共有/)
+          }
+          await finishSave()
+          if (first === "away") await f.navigate()
+          if (first === "completed") await authEvent(f, "SIGNED_IN", "owner-a")
+        } else if (first === "save") {
           await finishSave()
           assert.equal(f.container.querySelectorAll("textarea, button, a").length, 0)
           assert.equal(win.sessionStorage.getItem("renote.share.pending"), null)
@@ -332,8 +383,9 @@ for (const [kind, label, path] of [["memo", "メモに保存", "/memos"], ["task
         assert.ok(f.container.querySelector(`a[href="${path}"]`))
         assert.equal(f.s.writes.length, 1)
         assert.equal((await listOutbox("owner-a")).length, queued ? 1 : 0)
+        f.s.owner = "owner-b"
         await authEvent(f, "SIGNED_IN", "owner-b")
-        assert.equal(f.container.querySelector(`a[href="${path}"]`), null)
+        assert.ok(!f.container.querySelector(`a[href="${path}"]`))
         assert.doesNotMatch(f.container.textContent, /保存しました|オンライン復帰時に送信/)
       })
     }
@@ -353,3 +405,107 @@ for (const event of ["SIGNED_OUT", "SIGNED_IN"]) {
     assert.equal(f.container.querySelector('a[href="/memos"], textarea'), null)
   })
 }
+
+test("AppShell keeps edits through a same-owner remount and an away/back navigation", async t => {
+  const f = await fixture(t, { shell: true })
+  await f.input("textarea", "編集中の本文")
+  await f.input("input", "編集中のタスク名")
+  await authEvent(f, "SIGNED_IN", "owner-a")
+  await f.navigate("/tasks")
+  await f.navigate()
+  assert.doesNotMatch(win.sessionStorage.getItem("renote.share.pending"), /編集中|%E7%B7%A8%E9%9B%86/)
+  assert.equal(f.container.querySelector("textarea")?.value, "編集中の本文")
+  assert.equal(f.container.querySelector("input")?.value, "編集中のタスク名")
+  await f.navigate("/tasks")
+  await authEvent(f, "SIGNED_OUT")
+  await authEvent(f, "SIGNED_IN", "owner-a")
+  await f.navigate()
+  assert.equal(f.container.querySelector("textarea")?.value, "")
+})
+
+test("AppShell does not let a late save consume a new handoff for the same owner", async t => {
+  const save = Promise.withResolvers()
+  const f = await fixture(t, { shell: true, pending: save.promise })
+  await f.click("メモに保存")
+  await f.navigate("/tasks")
+  const next = JSON.stringify({ id: "second", owner: "owner-a", body: "text=next", expires: Date.now() + 60000 })
+  win.sessionStorage.setItem("renote.share.pending", next)
+  await f.navigate()
+  await act(async () => save.resolve())
+  assert.equal(win.sessionStorage.getItem("renote.share.pending"), next)
+  assert.equal(f.container.querySelector("textarea")?.value, "next")
+  assert.ok(!f.container.querySelector('a[href="/memos"]'))
+})
+
+test("expiry during the owner check never starts a send", async t => {
+  const f = await fixture(t, { shell: true })
+  const check = Promise.withResolvers()
+  f.s.owner = check.promise
+  await f.click("メモに保存")
+  const deadline = JSON.parse(win.sessionStorage.getItem("renote.share.pending")).expires
+  t.mock.method(Date, "now", () => deadline + 1)
+  await act(async () => check.resolve("owner-a"))
+  assert.equal(f.s.writes.length, 0)
+  assert.equal(win.sessionStorage.getItem("renote.share.pending"), null)
+  assert.match(f.container.textContent, /有効期限/)
+})
+
+test("a failed write after expiry cannot restore input or suggest a retry with the old text", async t => {
+  const save = Promise.withResolvers()
+  const f = await fixture(t, { shell: true, pending: save.promise, fail: true })
+  await f.click("タスクとして保存")
+  const deadline = JSON.parse(win.sessionStorage.getItem("renote.share.pending")).expires
+  t.mock.method(Date, "now", () => deadline + 1)
+  await act(async () => save.resolve())
+  assert.match(f.container.textContent, /有効期限/)
+  assert.doesNotMatch(f.container.textContent, /入力を残しています|保存しました/)
+  assert.equal(f.container.querySelector("textarea")?.value, "")
+  assert.equal(f.s.writes.length, 1)
+})
+
+test("a remounted pending save cannot be submitted twice or revived after sign-out while away", async t => {
+  const save = Promise.withResolvers()
+  const f = await fixture(t, { shell: true, pending: save.promise })
+  await f.click("メモに保存")
+  await f.navigate("/tasks")
+  await f.navigate()
+  assert.ok(f.container.querySelector("textarea")?.disabled)
+  await f.click("タスクとして保存")
+  assert.equal(f.s.writes.length, 1)
+  await f.navigate("/tasks")
+  await authEvent(f, "SIGNED_OUT")
+  await act(async () => save.resolve())
+  await authEvent(f, "SIGNED_IN", "owner-a")
+  await f.navigate()
+  assert.equal(f.container.querySelector("textarea")?.value, "")
+  assert.ok(!f.container.querySelector('a[href="/memos"]'))
+})
+
+test("a second share with identical content survives an older completion before the editor reopens", async t => {
+  const save = Promise.withResolvers()
+  const f = await fixture(t, { shell: true, pending: save.promise })
+  const first = JSON.parse(win.sessionStorage.getItem("renote.share.pending"))
+  assert.ok(first.id)
+  await f.click("タスクとして保存")
+  await f.navigate("/tasks")
+  const next = JSON.stringify({ ...first, id: "next" })
+  win.sessionStorage.setItem("renote.share.pending", next)
+  await act(async () => save.resolve())
+  assert.equal(win.sessionStorage.getItem("renote.share.pending"), next)
+  await f.navigate()
+  assert.match(f.container.querySelector("textarea")?.value ?? "", /確認する本文/)
+  assert.equal(f.s.writes.length, 1)
+})
+
+test("a different account in another tab clears edits even while the editor is absent", async t => {
+  const f = await fixture(t, { shell: true })
+  await f.input("textarea", "別のタブからは復元しない")
+  await f.navigate("/tasks")
+  await act(async () => win.dispatchEvent(new win.StorageEvent("storage", {
+    key: "renote.share.owner", newValue: "owner-b",
+  })))
+  await authEvent(f, "SIGNED_IN", "owner-a")
+  await f.navigate()
+  assert.equal(f.container.querySelector("textarea")?.value, "")
+  assert.equal(win.sessionStorage.getItem("renote.share.pending"), null)
+})

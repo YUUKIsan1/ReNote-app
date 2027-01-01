@@ -98,7 +98,7 @@ try {
   sessionStorage.removeItem("${PENDING_SHARE}")
   const owner = localStorage.getItem("${SHARE_OWNER}")
   if (owner) sessionStorage.setItem("${PENDING_SHARE}", JSON.stringify({
-    owner, expires: Date.now() + ${SHARE_TTL}, body: "${body}"
+    id: crypto.randomUUID(), owner, expires: Date.now() + ${SHARE_TTL}, body: "${body}"
   }))
 } catch {}
 location.replace("/share")
