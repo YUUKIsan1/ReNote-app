@@ -5,11 +5,12 @@ import { z } from "zod";
 import { combineProbes, FRESH_BODY_CHARS, INDEX_BATCH_SIZE, TOP_K, semanticProbe,
   type ContextBindings, type FreshResult, type SemanticLookup } from "./context-embeddings.ts";
 import { AuthenticationError } from "./auth.ts";
+import { measured, type ContextPackTiming } from "./bot-mcp-observation.ts";
 import { BotRequestError, browser, recordDeliveredSources } from "./bot-requests.ts";
 import { documentSearchBody, memoSearchBody, searchPattern } from "./search.ts";
 import type { AuthenticatedSession, BotSession } from "./types.ts";
 
-type Client = Pick<PoolClient, "query">;
+type Client = Pick<PoolClient, "query"> & {readonly pipeline?: boolean};
 const id = z.string().regex(/^[1-9]\d{0,18}$/).refine(v => /^[1-9]\d{0,18}$/.test(v) && BigInt(v) <= 9223372036854775807n);
 export const contextPackSchema = z.strictObject({
   bot_request_id: z.uuid().optional(),
@@ -205,7 +206,7 @@ function freshSources(versions: boolean) {
 
 // Scores never override the owner, project, attachment and style boundaries.
 // Fresh offsets are generated inside this request for one exact row version.
-function search(installed: boolean, hybrid: boolean, automatic: boolean, versions: boolean) {
+function search(installed: boolean, hybrid: boolean, automatic: boolean, versions: boolean, pending: boolean) {
   const matches = hybrid ? `
     SELECT DISTINCT ON (j.revision) j.revision,j.kind,j.source_id,coalesce(m.version,j.source_version) AS source_version,
       m.score,coalesce(m.part_start,j.spans[2*m.part+1]) AS part_start,
@@ -239,6 +240,10 @@ function search(installed: boolean, hybrid: boolean, automatic: boolean, version
   // comparison stays valid if the same index job becomes ready meanwhile.
   const jobs = hybrid ? `, optional_jobs AS (
     SELECT j.state,j.revision,j.position,j.next_at,c.updated_at,c.version
+      ${pending ? `, j.source_version,
+        CASE WHEN j.state='pending' THEN left(c.title,640) END AS title,
+        CASE WHEN j.state='pending' THEN left(coalesce(c.body,''),${FRESH_BODY_CHARS}) END AS body,
+        CASE WHEN j.state='pending' THEN length(coalesce(c.body,''))>${FRESH_BODY_CHARS} END AS clipped` : ""}
     FROM available c JOIN context_index_jobs j
       ON j.owner_id=$1 AND j.kind=c.kind AND j.source_id=c.id AND j.action='index'
     WHERE ${nonLexical} AND (j.revision::text||':'||c.version)<>ALL($16::text[])
@@ -253,12 +258,23 @@ function search(installed: boolean, hybrid: boolean, automatic: boolean, version
         ) AS final_batch(part)
         WHERE (j.revision::text||':'||final_batch.part)=ANY($14::text[])
       ))
+  ), recent AS (
+    SELECT * FROM waiting WHERE updated_at>(now() AT TIME ZONE 'UTC')-interval '3 minutes'
+    ORDER BY updated_at DESC,revision LIMIT ${FRESH_SOURCES}
   )` : "";
+  // Only the initial task ranking may hand pending rows straight to the
+  // comparison. Never reuse their contents after another network operation.
+  const pendingSources = pending ? `
+    CASE WHEN row_number() OVER ()=1 AND NOT EXISTS (SELECT FROM optional_jobs WHERE state='ready')
+      THEN (SELECT jsonb_agg(to_jsonb(src) ORDER BY src.updated_at DESC,src.revision) FROM (
+        SELECT revision,state,version,updated_at,title,body,clipped
+        FROM recent WHERE state='pending' AND (source_version=version OR source_version IS NULL)
+      ) src) END AS pending_sources,` : "";
   const progress = hybrid ? `
     EXISTS (SELECT FROM waiting WHERE state='pending') AS index_pending,
     EXISTS (SELECT FROM waiting WHERE state='ready') AS refresh_suggested,
-    ARRAY(SELECT revision::text||':'||version FROM waiting WHERE updated_at>(now() AT TIME ZONE 'UTC')-interval '3 minutes'
-      ORDER BY updated_at DESC,revision LIMIT ${FRESH_SOURCES}) AS fresh_versions,
+    ARRAY(SELECT revision::text||':'||version FROM recent ORDER BY updated_at DESC,revision) AS fresh_versions,
+    ${pendingSources}
     ARRAY(
       SELECT j.revision::text||':'||(j.position-1-g.n)
       FROM (SELECT * FROM optional_jobs WHERE state='ready'
@@ -353,20 +369,20 @@ function logSemanticSearch(lookup: SemanticLookup, hits: {reason?: string}[],
 }
 
 async function readPack(client: Client, owner: string, subject: string, connection: string | null, input: Input,
-  style: boolean, env: ContextBindings, expiresAt?: number, signal?: AbortSignal, hasVisibility = false) {
+  style: boolean, env: ContextBindings, expiresAt?: number, signal?: AbortSignal, hasVisibility = false, timing?: ContextPackTiming) {
   const args = [owner, input.bot_request_id ?? null, subject, connection, input.scope?.task_id ?? null, input.scope?.project_id ?? null];
-  const first = await client.query(`SELECT left(title,200) AS title,instruction,request_mode,document_id::text,task_id::text,project_id::text,source_version,request_version,
+  const first = await measured(timing,"anchor",client.query(`SELECT left(title,200) AS title,instruction,request_mode,document_id::text,task_id::text,project_id::text,source_version,request_version,
     to_regclass('public.context_unaccepted_drafts') IS NOT NULL AS draft_versions,
     to_regprocedure('public.context_document_visible(bigint,bigint)') IS NOT NULL AS installed
     FROM (${anchor}) source
     ${hasVisibility ? `WHERE (document_id IS NULL OR public.context_document_visible($1,document_id))
-      AND (task_id IS NULL OR public.context_task_visible($1,task_id))` : ""}`, args);
+      AND (task_id IS NULL OR public.context_task_visible($1,task_id))` : ""}`, args));
   const source = first.rows[0];
   if (!source || (expiresAt !== undefined && expiresAt*1000 <= Date.now()) || inspectReferenceLines(source.instruction ?? "").needsEdit) throw new BotRequestError("target_unavailable");
   const installed = source.installed === true;
   if (installed && !hasVisibility) {
-    const ok = await client.query(`SELECT ($2::bigint IS NULL OR public.context_document_visible($1,$2))
-      AND ($3::bigint IS NULL OR public.context_task_visible($1,$3)) AS safe`, [owner,source.document_id,source.task_id]);
+    const ok = await measured(timing,"anchor",client.query(`SELECT ($2::bigint IS NULL OR public.context_document_visible($1,$2))
+      AND ($3::bigint IS NULL OR public.context_task_visible($1,$3)) AS safe`, [owner,source.document_id,source.task_id]));
     if (!ok.rows[0]?.safe) throw new BotRequestError("target_unavailable");
   }
   const {words,semantic} = input.query ? {words:[input.query],semantic:input.query}
@@ -381,12 +397,13 @@ async function readPack(client: Client, owner: string, subject: string, connecti
   }
   const filters = [...args, style && input.include_style, terms.map(searchPattern)];
   const params = [...filters, input.limit + 1, terms, source.source_version, source.request_version];
-  const select = async (result: SemanticLookup, fresh?: FreshResult) => {
+  const select = async (result: SemanticLookup, fresh?: FreshResult, firstPass = false) => {
     // A failed index read may still leave a usable request-local embedding.
     const hybrid = ["ok","no_hits","vectorize_timeout","vectorize_error"].includes(result.status);
-    const sql = search(installed,hybrid,!!input.bot_request_id,source.draft_versions === true);
-    const {rows} = await client.query(sql,hybrid ? [...params,
-      JSON.stringify([...result.matches,...(fresh?.matches ?? [])]),result.seen ?? [],!!result.saturated,fresh?.complete ?? []] : params);
+    const sql = search(installed,hybrid,!!input.bot_request_id,source.draft_versions === true,
+      firstPass && !!connection && !!input.scope && !!source.project_id && (result.status==="ok" || result.status==="no_hits"));
+    const {rows} = await measured(timing,"rank",client.query(sql,hybrid ? [...params,
+      JSON.stringify([...result.matches,...(fresh?.matches ?? [])]),result.seen ?? [],!!result.saturated,fresh?.complete ?? []] : params));
     checkActive();
     const current = rows[0];
     if (!current) throw new BotRequestError("target_unavailable");
@@ -410,38 +427,41 @@ async function readPack(client: Client, owner: string, subject: string, connecti
   // occur between them. The outer transaction releases it at commit/rollback.
   async function countProject() {
     if (!installed || !source.project_id) return null;
-    await client.query("SAVEPOINT context_optional");
-    try {
-      return await indexCounts(client,owner,source.project_id);
-    } catch {
-      await client.query("ROLLBACK TO SAVEPOINT context_optional");
-      return null;
-    }
+    const save = client.query("SAVEPOINT context_optional");
+    if (!client.pipeline) await save;
+    const [saved, counted] = await Promise.allSettled([save, indexCounts(client,owner,source.project_id)]);
+    if (saved.status === "rejected") throw saved.reason;
+    if (counted.status === "fulfilled") return counted.value;
+    await client.query("ROLLBACK TO SAVEPOINT context_optional");
+    return null;
   }
-  // Overlap the external probe with counts, never two queries on one client.
-  const [initial,index] = await Promise.all([
-    installed ? probe() : {status:"not_installed" as const, matches:[], embedding_ms:null, vectorize_ms:null, vector_rows:null, matched_revisions:0},
-    countProject(),
-  ]);
+  // Both branches overlap. Only the SQL branch uses this connection.
+  const initialLookup = async () => installed ? probe() : {status:"not_installed" as const, matches:[], embedding_ms:null, vectorize_ms:null, vector_rows:null, matched_revisions:0};
+  const [initial,index] = await measured(timing,"lookup_and_counts",Promise.all([
+    timing ? timing.parallel("lookup", initialLookup) : initialLookup(),
+    timing ? timing.parallel("counts", countProject) : countProject(),
+  ]));
   checkActive();
   let lookup: SemanticLookup = initial;
-  let selection = await select(lookup);
+  let selection = await select(lookup,undefined,true);
   const diagnostics: SearchLog = {};
-  async function compareRecent(result: SemanticLookup, revisions: string[]) {
+  async function compareRecent(result: SemanticLookup, revisions: string[], pending?: Parameters<typeof probe.fresh>[0]) {
     checkActive();
     let sources;
     try {
-      sources = await client.query(freshSources(source.draft_versions === true),
-        [...filters,source.source_version,source.request_version,revisions]);
+      sources = pending ? {rows:pending} : await measured(timing,"fresh_read",
+        client.query(freshSources(source.draft_versions === true),
+          [...filters,source.source_version,source.request_version,revisions]));
     } catch (error) {
       checkActive();
       if (!error || typeof error !== "object" || !("code" in error)
         || (error.code !== "57014" && error.code !== "55P03")) throw error;
-      await client.query("ROLLBACK TO SAVEPOINT context_optional");
+      await measured(timing,"recover",client.query("ROLLBACK TO SAVEPOINT context_optional"));
       diagnostics.fresh_status="source_timeout";
     }
     checkActive();
-    const fresh = sources?.rows.length ? await probe.fresh(sources.rows,result.seen ?? []) : null;
+    const comparison = sources?.rows.length ? probe.fresh(sources.rows,result.seen ?? []) : null;
+    const fresh = comparison ? await measured(timing,"fresh_compare",comparison) : null;
     checkActive();
     if (fresh) {
       diagnostics.fresh_status=fresh.status;
@@ -453,7 +473,7 @@ async function readPack(client: Client, owner: string, subject: string, connecti
 
   async function readScoped(scopedIds: string[]) {
     checkActive();
-    const scoped = await probe(scopedIds);
+    const scoped = await measured(timing,"scoped",probe(scopedIds));
     checkActive();
     diagnostics.scoped_requested=scopedIds.length;
     diagnostics.scoped_found=scoped.seen?.length ?? 0;
@@ -477,7 +497,8 @@ async function readPack(client: Client, owner: string, subject: string, connecti
   // after that network call and revalidate all matches together before delivery.
   let scoped = compareFirst && selection.scopedIds.length ? await readScoped(selection.scopedIds) : undefined;
   let combined = scoped ? combineProbes(lookup,scoped) : lookup;
-  const early = compareFirst ? await compareRecent(combined,recent) : undefined;
+  const early = compareFirst ? await compareRecent(combined,recent,
+    !scoped && selection.current.pending_sources?.length === recent.length ? selection.current.pending_sources : undefined) : undefined;
   if (compareFirst) selection = await select(combined,early);
   // A single visible part of the final batch clears the propagation hint.
   // Skip the retry only if every originally selected revision and row version
@@ -488,18 +509,18 @@ async function readPack(client: Client, owner: string, subject: string, connecti
     // Keep the grant transaction short. Reuse the embedding, never a previous
     // result set: the request, authorization and source version may have changed.
     if (!compareFirst && lookup.status !== "vectorize_timeout" && !selection.revisions.length) {
-      await new Promise(resolve=>setTimeout(resolve,300));
+      await measured(timing,"retry_wait",new Promise(resolve=>setTimeout(resolve,300)));
     }
     checkActive();
-    const valid = await client.query(`SELECT 1 FROM (${anchor}) a
+    const valid = await measured(timing,"retry_check",client.query(`SELECT 1 FROM (${anchor}) a
       WHERE a.source_version=$7 AND a.request_version IS NOT DISTINCT FROM $8::text
         AND (a.document_id IS NULL OR public.context_document_visible($1,a.document_id))
         AND (a.task_id IS NULL OR public.context_task_visible($1,a.task_id))`,
-      [...args,source.source_version,source.request_version]);
+      [...args,source.source_version,source.request_version]));
     checkActive();
     if (!valid.rows.length) throw new BotRequestError("target_unavailable");
     const firstLookup = lookup;
-    const next = await probe();
+    const next = await measured(timing,"retry_lookup",probe());
     lookup = combineProbes(firstLookup,next);
     combined = scoped ? combineProbes(lookup,scoped) : lookup;
     selection = await select(combined,early);
@@ -524,10 +545,10 @@ async function readPack(client: Client, owner: string, subject: string, connecti
     // Record only what survived both budgets. Both callers hold the account
     // transaction until this receipt commits, so a failed receipt yields no pack.
     const sources = [...pack.items, ...(pack.previous_draft ? [pack.previous_draft] : [])];
-    await recordDeliveredSources(client,owner,sources.map(s=>({
+    await measured(timing,"receipt",recordDeliveredSources(client,owner,sources.map(s=>({
       requestId:current.request_id, id:s.id,
       kind:s.kind==="draft" || s.kind==="style_note" ? "document" : s.kind,
-    })));
+    }))));
   }
   logSemanticSearch(lookup, rows.filter(r => r.id), pack, index, diagnostics);
   return {
@@ -542,8 +563,8 @@ export function queryBrowserContextPack(client: Client, session: AuthenticatedSe
   return browser(client, session, false, owner => readPack(client, owner, session.subject, null, contextPackSchema.parse(input), style, env, undefined, signal));
 }
 
-export async function queryBotContextPack(client: Client, session: BotSession, input: Input, style: boolean, env: ContextBindings = {}, signal?: AbortSignal) {
+export async function queryBotContextPack(client: Client, session: BotSession, input: Input, style: boolean, env: ContextBindings = {}, signal?: AbortSignal, timing?: ContextPackTiming) {
   if (session.kind !== "bot" || !session.connectionId || !session.scopes.includes("context:read")
     || (input.bot_request_id && !session.scopes.includes("bot_requests:read"))) throw new AuthenticationError("Unauthorized");
-  return readPack(client, session.userId, session.subject, session.connectionId, contextPackSchema.parse(input), style, env, session.expiresAt, signal, session.contextVisibility);
+  return readPack(client, session.userId, session.subject, session.connectionId, contextPackSchema.parse(input), style, env, session.expiresAt, signal, session.contextVisibility, timing);
 }

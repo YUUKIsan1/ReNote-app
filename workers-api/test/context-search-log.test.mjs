@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { lookupSimilar, findSimilar } from "../src/context-embeddings.ts";
 import { queryBotContextPack, contextPackSchema } from "../src/bot-context-pack.ts";
+import { ContextPackTiming } from "../src/bot-mcp-observation.ts";
 import { processContextTicket, dispatchContext } from "../src/context-index.ts";
 
 const revision = crypto.randomUUID();
@@ -356,4 +357,56 @@ test("first search: a lost grant before the second probe stops the retry and del
   env.VECTORIZE.query=async()=>{probes++;return {matches:[]}};
   await assert.rejects(queryBotContextPack(db,actor,contextPackSchema.parse({scope:{task_id:"7"}}),false,env));
   assert.equal(probes,1);
+});
+
+test("context timing: optional source read recovery is not attributed to ranking", async t=>{
+  const db=fakeDb(), query=db.query;
+  let clock=0;
+  t.mock.method(performance,"now",()=>clock);
+  db.query=async(sql,args)=>{
+    if(sql.includes("j.revision=ANY($11::uuid[])")){
+      clock+=20;
+      throw Object.assign(Error("cancelled"),{code:"57014"});
+    }
+    if(sql==="ROLLBACK TO SAVEPOINT context_optional")clock+=80;
+    const result=await query(sql,args);
+    if(sql.includes("AS match_rank") && !clock){
+      Object.assign(result.rows[0],{fresh_versions:[crypto.randomUUID()+":1"],index_pending:true});
+    }
+    return result;
+  };
+  const timing=new ContextPackTiming();
+  timing.enabled=true;
+  const {info}=await capture(async()=>{
+    await queryBotContextPack(db,actor,contextPackSchema.parse({scope:{task_id:"7"},query:secretQuery}),
+      false,bindings(),undefined,timing);
+    timing.finish(new Response());
+  });
+  assert.equal(info[0].fresh_status,"source_timeout");
+  assert.equal(info[1].fresh_read_ms,20);
+  assert.equal(info[1].recover_ms,80);
+  assert.equal(info[1].rank_ms,0);
+});
+
+test("a pipelined optional count failure drains both replies before rolling back to the savepoint", async () => {
+  const db=fakeDb({countsFail:true});
+  db.pipeline=true;
+  const query=db.query;
+  let saved=false, startedTogether=false;
+  db.query=async(sql,params)=>{
+    if(sql==="SAVEPOINT context_optional"){
+      await new Promise(resolve=>setImmediate(resolve));
+      saved=true;
+    }
+    if(sql.includes("AS unindexed"))startedTogether=!saved;
+    return query(sql,params);
+  };
+  const {info}=await capture(async()=>{
+    const pack=await queryBotContextPack(db,actor,contextPackSchema.parse({scope:{task_id:"7"},query:secretQuery}),false,bindings());
+    assert.ok(pack.items.some(item=>item.kind==="memo"));
+  });
+  assert.ok(startedTogether);
+  assert.ok(db.calls.indexOf("SAVEPOINT context_optional")>=0);
+  assert.ok(db.calls.indexOf("ROLLBACK TO SAVEPOINT context_optional")>db.calls.indexOf("SAVEPOINT context_optional"));
+  assert.equal(info[0].index_not_ready,null);
 });

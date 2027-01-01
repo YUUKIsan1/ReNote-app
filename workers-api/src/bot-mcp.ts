@@ -7,7 +7,7 @@ import { contextPacksEnabled, mcpBotRequestsEnabled, mcpEnabled, mcpReadsEnabled
 import { authenticateBot, botCredential } from "./bot-auth.ts";
 import { AuthenticationError } from "./auth.ts";
 import { withBotConnection } from "./bot-connections.ts";
-import { startBotMcpObservation, recordBotMcpObservation, type BotMcpObservation } from "./bot-mcp-observation.ts";
+import { ContextPackTiming, startBotMcpObservation, recordBotMcpObservation, type BotMcpObservation } from "./bot-mcp-observation.ts";
 import {
   decodeBotCursor,
   decodeBotDocumentCursor,
@@ -234,6 +234,7 @@ async function serve(
   runGrant: typeof withBotConnection,
   observation?: BotMcpObservation,
   ctx?: ContextExecution,
+  timing?: ContextPackTiming,
 ): Promise<Response> {
   // Keep 's authentication semantics while the global switch is off.
   if (!mcpEnabled(env)) {
@@ -252,12 +253,14 @@ async function serve(
       (await digest(request.headers.get("cf-connecting-ip") ?? "unknown")),
   );
   if (ipLimit) return ipLimit;
+  timing?.mark("ip");
   if (
     request.headers.has("origin") &&
     request.headers.get("origin") !== env.MCP_PUBLIC_ORIGIN
   )
     return errorResponse("forbidden", "Origin is not allowed", 403);
   const token = await authenticateBot(request, env);
+  timing?.mark("auth");
   const attemptId = observation?.requestId ?? crypto.randomUUID();
   const readLimit = await limited(
     env.MCP_RATE_READ,
@@ -265,6 +268,7 @@ async function serve(
       (await digest(JSON.stringify([token.subject, token.clientId]))),
   );
   if (readLimit) return readLimit;
+  timing?.mark("read_limit");
   if (request.method !== "POST")
     return errorResponse("method_not_allowed", "Only POST is enabled", 405);
   if (
@@ -315,6 +319,12 @@ async function serve(
     if (writeLimit) return writeLimit;
   }
   const exclusive = rpcBody?.method === "tools/call" && rpcBody.params?.name === "create_bot_request" && token.scopes.includes("bot_requests:create");
+  const packRead = rpcBody?.method === "tools/call" && rpcBody.params?.name === "get_context_pack"
+    && contextPacksEnabled(env) && token.scopes.includes("context:read");
+  if (timing && packRead) {
+    timing.enabled = true;
+    timing.mark("body");
+  }
   const audits: AuditEntry[] = [];
   const response = await runGrant(env, token, token.scopes, async (session, client) => {
     if (signal.aborted) throw new Error("deadline");
@@ -339,9 +349,12 @@ async function serve(
             if (input.bot_request_id && !can.received) return failedTool("Context is unavailable");
             try {
               signal.throwIfAborted();
-              const pack = await queryBotContextPack(client, session, input, env.MCP_STYLE_NOTE_ENABLED === "true", env, signal);
+              timing?.mark("handler");
+              const pack = await queryBotContextPack(client, session, input, env.MCP_STYLE_NOTE_ENABLED === "true", env, signal, timing);
               signal.throwIfAborted();
-              return textResult(pack);
+              const result = textResult(pack);
+              if (timing) timing.resolved = true;
+              return result;
             } catch { return failedTool("Context is unavailable"); }
           });
         if (can.tasks)
@@ -638,8 +651,9 @@ async function serve(
       await handler.close();
     }
     signal.throwIfAborted();
+    timing?.mark("serialize");
     return response;
-  }, { exclusive });
+  }, packRead ? { exclusive, pipeline: true, timing } : { exclusive });
   for (const entry of audits) {
     if (entry.result === "success" && entry.summary.changed && entry.action !== "bot.sheet_rows_appended") {
       scheduleSavedContext(env,ctx,entry.actorUserId,entry.targetType,[entry.targetId]);
@@ -660,6 +674,7 @@ export async function handleBotMcp(
   ctx?: ContextExecution,
 ): Promise<Response> {
   const observation = startBotMcpObservation(env);
+  const timing = observation ? new ContextPackTiming() : undefined;
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const abort = () => controller.abort();
@@ -672,7 +687,7 @@ export async function handleBotMcp(
         resolve(errorResponse("timeout", "Request timed out", 504));
       }, 10_000);
     });
-    const work = serve(request, env, controller.signal, runGrant, observation, ctx).catch(
+    const work = serve(request, env, controller.signal, runGrant, observation, ctx, timing).catch(
       (error) =>
         error instanceof AuthenticationError
           ? errorResponse("unauthorized", "Unauthorized", 401)
@@ -682,6 +697,7 @@ export async function handleBotMcp(
     response.headers.set("cache-control", "no-store");
     addAuthChallenge(response, request, env);
     recordBotMcpObservation(env, observation, response);
+    timing?.finish(response);
     return response;
   } finally {
     if (timer) clearTimeout(timer);

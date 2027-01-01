@@ -3,10 +3,11 @@ import { consumePasskeyProof, type PasskeyProof } from "./bot-passkey-db.ts";
 import { Pool, type PoolClient } from "pg";
 import { AuthenticationError } from "./auth.ts";
 import { validBotScopes } from "./bot-auth.ts";
+import { measured, type ContextPackTiming } from "./bot-mcp-observation.ts";
 import { DatabaseUnavailableError, WORKER_PG_POOL_OPTIONS } from "./db.ts";
 import type { AuthenticatedSession, BotScope, BotSession, Env, VerifiedBotToken } from "./types.ts";
 
-type Client = Pick<PoolClient, "query">;
+type Client = Pick<PoolClient, "query"> & {readonly pipeline?: boolean};
 const DENIED = () => new AuthenticationError("Unauthorized");
 const SUBJECT = "SELECT set_config('renote.bot_subject', $1, true)";
 const ACTIVE_USER = `SELECT u.id::text FROM users u WHERE u.supabase_id = $1::uuid
@@ -24,57 +25,99 @@ export async function accountContext(client: Client, subject: string, shared: bo
   return user.rows[0].id as string;
 }
 
-export interface BotConnectionOptions { exclusive?: boolean }
+export interface BotConnectionOptions { exclusive?: boolean; pipeline?: boolean; timing?: ContextPackTiming }
 
 /** The callback is already inside a transaction; never BEGIN/COMMIT or return the DB client from it. */
 export async function useBotConnection<T>(client: Client, token: VerifiedBotToken, required: BotScope[],
   callback: (session: BotSession, client: Client) => Promise<T>, options: BotConnectionOptions = {}): Promise<T> {
   if (!validBotScopes(required) || !required.every(scope => token.scopes.includes(scope))) throw DENIED();
+  const { timing } = options;
   try {
-    await client.query("BEGIN; SET LOCAL statement_timeout = '2000ms'; SET LOCAL lock_timeout = '2000ms'");
+    const begin = () => measured(timing, "begin",
+      client.query("BEGIN; SET LOCAL statement_timeout = '2000ms'; SET LOCAL lock_timeout = '2000ms'"));
     // Materialization orders the two locks as in accountContext. Keep the
     // authorization SELECT separate so it sees withdrawals committed while waiting.
     const accountLock = options.exclusive ? "pg_advisory_xact_lock" : "pg_advisory_xact_lock_shared";
-    await client.query(`WITH storage AS MATERIALIZED (
+    const lock = async () => {
+      const sql = `WITH storage AS MATERIALIZED (
         SELECT pg_advisory_xact_lock_shared(hashtextextended($1::text, 0))
       )
       SELECT ${accountLock}(hashtext($2::text)), set_config('renote.bot_subject',$3,true)
-      FROM storage`, [`storage-upload:${token.subject}`, `account:${token.subject}`, token.subject]);
-    const connection = await client.query(
-      `SELECT c.user_id::text, c.scopes,
-         set_config('renote.bot_request_actor','bot',true), set_config('renote.bot_connection_id',c.id::text,true),
-         CASE WHEN 'context:read'=ANY($7::text[]) THEN
-           to_regprocedure('public.context_document_visible(bigint,bigint)') IS NOT NULL END AS context_visibility
-       FROM bot_connections c
-       WHERE c.user_id=(${ACTIVE_USER})::bigint AND c.supabase_subject=$1::uuid
-         AND c.id=$2::uuid AND c.client_id=$3 AND c.provider_grant_id=$4 AND c.consent_version=$5
-         AND c.revoked_at IS NULL AND c.expires_at > clock_timestamp()
-         AND to_timestamp($6) > clock_timestamp() AND c.scopes @> $7::text[] FOR SHARE OF c`,
-      [token.subject, token.connectionId, token.clientId, token.providerGrantId,
-        token.consentVersion, token.expiresAt, required]);
-    const grant = connection.rows[0];
+      FROM storage`;
+      const timed = `WITH locked AS MATERIALIZED (${sql})
+        SELECT floor(extract(epoch FROM clock_timestamp()-statement_timestamp())*1000)::int AS lock_ms FROM locked`;
+      const result = await measured(timing, "lock", client.query(timing ? timed : sql,
+        [`storage-upload:${token.subject}`, `account:${token.subject}`, token.subject]));
+      timing?.lockSql(result.rows[0]?.lock_ms);
+    };
+    const verify = async () => {
+      const connection = await measured(timing, "grant", client.query(
+        `SELECT c.user_id::text, c.scopes,
+           set_config('renote.bot_request_actor','bot',true), set_config('renote.bot_connection_id',c.id::text,true),
+           CASE WHEN 'context:read'=ANY($7::text[]) THEN
+             to_regprocedure('public.context_document_visible(bigint,bigint)') IS NOT NULL END AS context_visibility
+         FROM bot_connections c
+         WHERE c.user_id=(${ACTIVE_USER})::bigint AND c.supabase_subject=$1::uuid
+           AND c.id=$2::uuid AND c.client_id=$3 AND c.provider_grant_id=$4 AND c.consent_version=$5
+           AND c.revoked_at IS NULL AND c.expires_at > clock_timestamp()
+           AND to_timestamp($6) > clock_timestamp() AND c.scopes @> $7::text[] FOR SHARE OF c`,
+        [token.subject, token.connectionId, token.clientId, token.providerGrantId,
+          token.consentVersion, token.expiresAt, required]));
+      return connection.rows[0];
+    };
+    // Pipeline over one socket, not separate transactions. Each statement
+    // keeps its own read-committed snapshot. Drain every reply before rollback.
+    async function authorize() {
+      if (!client.pipeline) {
+        await begin();
+        await lock();
+        return verify();
+      }
+      const [started, locked, verified] = await Promise.allSettled([begin(), lock(), verify()]);
+      if (started.status === "rejected") throw started.reason;
+      if (locked.status === "rejected") throw locked.reason;
+      if (verified.status === "rejected") throw verified.reason;
+      return verified.value;
+    }
+    const grant = await authorize();
     if (!grant) throw DENIED();
     const scopes = token.scopes.filter(scope => grant.scopes.includes(scope));
     const result = await callback({ kind: "bot", userId: grant.user_id, subject: token.subject,
       connectionId: token.connectionId, scopes, expiresAt: token.expiresAt,
       contextVisibility: grant.context_visibility === true }, client);
-    await client.query("COMMIT");
+    await measured(timing, "commit", client.query("COMMIT"));
     return result;
-  } catch (error) { await client.query("ROLLBACK"); throw error; }
+  } catch (error) {
+    await measured(timing, "rollback", client.query("ROLLBACK"));
+    throw error;
+  }
 }
 
 export async function withBotConnection<T>(env: Env, token: VerifiedBotToken, required: BotScope[],
   callback: (session: BotSession, client: Client) => Promise<T>, options: BotConnectionOptions = {}): Promise<T> {
   if (!env.HYPERDRIVE_WRITER?.connectionString) throw new DatabaseUnavailableError();
-  const pool = new Pool({ connectionString: env.HYPERDRIVE_WRITER.connectionString, ...WORKER_PG_POOL_OPTIONS });
+  const pool = new Pool({ connectionString: env.HYPERDRIVE_WRITER.connectionString, ...WORKER_PG_POOL_OPTIONS,
+    pipeline: options.pipeline === true });
+  // A pipeline timeout closes the socket. pg emits an error in addition
+  // to rejecting queries, even while the pool's idle listener is detached.
+  let disconnected = false;
+  const onDisconnect = () => { disconnected = true; };
+  pool.on("error", onDisconnect);
   try {
-    const client = await pool.connect();
-    try { return await useBotConnection(client, token, required, callback, options); }
-    finally { client.release(); }
+    const client = await measured(options.timing, "connect", pool.connect());
+    client.on("error", onDisconnect);
+    try {
+      const result = await useBotConnection(client, token, required, callback, options);
+      if (disconnected) throw new DatabaseUnavailableError();
+      return result;
+    } finally {
+      client.release(disconnected);
+      client.off("error", onDisconnect);
+    }
   } catch (error) {
     if (error instanceof AuthenticationError) throw error;
     throw new DatabaseUnavailableError();
-  } finally { await pool.end(); }
+  } finally { await measured(options.timing, "close", pool.end()); }
 }
 
 /** Same verified owner/client only. Never move saved requests or guess between multiple routes. */

@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import test from "node:test";
+import { Pool } from "pg";
+import { DatabaseUnavailableError } from "../src/db.ts";
 import { handleBotMcp } from "../src/bot-mcp.ts";
 import { AuthenticationError } from "../src/auth.ts";
-import { useBotConnection } from "../src/bot-connections.ts";
+import { useBotConnection, withBotConnection } from "../src/bot-connections.ts";
 const subject = "2f1cc6e1-8f0b-4db9-929f-511e157fe821";
 const connectionId = "4f1cc6e1-8f0b-4db9-929f-511e157fe821";
 const identity = () => ({
@@ -968,4 +971,152 @@ test("context packs require new consent and request grants before any data SQL",
   ] : [{ title: "記事", task_id: "7" }] });
   const result = await invoke(f, direct);
   assert.equal(JSON.parse(result.result.content[0].text).items[0].excerpt, "記事の目的");
+});
+
+test("context timing: opt-in measures one pack through commit without inputs or identifiers", async t => {
+  let clock=0;
+  t.mock.method(performance,"now",()=>clock);
+  const f=workflowFixture(["context:read"]);
+  f.env.MCP_CONTEXT_PACK_ENABLED="true";
+  const token={...identity(),scopes:["context:read"]};
+  f.env.BOT_AUTH.verifyAccessToken=async()=>{clock+=37;return token};
+  const run=async (_env,token,required,callback,options)=>{
+    assert.equal(options.pipeline,true);
+    const db={query:async sql=>{
+      if(sql.includes("FROM bot_connections c")&&sql.includes("FOR SHARE OF c")){
+        clock+=9;
+        return {rows:[{user_id:"42",scopes:required}]};
+      }
+      if(sql.includes("AS match_rank")){
+        clock+=28;
+        return {rows:[{kind:"task",id:"7",task_id:"7",body:"private-body",title:"private-title"}]};
+      }
+      if(sql.includes("AS installed")){clock+=13;return {rows:[{task_id:"7",title:"private-title"}]} }
+      if(sql==="COMMIT")clock+=19;
+      return {rows:[]};
+    }};
+    return useBotConnection(db,token,required,callback,options);
+  };
+  const invoke=()=>handleBotMcp(rpc("tools/call",{name:"get_context_pack",
+    arguments:{scope:{task_id:"7"},query:"private-input"}}),f.env,run);
+  await observed(async events=>{
+    for(const flag of [undefined,"false","true"]){
+      f.env.MCP_DIAGNOSTICS_ENABLED=flag;
+      const res=await invoke();
+      assert.equal(res.status,200);
+      assert.match((await message(res)).result.content[0].text,/private-body/);
+    }
+    const timings=events.filter(e=>e.event==="context_pack_timing");
+    assert.equal(timings.length,1);
+    const [m]=timings;
+    assert.equal(m.outcome,"ok");
+    assert.equal(m.auth_ms,37);
+    assert.equal(m.grant_ms,9);
+    assert.equal(m.anchor_ms,13);
+    assert.equal(m.rank_ms,28);
+    assert.equal(m.commit_ms,19);
+    assert.equal(m.total_ms,106);
+    for(const [key,value] of Object.entries(m)){
+      if(!["event","outcome"].includes(key))assert.ok(key.endsWith("_ms")&&Number.isSafeInteger(value)&&value>=0,key);
+    }
+    assert.doesNotMatch(JSON.stringify(m),/private|subject|request_id|fixture|connection_id|select /i);
+    await discover(f);
+    assert.equal(events.filter(e=>e.event==="context_pack_timing").length,1);
+  });
+  t.mock.method(console,"info",()=>{throw Error("log unavailable")});
+  assert.match((await message(await invoke())).result.content[0].text,/private-body/);
+});
+
+test("context timing: an unavailable grant produces no successful pack or private log fields", async ()=>{
+  const f=workflowFixture(["context:read"]);
+  Object.assign(f.env,{MCP_CONTEXT_PACK_ENABLED:"true",MCP_DIAGNOSTICS_ENABLED:"true"});
+  await observed(async events=>{
+    const res=await handleBotMcp(rpc("tools/call",{name:"get_context_pack",arguments:{scope:{task_id:"7"}}}),
+      f.env,async()=>{throw Error("private database details")});
+    assert.equal(res.status,503);
+    assert.deepEqual(events.filter(e=>e.event==="context_pack_timing").map(e=>e.outcome),["failed"]);
+    assert.doesNotMatch(JSON.stringify(events),/private database/);
+  });
+});
+
+test("MCP pipeline sends setup in order, drains errors, and never enters the callback on failure", async ()=>{
+  for(const fail of [0,1,2,-1]){
+    const sent=[],settled=[];
+    let entered=false;
+    const client={pipeline:true,query:async sql=>{
+      const i=sent.length;
+      sent.push(sql);
+      await new Promise(resolve=>setImmediate(resolve));
+      settled.push(i);
+      if(i===fail)throw Error("setup "+i);
+      return {rows:[{user_id:"42",scopes:["context:read"]}]};
+    }};
+    const result=useBotConnection(client,{...identity(),scopes:["context:read"]},["context:read"],async()=>{
+      assert.deepEqual(settled,[0,1,2]);
+      entered=true;
+    },{pipeline:true}).then(()=>null,e=>e);
+    const batch=sent.slice();
+    const error=await result;
+    assert.equal(batch.length,3);
+    assert.match(batch[0],/^BEGIN/);
+    assert.match(batch[1],/pg_advisory_xact_lock_shared/);
+    assert.match(batch[2],/FOR SHARE OF c/);
+    assert.equal(entered,fail===-1);
+    assert.equal(sent[3],fail===-1?"COMMIT":"ROLLBACK");
+    assert.equal(error?.message,fail>=0?"setup "+fail:undefined);
+  }
+});
+
+test("MCP pipeline handles a socket closed by a query timeout without an uncaught error", async t=>{
+  // Exercise pg's real timeout and Pool lifecycle. Acknowledge startup
+  // with ReadyForQuery, then leave every pipelined command unanswered.
+  class SilentSocket extends EventEmitter {
+    writable=true;
+    connect(){setImmediate(()=>this.emit("connect"))}
+    setNoDelay(){}
+    setKeepAlive(){}
+    write(){
+      if(!this.started){
+        this.started=true;
+        setImmediate(()=>this.emit("data",Buffer.from([90,0,0,0,5,73])));
+      }
+      return true;
+    }
+    destroy(){
+      if(this.closed)return;
+      this.closed=true;
+      process.nextTick(()=>this.emit("close"));
+    }
+    end(){this.destroy()}
+  }
+  const socket=new SilentSocket();
+  const connect=Pool.prototype.connect;
+  t.mock.method(Pool.prototype,"connect",function(...args){
+    Object.assign(this.options,{stream:socket,query_timeout:35,ssl:false});
+    return connect.apply(this,args);
+  });
+  let entered=false;
+  await assert.rejects(withBotConnection({HYPERDRIVE_WRITER:{connectionString:"postgres://localhost/noop"}},
+    {...identity(),scopes:["context:read"]},["context:read"],async()=>{entered=true},{pipeline:true}), DatabaseUnavailableError);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(socket.started,true);
+  assert.equal(socket.closed,true);
+  assert.equal(entered,false);
+});
+
+test("context timing: a failed search is not counted as response serialization", async t=>{
+  const f=workflowFixture(["context:read"]);
+  Object.assign(f.env,{MCP_CONTEXT_PACK_ENABLED:"true",MCP_DIAGNOSTICS_ENABLED:"true"});
+  let clock=0;
+  t.mock.method(performance,"now",()=>clock);
+  f.client.query=async()=>{clock+=410;throw Error("private failure")};
+  await observed(async events=>{
+    const msg=await message(await handleBotMcp(rpc("tools/call",{
+      name:"get_context_pack",arguments:{scope:{task_id:"7"}}}),f.env,f.run));
+    assert.equal(msg.result.isError,true);
+    const [record]=events.filter(e=>e.event==="context_pack_timing");
+    assert.equal(record.outcome,"failed");
+    assert.equal(record.anchor_ms,410);
+    assert.equal(record.serialize_ms,0);
+  });
 });
