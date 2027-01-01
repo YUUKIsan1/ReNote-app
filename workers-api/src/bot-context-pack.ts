@@ -2,8 +2,8 @@ import { splitOvernightInstruction } from "../../shared/bot-overnight.ts";
 import { inspectReferenceLines, stripReferenceLines } from "../../shared/bot-references.ts";
 import type { PoolClient } from "pg";
 import { z } from "zod";
-import { combineProbes, FRESH_BODY_CHARS, INDEX_BATCH_SIZE, TOP_K, semanticProbe,
-  type ContextBindings, type FreshResult, type SemanticLookup } from "./context-embeddings.ts";
+import { combineProbes, enabled, FRESH_BODY_CHARS, FRESH_PARTS, INDEX_BATCH_SIZE, TOP_K, semanticProbe,
+  type ContextBindings, type FreshResult, type FreshSource, type SemanticLookup } from "./context-embeddings.ts";
 import { AuthenticationError } from "./auth.ts";
 import { measured, type ContextPackTiming } from "./bot-mcp-observation.ts";
 import { BotRequestError, browser, recordDeliveredSources } from "./bot-requests.ts";
@@ -187,6 +187,30 @@ const FRESH_SOURCES = 4;
 const nonLexical = `c.priority=5 AND NOT coalesce(c.title ILIKE ANY($8::text[]),false)
     AND NOT coalesce(c.body ILIKE ANY($8::text[]),false)`;
 
+type ProjectSource = FreshSource & {position:number};
+// Only for an explicit task/project query. Count every visible source before
+// checking eligibility, including an overflow row and sources without jobs.
+// A fixed source, lexical hit or non-empty task body can change the ranking.
+const projectSources = `,
+  CASE WHEN a.project_id IS NOT NULL AND length(a.title)<$9::int AND EXISTS (
+    SELECT FROM tasks t WHERE t.user_id=$1 AND t.id=a.task_id
+      AND coalesce(t.objective,'')='' AND coalesce(t.description,'')=''
+  ) THEN (
+    SELECT jsonb_agg(jsonb_build_object(
+      'revision',j.revision,'state',j.state,'version',c.version,'position',j.position,
+      'title',CASE WHEN j.state='pending' THEN left(c.title,640) END,
+      'body',CASE WHEN j.state='pending' THEN left(coalesce(c.body,''),${FRESH_BODY_CHARS}) END,
+      'clipped',false) ORDER BY c.updated_at DESC,j.revision)
+    FROM (SELECT * FROM (${materials(true,false)}) m WHERE m.kind<>'task' LIMIT ${FRESH_SOURCES+1}) c
+    LEFT JOIN context_index_jobs j ON j.owner_id=$1 AND j.action='index' AND j.kind=c.kind AND j.source_id=c.id
+    HAVING count(*)<=${FRESH_SOURCES} AND count(DISTINCT j.state)=1 AND sum(j.position)<=${FRESH_PARTS}
+      AND bool_and((${nonLexical} AND c.updated_at>(now() AT TIME ZONE 'UTC')-interval '3 minutes'
+        AND ((j.state='pending' AND j.position=0 AND j.queued_at>now()-interval '3 minutes'
+          AND (j.source_version IS NULL OR j.source_version=c.version) AND length(coalesce(c.body,''))<=${FRESH_BODY_CHARS})
+          OR (j.state='ready' AND j.source_version=c.version AND j.position>0 AND j.next_at>now()-interval '3 minutes'))
+      ) IS TRUE)
+  ) END AS project_sources`;
+
 // Re-read the exact waiting revisions under the current request/connection
 // right before embedding. A new backfill job alone is not a recent edit.
 function freshSources(versions: boolean) {
@@ -344,6 +368,7 @@ async function indexCounts(client: Client, owner: string, project: string): Prom
 }
 
 type SearchLog = {
+  project_comparison?: "batch" | "indexed";
   initial_status?: SemanticLookup["status"]; initial_vectorize_ms?: number | null;
   retry_status?: SemanticLookup["status"]; retry_vectorize_ms?: number | null;
   fresh_status?: FreshResult["status"] | "source_timeout"; fresh_matches?: number; fresh_ms?: number;
@@ -380,12 +405,15 @@ function logSemanticSearch(lookup: SemanticLookup, hits: {reason?: string}[],
 async function readPack(client: Client, owner: string, subject: string, connection: string | null, input: Input,
   style: boolean, env: ContextBindings, expiresAt?: number, signal?: AbortSignal, hasVisibility = false, timing?: ContextPackTiming) {
   const args = [owner, input.bot_request_id ?? null, subject, connection, input.scope?.task_id ?? null, input.scope?.project_id ?? null];
+  const projectArgs = connection && hasVisibility && input.scope?.project_id && input.query && input.limit>1 && enabled(env,owner)
+    ? [style && input.include_style,[searchPattern(input.query)],input.max_chars] : null;
   const first = await measured(timing,"anchor",client.query(`SELECT left(title,200) AS title,instruction,request_mode,document_id::text,task_id::text,project_id::text,source_version,request_version,
     to_regclass('public.context_unaccepted_drafts') IS NOT NULL AS draft_versions,
     to_regprocedure('public.context_document_visible(bigint,bigint)') IS NOT NULL AS installed
-    FROM (${anchor}) source
+    ${projectArgs ? projectSources : ""}
+    FROM (${anchor}) a
     ${hasVisibility ? `WHERE (document_id IS NULL OR public.context_document_visible($1,document_id))
-      AND (task_id IS NULL OR public.context_task_visible($1,task_id))` : ""}`, args));
+      AND (task_id IS NULL OR public.context_task_visible($1,task_id))` : ""}`, projectArgs ? [...args,...projectArgs] : args));
   const source = first.rows[0];
   if (!source || (expiresAt !== undefined && expiresAt*1000 <= Date.now()) || inspectReferenceLines(source.instruction ?? "").needsEdit) throw new BotRequestError("target_unavailable");
   const installed = source.installed === true;
@@ -446,16 +474,30 @@ async function readPack(client: Client, owner: string, subject: string, connecti
     await client.query("ROLLBACK TO SAVEPOINT context_optional");
     return null;
   }
+  const project: ProjectSource[] = source.project_sources ?? [];
+  const readyIds = project[0]?.state==="ready"
+    ? project.flatMap(s=>Array.from({length:s.position},(_,i)=>s.revision+":"+i)) : undefined;
   // Both branches overlap. Only the SQL branch uses this connection.
-  const initialLookup = async () => installed ? probe() : {status:"not_installed" as const, matches:[], embedding_ms:null, vectorize_ms:null, vector_rows:null, matched_revisions:0};
+  async function initialLookup() {
+    if (installed && project[0]?.state==="pending") {
+      const batch = await probe.batch(project);
+      checkActive();
+      if (batch) return batch;
+    }
+    return installed ? probe(readyIds) : {status:"not_installed" as const, matches:[], embedding_ms:null,
+      vectorize_ms:null, vector_rows:null, matched_revisions:0};
+  }
   const [initial,index] = await measured(timing,"lookup_and_counts",Promise.all([
     timing ? timing.parallel("lookup", initialLookup) : initialLookup(),
     timing ? timing.parallel("counts", countProject) : countProject(),
   ]));
   checkActive();
-  let lookup: SemanticLookup = initial;
-  let selection = await select(lookup,undefined,true);
   const diagnostics: SearchLog = {};
+  function observeFresh(fresh: FreshResult) {
+    diagnostics.fresh_status=fresh.status;
+    diagnostics.fresh_matches=fresh.matches.length;
+    diagnostics.fresh_ms=fresh.ms;
+  }
   async function compareRecent(result: SemanticLookup, revisions: string[], pending?: Parameters<typeof probe.fresh>[0]) {
     checkActive();
     let sources;
@@ -474,18 +516,11 @@ async function readPack(client: Client, owner: string, subject: string, connecti
     const comparison = sources?.rows.length ? probe.fresh(sources.rows,result.seen ?? []) : null;
     const fresh = comparison ? await measured(timing,"fresh_compare",comparison) : null;
     checkActive();
-    if (fresh) {
-      diagnostics.fresh_status=fresh.status;
-      diagnostics.fresh_matches=fresh.matches.length;
-      diagnostics.fresh_ms=fresh.ms;
-    }
+    if (fresh) observeFresh(fresh);
     return fresh ?? undefined;
   }
 
-  async function readScoped(scopedIds: string[]) {
-    checkActive();
-    const scoped = await measured(timing,"scoped",probe(scopedIds));
-    checkActive();
+  function observeScoped(scopedIds: string[], scoped: SemanticLookup) {
     diagnostics.scoped_requested=scopedIds.length;
     diagnostics.scoped_found=scoped.seen?.length ?? 0;
     diagnostics.scoped_matches=scoped.matched_revisions;
@@ -493,14 +528,48 @@ async function readPack(client: Client, owner: string, subject: string, connecti
     diagnostics.scoped_rejected=scoped.rejected;
     diagnostics.scoped_status=scoped.status;
     diagnostics.scoped_ms=scoped.vectorize_ms;
+  }
+  async function readScoped(scopedIds: string[]) {
+    checkActive();
+    const scoped = await measured(timing,"scoped",probe(scopedIds));
+    checkActive();
+    observeScoped(scopedIds,scoped);
     return scoped;
   }
 
+  let direct: FreshResult | undefined;
+  let incompleteIndex = false;
+  let lookup: SemanticLookup;
+  if ("compare" in initial) {
+    direct=initial.compare();
+    timing?.mark("fresh_compare");
+    diagnostics.project_comparison="batch";
+    observeFresh(direct);
+    lookup={status:direct.status, matches:[], embedding_ms:initial.embedding_ms, vectorize_ms:null,
+      vector_rows:null, matched_revisions:0};
+  } else {
+    lookup=initial;
+    if (readyIds && ["ok","no_hits","vectorize_timeout","vectorize_error"].includes(lookup.status)) {
+      diagnostics.project_comparison="indexed";
+      observeScoped(readyIds,lookup);
+      // The index can lag the database. Read missing parts under a fresh
+      // authorization snapshot only after the network round trip.
+      if (lookup.seen?.length!==readyIds.length) {
+        direct=await compareRecent(lookup,project.map(s=>s.revision));
+        // One visible part can clear the propagation hint. It does not prove
+        // that a failed read compared every remaining paragraph.
+        const complete=direct?.complete;
+        incompleteIndex=diagnostics.fresh_status==="source_timeout" ||
+          (!!complete && project.some(s=>!complete.includes(s.revision+":"+s.version)));
+      }
+    }
+  }
+  let selection = await select(lookup,direct,!diagnostics.project_comparison);
   // Only accelerate a task with no competing optional hits. A later global
   // probe can displace an existing weak hit, so preserve its ranking path.
   const {freshVersions, revisions:recent} = selection;
   const recentPart = (key: string) => recent.includes(key.split(":")[0]);
-  const compareFirst = !!connection && !!input.scope && !!selection.current.project_id
+  const compareFirst = !diagnostics.project_comparison && !!connection && !!input.scope && !!selection.current.project_id
     && selection.refresh && recent.length > 0 && !selection.hasOptionalHit
     && (lookup.status === "ok" || lookup.status === "no_hits")
     && !lookup.seen?.some(recentPart) && selection.scopedIds.every(recentPart);
@@ -509,17 +578,17 @@ async function readPack(client: Client, owner: string, subject: string, connecti
   let scoped = compareFirst && selection.scopedIds.length ? await readScoped(selection.scopedIds) : undefined;
   let combined = scoped ? combineProbes(lookup,scoped) : lookup;
   const early = compareFirst ? await compareRecent(combined,recent,
-    !scoped && selection.current.pending_sources?.length === recent.length ? selection.current.pending_sources : undefined) : undefined;
+    !scoped && selection.current.pending_sources?.length === recent.length ? selection.current.pending_sources : undefined) : direct;
   if (compareFirst) selection = await select(combined,early);
   // A single visible part of the final batch clears the propagation hint.
   // Skip the retry only if every originally selected revision and row version
   // was fully compared, even when a provisional hit has already been found.
   const needsRetry = compareFirst && (!selection.hasOptionalHit ||
     !freshVersions.every(key=>early?.complete.includes(key)));
-  if (needsRetry || selection.refresh || lookup.status === "vectorize_timeout") {
+  if (needsRetry || selection.refresh || incompleteIndex || (!readyIds && lookup.status === "vectorize_timeout")) {
     // Keep the grant transaction short. Reuse the embedding, never a previous
     // result set: the request, authorization and source version may have changed.
-    if (!compareFirst && lookup.status !== "vectorize_timeout" && !selection.revisions.length) {
+    if (!compareFirst && !incompleteIndex && lookup.status !== "vectorize_timeout" && !selection.revisions.length) {
       await measured(timing,"retry_wait",new Promise(resolve=>setTimeout(resolve,300)));
     }
     checkActive();
@@ -539,7 +608,7 @@ async function readPack(client: Client, owner: string, subject: string, connecti
       retry_status:next.status,retry_vectorize_ms:next.vectorize_ms});
   }
   // Read scoped vectors at most once, including when the global retry fails.
-  if (!scoped && selection.scopedIds.length && (lookup.status==="ok" || lookup.status==="no_hits")) {
+  if (!readyIds && !scoped && selection.scopedIds.length && (lookup.status==="ok" || lookup.status==="no_hits")) {
     scoped = await readScoped(selection.scopedIds);
     combined = combineProbes(lookup,scoped);
     selection = await select(combined,early);
@@ -547,10 +616,14 @@ async function readPack(client: Client, owner: string, subject: string, connecti
   const {revisions} = selection;
   if (!compareFirst && selection.refresh && selection.current.project_id && revisions.length) {
     const fresh = await compareRecent(combined,revisions);
-    selection = await select(combined,fresh);
+    // The follow-up read covers only unresolved versions. Keep the other
+    // offsets for the same final authorization and version check.
+    selection = await select(combined, direct && fresh ? {
+      ...fresh, matches:direct.matches.concat(fresh.matches), complete:direct.complete.concat(fresh.complete),
+    } : fresh ?? direct);
   }
   const {rows,current,pack,refresh} = selection;
-  if (compareFirst || diagnostics.retry_status || diagnostics.scoped_status) diagnostics.refresh_suggested=refresh;
+  if (compareFirst || diagnostics.project_comparison || diagnostics.retry_status || diagnostics.scoped_status) diagnostics.refresh_suggested=refresh;
   if (refresh) diagnostics.retry_reason=current.index_pending ? "index_pending" : "index_propagating";
   if (installed && current.request_id && current.operation === "create_document_draft") {
     // Record only what survived both budgets. Both callers hold the account

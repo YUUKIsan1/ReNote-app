@@ -1970,6 +1970,7 @@ for (const [scenario,budget,prefetch,reread] of [
     const query=c.query.bind(c);
     t.mock.method(c,"query",async(sql,...args)=>{
       const result=await query(sql,...args);
+      for(const row of result.rows??[])early.push(...(row.project_sources??[]));
       if(sql.includes("AS match_rank")){
         for(const row of result.rows)early.push(...(row.pending_sources??[]));
       }
@@ -2012,23 +2013,143 @@ for (const [position,ready] of [["short",true],["ninth",false],["first",false]])
     };
     env.VECTORIZE.getByIds=async()=>{scoped++;return []};
     const query=c.query.bind(c);
-    let trips=0;
+    let trips=0,rankings=0;
     t.mock.method(c,"query",async(sql,...args)=>{
       if(!/^(SET ROLE|RESET ROLE)/.test(sql))trips++;
+      if(sql.includes("AS match_rank"))rankings++;
       return query(sql,...args);
     });
     const pack=await f.read({scope:{task_id:task,project_id:projectId},query:"道具のレンタル料と支払い場所は？",include_style:false});
     assert.deepEqual(pack.items.map(i=>i.id),[task,memo]);
     assert.equal(pack.items[1].excerpt,answer);
     assert.equal(pack.retry_after_seconds,undefined);
-    assert.equal(f.calls.length,2);
-    const maxStatements=ready?10:9;
+    assert.equal(probes,0,"the whole project fits without a global query");
+    assert.equal(rankings,1);
+    assert.equal(f.calls.length,ready?2:1);
+    if(!ready)assert.equal(f.calls[0].length,10,"query and nine paragraphs together");
+    const maxStatements=ready?9:8;
     assert.ok(trips<=maxStatements,`expected at most ${maxStatements} DB calls, got ${trips}`);
-    assert.equal(probes,1);
     // A ready revision may already be readable by ID, even before global visibility.
     assert.equal(scoped,ready?1:0);
   });
 }
+
+test("MCP project: compare all recent sources once, including a weak match, without a retry", {skip:!READY},async t=>{
+  const f=await freshMaterial(t);
+  const {c,owner,task,projectId,env}=f;
+  const memo=await seedMemo(c,owner.id,{projectId,text:"🌿\n貸出は窓口へ"});
+  const doc=await seedDocument(c,owner.id,{projectId,title:"会場"});
+  await c.query("UPDATE documents SET excerpt='植木' WHERE id=$1",[doc]);
+  await seedMemo(c,owner.id,{projectId:f.project,text:"貸出 別の企画"});
+  const global=t.mock.method(env.VECTORIZE,"query");
+  const pack=await f.read({scope:{task_id:task,project_id:projectId},query:"レンタル"});
+  assert.deepEqual(pack.items.map(i=>[i.kind,i.id]),[["task",task],["memo",memo]]);
+  assert.equal(pack.items[1].excerpt,"貸出は窓口へ");
+  assert.equal(pack.retry_after_seconds,undefined);
+  assert.equal(global.mock.calls.length,0);
+  assert.equal(f.calls.length,1);
+  assert.equal(f.calls[0][0],"レンタル");
+  assert.deepEqual(f.calls[0].slice(1).sort(),["🌿","貸出は窓口へ","会場","植木"].sort());
+});
+
+test("MCP project: a weak but complete comparison is final even without a hit", {skip:!READY},async t=>{
+  const f=await freshMaterial(t);
+  await seedMemo(f.c,f.owner.id,{projectId:f.projectId,text:"花壇"});
+  const global=t.mock.method(f.env.VECTORIZE,"query");
+  const pack=await f.read({scope:{task_id:f.task,project_id:f.projectId},query:"レンタル"});
+  assert.deepEqual(pack.items.map(i=>i.kind),["task"]);
+  assert.equal(pack.retry_after_seconds,undefined);
+  assert.equal(global.mock.calls.length,0);
+  assert.deepEqual(f.calls,[["レンタル","花壇"]]);
+});
+
+test("MCP project: complete ready IDs need neither a global query nor source embeddings", {skip:!READY},async t=>{
+  const f=await freshMaterial(t,{visibleIndex:true});
+  const memo=await seedMemo(f.c,f.owner.id,{projectId:f.projectId,text:"庭園\n貸出 受付"});
+  await f.drain();
+  f.calls.length=0;
+  const global=t.mock.method(f.env.VECTORIZE,"query");
+  const scoped=t.mock.method(f.env.VECTORIZE,"getByIds");
+  const pack=await f.read({scope:{task_id:f.task,project_id:f.projectId},query:"レンタル"});
+  assert.equal(pack.items.find(i=>i.kind==="memo"&&i.id===memo)?.excerpt,"貸出 受付");
+  assert.equal(global.mock.calls.length,0);
+  assert.equal(scoped.mock.calls.length,1);
+  assert.deepEqual(f.calls,[["レンタル"]]);
+  assert.equal(pack.retry_after_seconds,undefined);
+});
+
+test("MCP project: missing ready parts still need a lookup if their comparison fails", {skip:!READY},async t=>{
+  const f=await freshMaterial(t);
+  const {c,owner,task,projectId,env}=f;
+  const memo=await seedMemo(c,owner.id,{projectId,text:"花壇\n貸出 窓口"});
+  await f.drain();
+  f.calls.length=0;
+  const {revision}=(await c.query("SELECT revision FROM context_index_jobs WHERE kind='memo' AND source_id=$1",[memo])).rows[0];
+  env.VECTORIZE.getByIds=async()=>[{id:revision+":0",namespace:"owner-"+owner.id,values:unitVector(0.1)}];
+  const global=t.mock.method(env.VECTORIZE,"query",async()=>({matches:[{id:revision+":1",score:0.9}]}));
+  const query=c.query.bind(c);
+  t.mock.method(c,"query",async(sql,...args)=>{
+    if(sql.includes("j.revision=ANY($11::uuid[])"))throw Object.assign(new Error("timeout"),{code:"57014"});
+    return query(sql,...args);
+  });
+  const pack=await f.read({scope:{task_id:task,project_id:projectId},query:"レンタル"});
+  assert.equal(pack.items.find(i=>i.id===memo && i.kind==="memo")?.excerpt,"貸出 窓口");
+  assert.equal(global.mock.calls.length,1);
+  assert.deepEqual(f.calls,[["レンタル"]]);
+});
+
+test("MCP project: a new memo during the comparison does not displace an already checked memo", {skip:!READY},async t=>{
+  const f=await freshMaterial(t);
+  const {client:editor}=await makeAuthzDb();
+  t.after(()=>editor.release());
+  const memo=await seedMemo(f.c,f.owner.id,{projectId:f.projectId,text:"貸出 窓口"});
+  let added;
+  const run=f.env.AI.run;
+  f.env.AI.run=async(...args)=>{
+    if(!added)added=await seedMemo(editor,f.owner.id,{projectId:f.projectId,text:"貸出 日程"});
+    return run(...args);
+  };
+  const pack=await f.read({scope:{task_id:f.task,project_id:f.projectId},query:"レンタル"});
+  assert.deepEqual(pack.items.filter(i=>i.kind==="memo").map(i=>i.id).sort(),[memo,added].sort());
+  assert.deepEqual(f.calls,[["レンタル","貸出 窓口"],["貸出 日程"]]);
+  assert.equal(pack.retry_after_seconds,undefined);
+});
+
+test("MCP project: invalid batch falls back without treating a missing revision as complete", {skip:!READY},async t=>{
+  const f=await freshMaterial(t);
+  const memo=await seedMemo(f.c,f.owner.id,{projectId:f.projectId,text:"貸出 窓口"});
+  const run=f.env.AI.run;
+  const ai=t.mock.method(f.env.AI,"run",(model,args)=>args.text.length>1?{data:[]}:run(model,args));
+  const global=t.mock.method(f.env.VECTORIZE,"query");
+  const pack=await f.read({scope:{task_id:f.task,project_id:f.projectId},query:"レンタル"});
+  assert.equal(pack.items.find(i=>i.id===memo && i.kind==="memo")?.excerpt,"貸出 窓口");
+  assert.equal(ai.mock.calls.length,3);
+  assert.equal(global.mock.calls.length,1);
+  assert.equal(pack.retry_after_seconds,undefined);
+});
+
+test("MCP project: an older competitor, an exact match or mixed states keep the global lookup", {skip:!READY},async t=>{
+  const f=await freshMaterial(t);
+  const {c,owner,task,projectId,env}=f;
+  const old=await seedMemo(c,owner.id,{projectId,text:"貸出 窓口"});
+  await f.drain();
+  f.calls.length=0;
+  const other=await seedMemo(c,owner.id,{projectId,text:"花壇"});
+  const global=t.mock.method(env.VECTORIZE,"query");
+  const read=()=>f.read({scope:{task_id:task,project_id:projectId},query:"レンタル"});
+  await read();
+  assert.ok(global.mock.calls.length>0);
+  await c.query("UPDATE memos SET memo_text='レンタル料金' WHERE id=$1",[old]);
+  global.mock.resetCalls();
+  const exact=await read();
+  assert.ok(global.mock.calls.length>0);
+  assert.equal(exact.items.find(i=>i.kind==="memo" && i.id===old)?.reason,"文字の一致");
+  await c.query("UPDATE memos SET memo_text='貸出 場所' WHERE id=$1",[old]);
+  await c.query("UPDATE memos SET updated_at=now()-interval '1 day' WHERE id=$1",[other]);
+  global.mock.resetCalls();
+  await read();
+  assert.ok(global.mock.calls.length>0);
+});
 
 test("MCP latency: ready parts outside the global top K do not need another embedding", {skip:!READY},async t=>{
   const f=await freshMaterial(t,{visibleIndex:true});
@@ -2062,7 +2183,8 @@ test("MCP latency: recheck the project and protection after a direct comparison"
     return run(model,args);
   };
   const pack=await f.read({scope:{task_id:task,project_id:projectId},query:"レンタル"});
-  assert.deepEqual(f.calls[1].sort(),["貸出 保護前","貸出 移動前"].sort());
+  assert.equal(f.calls.length,1);
+  assert.deepEqual(f.calls[0].slice(1).sort(),["貸出 保護前","貸出 移動前"].sort());
   assert.deepEqual(pack.items.map(i=>i.id),[task]);
   assert.equal(pack.retry_after_seconds,undefined);
 });
@@ -2143,6 +2265,12 @@ test("MCP pipeline: the HTTP handler measures the real writer transaction and re
   const logs=info.mock.calls.map(c=>JSON.parse(c.arguments[0]));
   const [record]=logs.filter(e=>e.event==="context_pack_timing");
   assert.equal(record.outcome,"ok");
+  const search=logs.find(e=>e.event==="context_search");
+  assert.equal(search.project_comparison,"batch");
+  assert.equal(search.vector_rows,null);
+  assert.equal(search.vectorize_ms,null);
+  assert.equal(search.retry_status,undefined);
+  assert.deepEqual(f.calls,[["レンタル","貸出は受付へ","未採用の段落"]]);
   for(const key of ["connect","begin","lock","lock_sql","grant","anchor","counts","lookup","lookup_and_counts",
     "rank","fresh_compare","commit","close","total"]){
     assert.ok(Number.isInteger(record[key+"_ms"])&&record[key+"_ms"]>=0,key);

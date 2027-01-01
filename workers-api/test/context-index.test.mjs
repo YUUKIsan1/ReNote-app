@@ -68,6 +68,40 @@ test("scoped probes validate namespace, requested ids, dimension and cosine and 
   assert.equal((await probe(ids)).status,"vectorize_timeout");
 });
 
+test("direct ID reads overlap query embedding only for eligible owners", async t => {
+  const env=bindings(), ids=[revision+":0"];
+  const pending=Promise.withResolvers();
+  const read=t.mock.method(env.VECTORIZE,"getByIds",async()=>[
+    {id:ids[0],namespace:namespace("8"),values:vector},
+  ]);
+  const run=t.mock.method(env.AI,"run",()=>pending.promise);
+  env.CONTEXT_SEMANTIC_ENABLED="owner:8";
+  assert.equal((await semanticProbe(env,"9","旅費")(ids)).status,"disabled");
+  assert.equal(run.mock.calls.length+read.mock.calls.length,0);
+  const result=semanticProbe(env,"8","旅費")(ids);
+  assert.equal(run.mock.calls.length,1);
+  const overlapping=read.mock.calls.length;
+  pending.resolve({data:[vector]});
+  assert.deepEqual((await result).matches,[{revision,part:0,score:1}]);
+  assert.equal(overlapping,1);
+  assert.equal(read.mock.calls.length,1);
+});
+
+test("pending comparisons reserve a place for the query and never send partial or clipped batches", async t=>{
+  const env=bindings(), run=t.mock.method(env.AI,"run");
+  const probe=semanticProbe(env,"8","旅費");
+  const source={revision,version:"1",state:"pending",title:null,body:Array(15).fill("費用").join("\n"),clipped:false};
+  for(const edit of [{state:"ready"},{title:"旅費"},{clipped:true},{body:source.body+"\n追加\n末尾"}]){
+    assert.equal(await probe.batch([{...source,...edit}]),null);
+  }
+  assert.equal(run.mock.calls.length,0);
+  const batch=await probe.batch([source]);
+  assert.deepEqual(batch.compare().complete,[revision+":1"]);
+  assert.equal(run.mock.calls[0].arguments[1].text.length,16);
+  await probe();
+  assert.equal(run.mock.calls.length,1);
+});
+
 test("missing bindings, opt-out, malformed vectors and service failures keep lexical search", async () => {
   for (const patch of [{CONTEXT_SEMANTIC_ENABLED:"false"},{AI:undefined},{VECTORIZE:undefined},{CONTEXT_QUEUE:undefined},
     {AI:{run:async()=>({data:[[1]]})}},{VECTORIZE:{query:async()=>{throw Error("private")}}}]) {

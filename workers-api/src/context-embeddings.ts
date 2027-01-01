@@ -6,7 +6,7 @@ const MIN_SCORE = 0.45;
 export const TOP_K = 64;
 export const INDEX_BATCH_SIZE = 8;
 const PART_CHARS = 640;
-const FRESH_PARTS = 16;
+export const FRESH_PARTS = 16;
 export const FRESH_BODY_CHARS = PART_CHARS * FRESH_PARTS;
 export type Match = {revision: string; part: number; score: number};
 export type ContextBindings = Pick<Env,"CONTEXT_SEMANTIC_ENABLED"|"VECTORIZE"|"AI"|"CONTEXT_QUEUE">;
@@ -99,24 +99,42 @@ const timedOut = (error: unknown) => error instanceof Error && error.message ===
 export function semanticProbe(env: ContextBindings, owner: string, query: string) {
   let vector: number[] | undefined;
   let embeddingMs: number | null = null;
+  const queryText = Array.from(query).slice(0,PART_CHARS).join("");
   const probe = async (ids?: string[]): Promise<SemanticLookup> => {
     const result: SemanticLookup = {status:"not_configured", matches:[], embedding_ms:null, vectorize_ms:null,
       vector_rows:null, matched_revisions:0};
     if (indexingScope(env) === null) return result;
     if (!enabled(env, owner)) return {...result, status:"disabled"};
     if (!query.trim()) return {...result, status:"empty_query"};
+    // Reading authorized IDs needs no query vector. Start both bounded
+    // requests together; scopedRead also handles early rejection.
+    const scoped = ids ? scopedRead(env,ids.slice(0,TOP_K)) : undefined;
     if (!vector) {
       const started = performance.now();
       try {
-        [vector] = await bounded(() => embed(env.AI!, [Array.from(query).slice(0,640).join("")]), 1200);
+        [vector] = await bounded(() => embed(env.AI!, [queryText]), 1200);
       } catch (error) {
         return {...result, status: timedOut(error) ? "embedding_timeout" : "embedding_error", embedding_ms: elapsed(started)};
       }
       embeddingMs = elapsed(started);
     }
-    return queryVector(env,owner,vector,{...result,embedding_ms:embeddingMs},ids);
+    return queryVector(env,owner,vector,{...result,embedding_ms:embeddingMs},scoped);
   };
   return Object.assign(probe, {
+    // All eligible project sources must fit with the query in one request.
+    // Keep the query vector for a possible concurrent edit during the call.
+    async batch(sources: FreshSource[]) {
+      if (!enabled(env,owner) || !queryText.trim() || sources.some(s=>s.state!=="pending")) return null;
+      const plan = planFresh(sources,[]);
+      if (!plan.parts.length || plan.parts.length>=FRESH_PARTS || plan.complete.length!==sources.length) return null;
+      const started = performance.now();
+      try {
+        const [q,...vectors] = await bounded(()=>embed(env.AI!,[queryText,...plan.parts.map(p=>p.text)]),1500);
+        vector=q;
+        embeddingMs=elapsed(started);
+        return {embedding_ms:embeddingMs, compare:()=>scoreFresh(q,plan,vectors,performance.now())};
+      } catch { return null; } // Fall back to the normal query-only lookup.
+    },
     fresh(sources: FreshSource[], seen: string[]) {
       if (!vector || !enabled(env,owner)) return null;
       return compareFresh(env.AI!,vector,sources,seen);
@@ -157,7 +175,7 @@ function cosine(query: number[], v: number[] | Float32Array | Float64Array) {
   return dot/(Math.sqrt(norm)*Math.sqrt(queryNorm));
 }
 
-type FreshSource = {revision:string; state:"pending"|"ready"; version:string; title:string|null; body:string; clipped:boolean};
+export type FreshSource = {revision:string; state:"pending"|"ready"; version:string; title:string|null; body:string; clipped:boolean};
 export type FreshResult = {
   matches: {revision:string; version:string; part_start:number; part_length:number; score:number}[];
   complete: string[];
@@ -166,8 +184,7 @@ export type FreshResult = {
 };
 // Nothing from this comparison is persisted. Use the same Unicode offsets
 // as the indexer, and only consider a version complete after its last part.
-async function compareFresh(ai: NonNullable<Env["AI"]>, query: number[], sources: FreshSource[], seen: string[]): Promise<FreshResult> {
-  const started = performance.now();
+function planFresh(sources: FreshSource[], seen: string[]) {
   const complete: string[] = [];
   const parts: {revision:string; version:string; text:string; start:number; length:number}[] = [];
   const observed = new Set(seen);
@@ -185,8 +202,11 @@ async function compareFresh(ai: NonNullable<Env["AI"]>, query: number[], sources
     }
     if (full) complete.push(revision+":"+version);
   }
+  return {parts,complete};
+}
+
+function scoreFresh(query: number[], {parts,complete}: ReturnType<typeof planFresh>, vectors: number[][], started: number): FreshResult {
   try {
-    const vectors = parts.length ? await bounded(()=>embed(ai,parts.map(p=>p.text)),1500) : [];
     const best = new Map<string,FreshResult["matches"][number]>();
     parts.forEach(({revision,version,start,length},i)=>{
       const score=cosine(query,vectors[i]);
@@ -196,6 +216,17 @@ async function compareFresh(ai: NonNullable<Env["AI"]>, query: number[], sources
       }
     });
     return {status:best.size?"ok":"no_hits",matches:[...best.values()],complete,ms:elapsed(started)};
+  } catch {
+    return {status:"embedding_error",matches:[],complete:[],ms:elapsed(started)};
+  }
+}
+
+async function compareFresh(ai: NonNullable<Env["AI"]>, query: number[], sources: FreshSource[], seen: string[]): Promise<FreshResult> {
+  const started = performance.now();
+  const plan = planFresh(sources,seen);
+  try {
+    const vectors = plan.parts.length ? await bounded(()=>embed(ai,plan.parts.map(p=>p.text)),1500) : [];
+    return scoreFresh(query,plan,vectors,started);
   } catch (error) {
     return {status:timedOut(error)?"embedding_timeout":"embedding_error",matches:[],complete:[],ms:elapsed(started)};
   }
@@ -219,14 +250,25 @@ function scopedScores(rows: unknown[], ids: string[], owner: string, query: numb
   return scores;
 }
 
-async function queryVector(env: ContextBindings, owner: string, vector: number[], result: SemanticLookup, ids?: string[]): Promise<SemanticLookup> {
+async function scopedRead(env: ContextBindings, keys: string[]) {
+  const started = performance.now();
+  try {
+    const rows = await bounded(() => env.VECTORIZE!.getByIds(keys),650);
+    return {keys,rows,ms:elapsed(started)};
+  } catch (error) {
+    return {keys,rows:null,ms:elapsed(started),timeout:timedOut(error)};
+  }
+}
+
+async function queryVector(env: ContextBindings, owner: string, vector: number[], result: SemanticLookup,
+  scoped?: ReturnType<typeof scopedRead>): Promise<SemanticLookup> {
   const started = performance.now();
   try {
     let rows: unknown;
-    if (ids) {
-      const keys = ids.slice(0,TOP_K);
-      const response = await bounded(() => env.VECTORIZE!.getByIds(keys),650);
-      if (!Array.isArray(response)) return {...result,status:"vectorize_error",vectorize_ms:elapsed(started)};
+    if (scoped) {
+      const {keys,rows:response,ms,timeout} = await scoped;
+      result.vectorize_ms=ms;
+      if (!Array.isArray(response)) return {...result,status:timeout?"vectorize_timeout":"vectorize_error"};
       const scores = scopedScores(response,keys,owner,vector);
       result.rejected = response.length - scores.length;
       result.belowThreshold = scores.filter(row=>row.score < MIN_SCORE).length;
@@ -236,13 +278,13 @@ async function queryVector(env: ContextBindings, owner: string, vector: number[]
         namespace:namespace(owner), topK:TOP_K, returnValues:false, returnMetadata:"none",
       }), 1000) as {matches?:unknown};
       rows = response?.matches;
+      result.vectorize_ms = elapsed(started);
     }
-    result.vectorize_ms = elapsed(started);
     if (!Array.isArray(rows)) return {...result, status:"vectorize_error"};
     const seen = new Set<string>();
     const matches = parseMatches(rows,seen);
     return {...result, status: matches.length ? "ok" : "no_hits", matches,
-      vector_rows: rows.length, matched_revisions: matches.length, seen:[...seen], saturated:!ids && rows.length>=TOP_K};
+      vector_rows: rows.length, matched_revisions: matches.length, seen:[...seen], saturated:!scoped && rows.length>=TOP_K};
   } catch (error) {
     return {...result, status: timedOut(error) ? "vectorize_timeout" : "vectorize_error", vectorize_ms: elapsed(started)};
   }
