@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { Client } from "pg";
 import test from "node:test";
 import { makeAuthzDb, authzDbUrl, authzInitOnce, seedUser, seedProject, seedTask } from "./helpers/authz-db.mjs";
 import { createBotConnection, revokeBotConnection, useBotConnection } from "../src/bot-connections.ts";
@@ -172,12 +173,13 @@ test("bot grant: bootstrap removes table/column overgrants and survives broad ha
   assert.equal((await useBotConnection(client, token, ["tasks:read"], async actor => actor)).kind, "bot");
 });
 
-test("bot grant: revocation waits for in-flight transaction, then every later call fails", { skip: !READY }, async t => {
+for (const pipeline of [false,true]) test("bot grant: revocation waits for in-flight transaction, then every later call fails, pipeline="+pipeline, { skip: !READY }, async t => {
   const { pool, client, token, session, id } = await context(t);
   const second = await pool.connect();
-  const third = await pool.connect();
+  const third = new Client({connectionString:authzDbUrl(),pipeline});
+  await third.connect();
   const observer = await pool.connect();
-  t.after(async () => { await second.query("RESET ROLE"); await third.query("RESET ROLE"); second.release(); third.release(); observer.release(); });
+  t.after(async () => { await second.query("RESET ROLE"); await third.end(); second.release(); observer.release(); });
   await second.query("SET ROLE renote_prod_workers_writer");
   await third.query("SET ROLE renote_prod_workers_writer");
   const pid = (await second.query("SELECT pg_backend_pid() pid")).rows[0].pid;

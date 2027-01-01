@@ -1966,7 +1966,8 @@ for (const [position,ready] of [["short",true],["ninth",false],["first",false]])
     assert.equal(pack.items[1].excerpt,answer);
     assert.equal(pack.retry_after_seconds,undefined);
     assert.equal(f.calls.length,2);
-    assert.ok(trips<=10,`expected at most 10 DB round trips, got ${trips}`);
+    const maxStatements=ready?10:9;
+    assert.ok(trips<=maxStatements,`expected at most ${maxStatements} DB calls, got ${trips}`);
     assert.equal(probes,1);
     // A ready revision may already be readable by ID, even before global visibility.
     assert.equal(scoped,ready?1:0);
@@ -2053,3 +2054,63 @@ for (const {parts,visible,answerAt,extra=false,probesExpected} of [
     assert.equal(pack.retry_after_seconds,undefined);
   });
 }
+
+test("MCP pipeline: the HTTP handler measures the real writer transaction and returns only the allowed excerpt", {skip:!READY}, async t=>{
+  const {handleBotMcp}=await import("../src/bot-mcp.ts");
+  const f=await freshMaterial(t);
+  const {c,owner,projectId,task,env}=f;
+  const memo=await seedMemo(c,owner.id,{projectId,text:"貸出は受付へ\n\n未採用の段落"});
+  const excluded=await seedMemo(c,owner.id,{projectId,text:"保護中"});
+  await c.query("UPDATE memos SET protection_enabled=true,memo_text='',memo_text_ciphertext='保護済み',protection_label='非公開',protection_key_version=1,protected_at=now() WHERE id=$1",[excluded]);
+  const grant=await f.connection(owner,["context:read"]);
+  const db=new URL(authzDbUrl());
+  db.searchParams.set("options","-c role=renote_prod_workers_writer");
+  const api={...env,MCP_CONTEXT_PACK_ENABLED:"true",MCP_PUBLIC_ORIGIN:"https://worker.example",BOT_OAUTH_ISSUER:grant.issuer,
+    MCP_ENABLED:"true",MCP_READ_ENABLED:"true",MCP_DOCUMENT_READ_ENABLED:"true",MCP_DIAGNOSTICS_ENABLED:"true",
+    MCP_CURSOR_SECRET:crypto.randomUUID()+crypto.randomUUID(),HYPERDRIVE_WRITER:{connectionString:db.href},
+    MCP_RATE_IP:{limit:async()=>({success:true})},MCP_RATE_READ:{limit:async()=>({success:true})},
+    BOT_AUTH:{verifyAccessToken:async()=>grant}};
+  const request=new Request(grant.resource,{method:"POST",headers:{authorization:"Bearer fixture","content-type":"application/json",
+    accept:"application/json, text/event-stream","MCP-Protocol-Version":"2025-06-18"},
+    body:JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/call",params:{name:"get_context_pack",arguments:{
+      scope:{task_id:task,project_id:projectId},query:"レンタル",include_style:false}}})});
+  const info=t.mock.method(console,"info",()=>{});
+  const response=await handleBotMcp(request,api);
+  assert.equal(response.status,200);
+  const raw=await response.text();
+  const msg=JSON.parse(raw.startsWith("{")?raw:raw.split("\n").find(s=>s.startsWith("data:")).slice(5));
+  const pack=JSON.parse(msg.result.content[0].text);
+  assert.deepEqual(pack.items.map(i=>i.id),[task,memo]);
+  assert.equal(pack.items[1].excerpt,"貸出は受付へ");
+  assert.doesNotMatch(raw,/未採用|保護|非公開|pending_sources|timing/);
+  assert.doesNotMatch(JSON.stringify(f.calls),/保護|非公開/);
+  const logs=info.mock.calls.map(c=>JSON.parse(c.arguments[0]));
+  const [record]=logs.filter(e=>e.event==="context_pack_timing");
+  assert.equal(record.outcome,"ok");
+  for(const key of ["connect","begin","lock","lock_sql","grant","anchor","counts","lookup","lookup_and_counts",
+    "rank","fresh_compare","commit","close","total"]){
+    assert.ok(Number.isInteger(record[key+"_ms"])&&record[key+"_ms"]>=0,key);
+  }
+  assert.ok(record.lookup_and_counts_ms>=Math.max(record.counts_ms,record.lookup_ms)-1);
+  assert.doesNotMatch(JSON.stringify(logs),/保護|非公開|未採用|レンタル|貸出|fixture/);
+});
+
+test("MCP pipeline: a project lookup between ranking and comparison invalidates a newly protected source", {skip:!READY},async t=>{
+  const f=await freshMaterial(t);
+  const {c,owner,projectId,task,env}=f;
+  const memo=await seedMemo(c,owner.id,{projectId,text:"貸出 未保護"});
+  await f.drain();
+  f.calls.length=0;
+  const {client:editor}=await makeAuthzDb();
+  t.after(()=>editor.release());
+  let reads=0;
+  env.VECTORIZE.getByIds=async()=>{
+    reads++;
+    await editor.query("UPDATE memos SET protection_enabled=true,memo_text='',memo_text_ciphertext='hidden',protection_label='秘密',protection_key_version=1,protected_at=now() WHERE id=$1",[memo]);
+    return [];
+  };
+  const pack=await f.read({scope:{task_id:task,project_id:projectId},query:"レンタル"});
+  assert.equal(reads,1);
+  assert.deepEqual(f.calls,[["レンタル"]]);
+  assert.deepEqual(pack.items.map(i=>i.kind),["task"]);
+});
