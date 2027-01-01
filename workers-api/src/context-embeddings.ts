@@ -157,7 +157,7 @@ function cosine(query: number[], v: number[] | Float32Array | Float64Array) {
   return dot/(Math.sqrt(norm)*Math.sqrt(queryNorm));
 }
 
-type FreshSource = {revision:string; version:string; title:string|null; body:string; clipped:boolean};
+type FreshSource = {revision:string; state:"pending"|"ready"; version:string; title:string|null; body:string; clipped:boolean};
 export type FreshResult = {
   matches: {revision:string; version:string; part_start:number; part_length:number; score:number}[];
   complete: string[];
@@ -177,7 +177,9 @@ async function compareFresh(ai: NonNullable<Env["AI"]>, query: number[], sources
     const limit = FRESH_PARTS - (sources.length-i-1);
     let full = !source.clipped, n=0;
     for (const part of paragraphs(source.title,source.body)) {
-      if (observed.has(revision+":"+n++)) continue;
+      // Ordinary hits cannot be used until the whole revision is ready.
+      // A visible early batch of a pending revision still needs comparison.
+      if (source.state==="ready" && observed.has(revision+":"+n++)) continue;
       if (parts.length>=limit) {full=false;break;}
       parts.push({revision,version,...part});
     }

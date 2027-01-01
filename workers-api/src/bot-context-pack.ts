@@ -189,7 +189,7 @@ const nonLexical = `c.priority=5 AND NOT coalesce(c.title ILIKE ANY($8::text[]),
 // Re-read the exact waiting revisions under the current request/connection
 // right before embedding. A new backfill job alone is not a recent edit.
 function freshSources(versions: boolean) {
-  return `SELECT j.revision,c.version,left(c.title,640) AS title,left(coalesce(c.body,''),${FRESH_BODY_CHARS}) AS body,
+  return `SELECT j.revision,j.state,c.version,left(c.title,640) AS title,left(coalesce(c.body,''),${FRESH_BODY_CHARS}) AS body,
       length(coalesce(c.body,''))>${FRESH_BODY_CHARS} AS clipped
     FROM (${anchor}) a CROSS JOIN LATERAL (${materials(true,versions)}) c
     JOIN context_index_jobs j ON j.owner_id=$1 AND j.action='index' AND j.state IN ('pending','ready')
@@ -331,7 +331,7 @@ async function indexCounts(client: Client, owner: string, project: string): Prom
 type SearchLog = {
   initial_status?: SemanticLookup["status"]; initial_vectorize_ms?: number | null;
   retry_status?: SemanticLookup["status"]; retry_vectorize_ms?: number | null;
-  fresh_status?: FreshResult["status"]; fresh_matches?: number; fresh_ms?: number;
+  fresh_status?: FreshResult["status"] | "source_timeout"; fresh_matches?: number; fresh_ms?: number;
   scoped_requested?: number; scoped_found?: number; scoped_matches?: number;
   scoped_below_threshold?: number; scoped_rejected?: number;
   scoped_status?: SemanticLookup["status"]; scoped_ms?: number | null;
@@ -460,10 +460,24 @@ async function readPack(client: Client, owner: string, subject: string, connecti
   const revisions: string[] = selection.current.fresh_revisions ?? [];
   if (selection.refresh && selection.current.project_id && revisions.length) {
     checkActive();
-    const sources = await client.query(freshSources(source.draft_versions === true),
-      [...filters,source.source_version,source.request_version,revisions]);
+    // A timeout aborts the PostgreSQL transaction. Isolate only the optional
+    // read so the final authorization and delivery checks still run.
+    await client.query("SAVEPOINT context_fresh_sources");
     checkActive();
-    const fresh = sources.rows.length ? await probe.fresh(sources.rows,combined.seen ?? []) : null;
+    let sources;
+    try {
+      sources = await client.query(freshSources(source.draft_versions === true),
+        [...filters,source.source_version,source.request_version,revisions]);
+    } catch (error) {
+      checkActive();
+      if (!error || typeof error !== "object" || !("code" in error)
+        || (error.code !== "57014" && error.code !== "55P03")) throw error;
+      await client.query("ROLLBACK TO SAVEPOINT context_fresh_sources");
+      diagnostics.fresh_status="source_timeout";
+    }
+    checkActive();
+    const fresh = sources?.rows.length ? await probe.fresh(sources.rows,combined.seen ?? []) : null;
+    await client.query("RELEASE SAVEPOINT context_fresh_sources");
     checkActive();
     if (fresh) {
       diagnostics.fresh_status=fresh.status;

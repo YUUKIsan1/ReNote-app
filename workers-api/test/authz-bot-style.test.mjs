@@ -1683,7 +1683,7 @@ test("scoped search: browser excludes a memo moved to another project during loo
   assert.equal(pack.retry_after_seconds,undefined);
 });
 
-async function freshMaterial(t) {
+async function freshMaterial(t,{visibleIndex=false}={}) {
   const f=await semanticFixture(t);
   const {c,owner,env}=f;
   const projectId=await seedProject(c,owner.id,"講習会");
@@ -1696,13 +1696,103 @@ async function freshMaterial(t) {
     calls.push(text);
     return {data:text.map(s=>unitVector(s.includes("レンタル")?1:s.includes("貸出")?0.86:0.1))};
   };
-  env.VECTORIZE.query=async()=>({matches:[]});
-  env.VECTORIZE.getByIds=async()=>[];
+  if(!visibleIndex) {
+    env.VECTORIZE.query=async()=>({matches:[]});
+    env.VECTORIZE.getByIds=async()=>[];
+  }
   const web=()=>f.as(()=>queryBrowserContextPack(c,f.session,contextPackSchema.parse({
     scope:{task_id:task,project_id:projectId},query:instruction,include_style:false,
   }),false,env));
   return {...f,projectId,task,input,calls,web};
 }
+
+for(const count of [9,17]) {
+  test("fresh material: visible first batch of a pending "+count+"-paragraph memo still supplies the first paragraph", {skip:!READY},async t=>{
+    const {dispatchSavedContext}=await import("../src/context-index.ts");
+    const f=await freshMaterial(t,{visibleIndex:true});
+    const {c,owner,projectId,env,calls,input}=f;
+    const first="貸出料金は千円。";
+    const memo=await seedMemo(c,owner.id,{projectId,text:[first,...Array(count-1).fill("庭園")].join("\n")});
+    await f.as(()=>dispatchSavedContext(c,env,owner.id,"memo",[memo]));
+    await f.processTicket(f.tickets.shift());
+    assert.equal(f.vectors.size,8);
+    assert.deepEqual((await c.query("SELECT state,position FROM context_index_jobs WHERE kind='memo' AND source_id=$1",[memo])).rows,
+      [{state:"pending",position:8}]);
+    for(const read of [()=>f.read(input),f.web]) {
+      calls.length=0;
+      const pack=await read();
+      assert.equal(pack.items.find(i=>i.kind==="memo"&&i.id===memo)?.excerpt,first);
+      assert.equal(pack.retry_reason,count>16?"index_pending":undefined);
+      assert.equal(calls[1]?.length,Math.min(count,16));
+    }
+    assert.equal((await c.query("SELECT FROM context_request_sources WHERE request_id=$1 AND parent_kind='memo' AND parent_id=$2",
+      [input.bot_request_id,memo])).rowCount,1);
+    // Once ready, the same eight visible parts are usable without resending them.
+    const early=await env.VECTORIZE.query();
+    await f.drain();
+    env.VECTORIZE.query=async()=>early;
+    env.VECTORIZE.getByIds=async()=>[];
+    calls.length=0;
+    const ready=await f.web();
+    assert.equal(ready.items.find(i=>i.kind==="memo"&&i.id===memo)?.excerpt,first);
+    assert.equal(ready.retry_reason,undefined);
+    assert.equal(calls[1]?.length,count-8);
+  });
+}
+
+// Exercise a real PostgreSQL statement cancellation inside the caller's
+// transaction, without slowing down the ordinary searches or final recheck.
+function timeOutFreshRead(t,c,before) {
+  const query=c.query.bind(c);
+  t.mock.method(c,"query",async(sql,...args)=>{
+    if(typeof sql!=="string"||!sql.includes("j.revision=ANY($11::uuid[])"))return query(sql,...args);
+    await before();
+    await query("SET LOCAL statement_timeout='20ms'");
+    return query("SELECT pg_sleep(0.2)");
+  });
+}
+
+test("fresh material: optional SQL timeout keeps revalidated keyword matches and pending hints", {skip:!READY},async t=>{
+  const f=await freshMaterial(t);
+  const {c,owner,projectId,calls,input}=f;
+  const memo=await seedMemo(c,owner.id,{projectId,text:"レンタル 初版"});
+  await seedMemo(c,owner.id,{projectId,text:"貸出 未反映"});
+  const {client:editor}=await makeAuthzDb();
+  t.after(()=>editor.release());
+  let changes=0;
+  timeOutFreshRead(t,c,()=>editor.query("UPDATE memos SET memo_text=$2 WHERE id=$1",[memo,"レンタル 更新"+(++changes)]));
+  const info=t.mock.method(console,"info",()=>{});
+  const web=()=>f.as(()=>queryBrowserContextPack(c,f.session,contextPackSchema.parse(input),false,f.env));
+  for(const read of [web,()=>f.read(input)]) {
+    calls.length=0;
+    const pack=await read();
+    assert.deepEqual(pack.items.filter(i=>i.kind==="memo").map(i=>i.excerpt),["レンタル 更新"+changes]);
+    assert.equal(pack.retry_reason,"index_pending");
+    assert.equal(pack.retry_after_seconds,30);
+    assert.equal(calls.length,1);
+    assert.equal(JSON.parse(info.mock.calls.at(-1).arguments[0]).fresh_status,"source_timeout");
+    assert.doesNotMatch(JSON.stringify(info.mock.calls.at(-1).arguments),/レンタル|貸出|pg_sleep/);
+  }
+  assert.equal(changes,2);
+  assert.deepEqual((await c.query("SELECT parent_id::text FROM context_request_sources WHERE request_id=$1 AND parent_kind='memo'",
+    [input.bot_request_id])).rows,[{parent_id:memo}]);
+});
+
+test("fresh material: optional SQL timeout cannot bypass cancellation or revocation", {skip:!READY},async t=>{
+  const f=await freshMaterial(t);
+  const {c,owner,projectId,input}=f;
+  await seedMemo(c,owner.id,{projectId,text:"貸出 未反映"});
+  const {client:editor}=await makeAuthzDb();
+  t.after(()=>editor.release());
+  const controller=new AbortController();
+  timeOutFreshRead(t,c,()=>controller.signal.aborted
+    ? editor.query("UPDATE bot_connections SET revoked_at=now() WHERE id=$1",[f.token.connectionId])
+    : controller.abort());
+  const web=signal=>f.as(()=>queryBrowserContextPack(c,f.session,contextPackSchema.parse(input),false,f.env,signal));
+  await assert.rejects(web(controller.signal),{name:"AbortError"});
+  await assert.rejects(web(),{code:"target_unavailable"});
+  assert.equal((await c.query("SELECT FROM context_request_sources WHERE request_id=$1",[input.bot_request_id])).rowCount,0);
+});
 
 for(const state of ["pending","ready"]) {
   test("fresh material: "+state+" memo supplies paragraph nine and a short note on the first call", {skip:!READY},async t=>{
