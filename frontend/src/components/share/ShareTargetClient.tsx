@@ -170,7 +170,7 @@ export function ShareTargetClient() {
             <button type="button" className="action-primary min-h-11 w-full" disabled={Boolean(saving) || !memoText.trim()} aria-busy={saving === "memo"} onClick={() => void save("memo")}><ActionLabel busy={saving === "memo"} pendingText="保存中…">メモに保存</ActionLabel></button>
             <button type="button" className="action-primary min-h-11 w-full" disabled={Boolean(saving) || !taskTitle.trim()} aria-busy={saving === "task"} onClick={() => void save("task")}><ActionLabel busy={saving === "task"} pendingText="保存中…">タスクとして保存</ActionLabel></button>
           </div>
-          <button type="button" className="action-secondary min-h-11 w-full" disabled={Boolean(saving) || (!memoText && !taskTitle && !draft.memoText)} onClick={clearInput}>共有を取り消す</button>
+          <button type="button" className="action-danger min-h-11 w-full" disabled={Boolean(saving) || (!memoText && !taskTitle && !draft.memoText)} onClick={clearInput}>共有を取り消す</button>
         </div>}
       <p className="text-xs leading-6 text-text-muted">Android では、インストールした ReNote を共有メニューから選べます。iOS の共有メニューには表示されないため、この画面に貼り付けてください。</p>
     </section>
