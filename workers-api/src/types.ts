@@ -145,4 +145,6 @@ export interface BotSession {
   connectionId: string;
   scopes: BotScope[];
   expiresAt?: number;
+  /** Transaction-local schema hint, never a substitute for a visibility check. */
+  contextVisibility?: boolean;
 }

@@ -30,13 +30,15 @@ test('create scope keeps ordinary calls shared; an explicit create call chooses 
   const token={subject:session.subject,connectionId:crypto.randomUUID(),clientId:'fixture',providerGrantId:'grant',scopes,consentVersion:1,expiresAt:Date.now()/1000+600};
   for(const exclusive of [undefined,false,true]){
     const calls=[];const client={async query(sql){calls.push(sql);
-      if(sql.includes('SELECT u.id::text'))return {rows:[{id:'42'}]};
-      if(sql.includes('SELECT id::text, scopes FROM bot_connections'))return {rows:[{id:token.connectionId,scopes}]};
+      if(sql.includes('FROM bot_connections c'))return {rows:[{user_id:'42',scopes}]};
       return {rows:[]};
     }};
     await useBotConnection(client,token,scopes,async()=>{},exclusive===undefined?undefined:{exclusive});
     const account=calls.find(sql=>/pg_advisory_xact_lock(?:_shared)?\(hashtext\(/.test(sql));
-    assert.ok(account);assert.equal(account.includes('lock_shared('),exclusive!==true);
+    assert.ok(account);
+    assert.equal(account.includes('pg_advisory_xact_lock_shared(hashtext('),exclusive!==true);
+    assert.match(account,/hashtextextended[\s\S]*hashtext\([\s\S]*FROM storage/);
+    assert.equal(calls.length,4);
   }
 });
 
