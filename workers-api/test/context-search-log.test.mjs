@@ -93,7 +93,7 @@ function fakeDb({ installed = true, countsFail = false } = {}) {
   return { calls, async query(sql, params) {
     calls.push(sql);
     if (sql.includes("AS installed")) return { rows: [{ title: "秘密の題名", instruction: secretQuery, request_mode: null,
-      document_id: null, task_id: "7", source_version: "1", request_version: null, draft_versions: true, installed }] };
+      document_id: null, task_id: "7", project_id: "4", source_version: "1", request_version: null, draft_versions: true, installed }] };
     if (sql.includes("AS safe")) return { rows: [{ safe: true }] };
     if (sql.includes("a.source_version=$7")) return {rows:[{}]};
     if (sql.includes("SAVEPOINT")) return { rows: [] };
@@ -154,8 +154,32 @@ test("each context pack logs one content-free semantic search line and keeps key
   assert.equal(JSON.parse(missing.logs[0][0]).index_unindexed, null);
   const broken = await packWith(bindings(), { countsFail: true });
   assert.equal(JSON.parse(broken.logs[0][0]).index_not_ready, null);
-  assert.ok(broken.db.calls.includes("ROLLBACK TO SAVEPOINT context_search_log"));
+  assert.ok(broken.db.calls.includes("ROLLBACK TO SAVEPOINT context_optional"));
   assert.deepEqual(broken.pack.items.map(i => i.id), baseline.pack.items.map(i => i.id));
+});
+
+test("context counts run while embedding, after authorization and before ranking", async () => {
+  const db=fakeDb(), env=bindings(), query=db.query;
+  let finish;
+  const pending=new Promise(resolve=>{finish=resolve});
+  const order=[];
+  env.AI.run=async()=>{
+    order.push("embedding");
+    await pending;
+    return {data:[vector]};
+  };
+  db.query=async(sql,params)=>{
+    if (sql.includes("AS safe")) order.push("checked");
+    if (sql.includes("AS unindexed")) {
+      order.push("count");
+      finish();
+    }
+    if (sql.includes("AS match_rank")) order.push("rank");
+    return query(sql,params);
+  };
+  const {info}=await capture(()=>queryBotContextPack(db,actor,contextPackSchema.parse({scope:{task_id:"7"}}),false,env));
+  assert.deepEqual(order,["checked","embedding","count","rank"]);
+  assert.equal(info[0].semantic_status,"ok");
 });
 
 function ticketDb(steps) {

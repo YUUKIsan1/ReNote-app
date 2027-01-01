@@ -298,11 +298,7 @@ type IndexCounts = {not_ready: number; failed: number; stale_revision: number; u
 // Counts only. Sources follow the same visibility rules as indexing, and the
 // project is the one already resolved for this pack. Nothing here is returned.
 async function indexCounts(client: Client, owner: string, project: string): Promise<IndexCounts | null> {
-  let saved = false;
-  try {
-    await client.query("SAVEPOINT context_search_log");
-    saved = true;
-    const { rows } = await client.query(`WITH src AS (
+  const { rows } = await client.query(`WITH src AS (
         SELECT 'task' AS kind, s.id, s.xmin::text AS version FROM tasks s
           WHERE s.user_id=$1 AND s.project_id=$2::bigint AND public.context_task_visible(s.user_id,s.id)
         UNION ALL
@@ -319,13 +315,7 @@ async function indexCounts(client: Client, owner: string, project: string): Prom
         count(*) FILTER (WHERE j.state='ready' AND j.source_version IS DISTINCT FROM src.version)::int AS stale_revision,
         count(*) FILTER (WHERE j.source_id IS NULL)::int AS unindexed
       FROM src LEFT JOIN jobs j ON j.kind=src.kind AND j.source_id=src.id`, [owner, project]);
-    await client.query("RELEASE SAVEPOINT context_search_log");
-    return rows[0] as IndexCounts;
-  } catch {
-    // Diagnostics never fail the pack; undo only this statement.
-    if (saved) await client.query("ROLLBACK TO SAVEPOINT context_search_log").catch(() => {});
-    return null;
-  }
+  return rows[0] as IndexCounts;
 }
 
 type SearchLog = {
@@ -338,11 +328,9 @@ type SearchLog = {
   refresh_suggested?: boolean; retry_reason?: "index_pending" | "index_propagating";
 };
 
-async function logSemanticSearch(client: Client, owner: string, lookup: SemanticLookup,
-  hits: {reason?: string}[], pack: ReturnType<typeof buildContextPack>, project: string | null, diagnostics: SearchLog) {
+function logSemanticSearch(lookup: SemanticLookup, hits: {reason?: string}[],
+  pack: ReturnType<typeof buildContextPack>, index: IndexCounts | null, diagnostics: SearchLog) {
   try {
-    // Unassigned sources do not belong to a shared project.
-    const index = project != null && lookup.status !== "not_installed" ? await indexCounts(client, owner, project) : null;
     const delivered = [...pack.items, ...(pack.previous_draft ? [pack.previous_draft] : [])];
     console.info(JSON.stringify({
       event: "context_search",
@@ -365,16 +353,18 @@ async function logSemanticSearch(client: Client, owner: string, lookup: Semantic
 }
 
 async function readPack(client: Client, owner: string, subject: string, connection: string | null, input: Input,
-  style: boolean, env: ContextBindings, expiresAt?: number, signal?: AbortSignal) {
+  style: boolean, env: ContextBindings, expiresAt?: number, signal?: AbortSignal, hasVisibility = false) {
   const args = [owner, input.bot_request_id ?? null, subject, connection, input.scope?.task_id ?? null, input.scope?.project_id ?? null];
-  const first = await client.query(`SELECT left(title,200) AS title,instruction,request_mode,document_id::text,task_id::text,source_version,request_version,
+  const first = await client.query(`SELECT left(title,200) AS title,instruction,request_mode,document_id::text,task_id::text,project_id::text,source_version,request_version,
     to_regclass('public.context_unaccepted_drafts') IS NOT NULL AS draft_versions,
     to_regprocedure('public.context_document_visible(bigint,bigint)') IS NOT NULL AS installed
-    FROM (${anchor}) source`, args);
+    FROM (${anchor}) source
+    ${hasVisibility ? `WHERE (document_id IS NULL OR public.context_document_visible($1,document_id))
+      AND (task_id IS NULL OR public.context_task_visible($1,task_id))` : ""}`, args);
   const source = first.rows[0];
   if (!source || (expiresAt !== undefined && expiresAt*1000 <= Date.now()) || inspectReferenceLines(source.instruction ?? "").needsEdit) throw new BotRequestError("target_unavailable");
   const installed = source.installed === true;
-  if (installed) {
+  if (installed && !hasVisibility) {
     const ok = await client.query(`SELECT ($2::bigint IS NULL OR public.context_document_visible($1,$2))
       AND ($3::bigint IS NULL OR public.context_task_visible($1,$3)) AS safe`, [owner,source.document_id,source.task_id]);
     if (!ok.rows[0]?.safe) throw new BotRequestError("target_unavailable");
@@ -410,18 +400,88 @@ async function readPack(client: Client, owner: string, subject: string, connecti
     const refresh = room && (current.index_pending === true || current.refresh_suggested === true);
     const scopedIds: string[] = room && current.project_id && (result.saturated || current.refresh_suggested)
       ? current.scoped_ids ?? [] : [];
-    return {rows,current,pack,refresh,scopedIds};
+    return {rows,current,pack,refresh,scopedIds,hasOptionalHit: rows.some(row=>row.priority===5)};
   };
   checkActive();
   const probe = semanticProbe(env,owner,semantic);
-  let lookup: SemanticLookup = installed ? await probe()
-    : {status:"not_installed", matches:[], embedding_ms:null, vectorize_ms:null, vector_rows:null, matched_revisions:0};
+  // The counter and the optional source read share a savepoint. Only reads
+  // occur between them. The outer transaction releases it at commit/rollback.
+  async function countProject() {
+    if (!installed || !source.project_id) return null;
+    await client.query("SAVEPOINT context_optional");
+    try {
+      return await indexCounts(client,owner,source.project_id);
+    } catch {
+      await client.query("ROLLBACK TO SAVEPOINT context_optional");
+      return null;
+    }
+  }
+  // Overlap the external probe with counts, never two queries on one client.
+  const [initial,index] = await Promise.all([
+    installed ? probe() : {status:"not_installed" as const, matches:[], embedding_ms:null, vectorize_ms:null, vector_rows:null, matched_revisions:0},
+    countProject(),
+  ]);
+  checkActive();
+  let lookup: SemanticLookup = initial;
   let selection = await select(lookup);
-  let diagnostics: SearchLog = {};
-  if (selection.refresh || lookup.status === "vectorize_timeout") {
+  const diagnostics: SearchLog = {};
+  async function compareRecent(result: SemanticLookup, revisions: string[]) {
+    checkActive();
+    let sources;
+    try {
+      sources = await client.query(freshSources(source.draft_versions === true),
+        [...filters,source.source_version,source.request_version,revisions]);
+    } catch (error) {
+      checkActive();
+      if (!error || typeof error !== "object" || !("code" in error)
+        || (error.code !== "57014" && error.code !== "55P03")) throw error;
+      await client.query("ROLLBACK TO SAVEPOINT context_optional");
+      diagnostics.fresh_status="source_timeout";
+    }
+    checkActive();
+    const fresh = sources?.rows.length ? await probe.fresh(sources.rows,result.seen ?? []) : null;
+    checkActive();
+    if (fresh) {
+      diagnostics.fresh_status=fresh.status;
+      diagnostics.fresh_matches=fresh.matches.length;
+      diagnostics.fresh_ms=fresh.ms;
+    }
+    return fresh ?? undefined;
+  }
+
+  async function readScoped(scopedIds: string[]) {
+    checkActive();
+    const scoped = await probe(scopedIds);
+    checkActive();
+    diagnostics.scoped_requested=scopedIds.length;
+    diagnostics.scoped_found=scoped.seen?.length ?? 0;
+    diagnostics.scoped_matches=scoped.matched_revisions;
+    diagnostics.scoped_below_threshold=scoped.belowThreshold;
+    diagnostics.scoped_rejected=scoped.rejected;
+    diagnostics.scoped_status=scoped.status;
+    diagnostics.scoped_ms=scoped.vectorize_ms;
+    return scoped;
+  }
+
+  // Only accelerate a task with no competing optional hits. A later global
+  // probe can displace an existing weak hit, so preserve its ranking path.
+  const recent: string[] = selection.current.fresh_revisions ?? [];
+  const recentPart = (key: string) => recent.includes(key.split(":")[0]);
+  const compareFirst = !!connection && !!input.scope && !!selection.current.project_id
+    && selection.refresh && recent.length > 0 && !selection.hasOptionalHit
+    && (lookup.status === "ok" || lookup.status === "no_hits")
+    && !lookup.seen?.some(recentPart) && selection.scopedIds.every(recentPart);
+  // Prefer indexed parts to a new embedding. Re-read the exact source versions
+  // after that network call and revalidate all matches together before delivery.
+  let scoped = compareFirst && selection.scopedIds.length ? await readScoped(selection.scopedIds) : undefined;
+  let combined = scoped ? combineProbes(lookup,scoped) : lookup;
+  const early = compareFirst ? await compareRecent(combined,recent) : undefined;
+  if (compareFirst) selection = await select(combined,early);
+  const missed = compareFirst && !selection.hasOptionalHit;
+  if (missed || selection.refresh || lookup.status === "vectorize_timeout") {
     // Keep the grant transaction short. Reuse the embedding, never a previous
     // result set: the request, authorization and source version may have changed.
-    if (lookup.status !== "vectorize_timeout" && !selection.current.fresh_revisions?.length) {
+    if (!compareFirst && lookup.status !== "vectorize_timeout" && !selection.current.fresh_revisions?.length) {
       await new Promise(resolve=>setTimeout(resolve,300));
     }
     checkActive();
@@ -435,60 +495,24 @@ async function readPack(client: Client, owner: string, subject: string, connecti
     const firstLookup = lookup;
     const next = await probe();
     lookup = combineProbes(firstLookup,next);
-    selection = await select(lookup);
-    diagnostics = {initial_status:firstLookup.status,initial_vectorize_ms:firstLookup.vectorize_ms,
-      retry_status:next.status,retry_vectorize_ms:next.vectorize_ms};
+    combined = scoped ? combineProbes(lookup,scoped) : lookup;
+    selection = await select(combined,early);
+    Object.assign(diagnostics,{initial_status:firstLookup.status,initial_vectorize_ms:firstLookup.vectorize_ms,
+      retry_status:next.status,retry_vectorize_ms:next.vectorize_ms});
   }
-  // One scoped index read at most. Only re-use this call's query vector; never
-  // trust either the source IDs or excerpts from the pre-read snapshot.
-  let combined = lookup;
-  const {scopedIds} = selection;
-  if (scopedIds.length && (lookup.status==="ok" || lookup.status==="no_hits")) {
-    checkActive();
-    const scoped = await probe(scopedIds);
-    checkActive();
+  // Read scoped vectors at most once, including when the global retry fails.
+  if (!scoped && selection.scopedIds.length && (lookup.status==="ok" || lookup.status==="no_hits")) {
+    scoped = await readScoped(selection.scopedIds);
     combined = combineProbes(lookup,scoped);
-    selection = await select(combined);
-    diagnostics.scoped_requested=scopedIds.length;
-    diagnostics.scoped_found=scoped.seen?.length ?? 0;
-    diagnostics.scoped_matches=scoped.matched_revisions;
-    diagnostics.scoped_below_threshold=scoped.belowThreshold;
-    diagnostics.scoped_rejected=scoped.rejected;
-    diagnostics.scoped_status=scoped.status;
-    diagnostics.scoped_ms=scoped.vectorize_ms;
+    selection = await select(combined,early);
   }
   const revisions: string[] = selection.current.fresh_revisions ?? [];
-  if (selection.refresh && selection.current.project_id && revisions.length) {
-    checkActive();
-    // A timeout aborts the PostgreSQL transaction. Isolate only the optional
-    // read so the final authorization and delivery checks still run.
-    await client.query("SAVEPOINT context_fresh_sources");
-    checkActive();
-    let sources;
-    try {
-      sources = await client.query(freshSources(source.draft_versions === true),
-        [...filters,source.source_version,source.request_version,revisions]);
-    } catch (error) {
-      checkActive();
-      if (!error || typeof error !== "object" || !("code" in error)
-        || (error.code !== "57014" && error.code !== "55P03")) throw error;
-      await client.query("ROLLBACK TO SAVEPOINT context_fresh_sources");
-      diagnostics.fresh_status="source_timeout";
-    }
-    checkActive();
-    const fresh = sources?.rows.length ? await probe.fresh(sources.rows,combined.seen ?? []) : null;
-    await client.query("RELEASE SAVEPOINT context_fresh_sources");
-    checkActive();
-    if (fresh) {
-      diagnostics.fresh_status=fresh.status;
-      diagnostics.fresh_matches=fresh.matches.length;
-      diagnostics.fresh_ms=fresh.ms;
-    }
-    // Re-authorize even after a failed comparison or loss of all candidates.
-    selection = await select(combined,fresh ?? undefined);
+  if (!compareFirst && selection.refresh && selection.current.project_id && revisions.length) {
+    const fresh = await compareRecent(combined,revisions);
+    selection = await select(combined,fresh);
   }
   const {rows,current,pack,refresh} = selection;
-  if (diagnostics.retry_status || diagnostics.scoped_status) diagnostics.refresh_suggested=refresh;
+  if (compareFirst || diagnostics.retry_status || diagnostics.scoped_status) diagnostics.refresh_suggested=refresh;
   if (refresh) diagnostics.retry_reason=current.index_pending ? "index_pending" : "index_propagating";
   if (installed && current.request_id && current.operation === "create_document_draft") {
     // Record only what survived both budgets. Both callers hold the account
@@ -499,7 +523,7 @@ async function readPack(client: Client, owner: string, subject: string, connecti
       kind:s.kind==="draft" || s.kind==="style_note" ? "document" : s.kind,
     })));
   }
-  await logSemanticSearch(client, owner, lookup, rows.filter(r => r.id), pack, current.project_id, diagnostics);
+  logSemanticSearch(lookup, rows.filter(r => r.id), pack, index, diagnostics);
   return {
     ...pack,
     ...(refresh ? { retry_after_seconds: 30, retry_reason: diagnostics.retry_reason } : {}),
@@ -515,5 +539,5 @@ export function queryBrowserContextPack(client: Client, session: AuthenticatedSe
 export async function queryBotContextPack(client: Client, session: BotSession, input: Input, style: boolean, env: ContextBindings = {}, signal?: AbortSignal) {
   if (session.kind !== "bot" || !session.connectionId || !session.scopes.includes("context:read")
     || (input.bot_request_id && !session.scopes.includes("bot_requests:read"))) throw new AuthenticationError("Unauthorized");
-  return readPack(client, session.userId, session.subject, session.connectionId, contextPackSchema.parse(input), style, env, session.expiresAt, signal);
+  return readPack(client, session.userId, session.subject, session.connectionId, contextPackSchema.parse(input), style, env, session.expiresAt, signal, session.contextVisibility);
 }

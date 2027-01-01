@@ -30,29 +30,34 @@ export interface BotConnectionOptions { exclusive?: boolean }
 export async function useBotConnection<T>(client: Client, token: VerifiedBotToken, required: BotScope[],
   callback: (session: BotSession, client: Client) => Promise<T>, options: BotConnectionOptions = {}): Promise<T> {
   if (!validBotScopes(required) || !required.every(scope => token.scopes.includes(scope))) throw DENIED();
-  await client.query("BEGIN");
   try {
-    // Transaction-local limits also work through transaction-pooling Hyperdrive.
-    await client.query("SET LOCAL statement_timeout = '2000ms'; SET LOCAL lock_timeout = '2000ms'");
-    // Only an explicit create call serializes with browser writes. Reads and
-    // refresh stay shared even when the grant also contains create permission.
-    const userId = await accountContext(client, token.subject, options.exclusive !== true);
+    await client.query("BEGIN; SET LOCAL statement_timeout = '2000ms'; SET LOCAL lock_timeout = '2000ms'");
+    // Materialization orders the two locks as in accountContext. Keep the
+    // authorization SELECT separate so it sees withdrawals committed while waiting.
+    const accountLock = options.exclusive ? "pg_advisory_xact_lock" : "pg_advisory_xact_lock_shared";
+    await client.query(`WITH storage AS MATERIALIZED (
+        SELECT pg_advisory_xact_lock_shared(hashtextextended($1::text, 0))
+      )
+      SELECT ${accountLock}(hashtext($2::text)), set_config('renote.bot_subject',$3,true)
+      FROM storage`, [`storage-upload:${token.subject}`, `account:${token.subject}`, token.subject]);
     const connection = await client.query(
-      `SELECT id::text, scopes FROM bot_connections
-       WHERE id = $1::uuid AND user_id = $2::bigint AND supabase_subject = $3::uuid
-         AND client_id = $4 AND provider_grant_id = $5 AND consent_version = $6
-         AND revoked_at IS NULL AND expires_at > clock_timestamp()
-         AND to_timestamp($7) > clock_timestamp() AND scopes @> $8::text[] FOR SHARE`,
-      [token.connectionId, userId, token.subject, token.clientId, token.providerGrantId,
+      `SELECT c.user_id::text, c.scopes,
+         set_config('renote.bot_request_actor','bot',true), set_config('renote.bot_connection_id',c.id::text,true),
+         CASE WHEN 'context:read'=ANY($7::text[]) THEN
+           to_regprocedure('public.context_document_visible(bigint,bigint)') IS NOT NULL END AS context_visibility
+       FROM bot_connections c
+       WHERE c.user_id=(${ACTIVE_USER})::bigint AND c.supabase_subject=$1::uuid
+         AND c.id=$2::uuid AND c.client_id=$3 AND c.provider_grant_id=$4 AND c.consent_version=$5
+         AND c.revoked_at IS NULL AND c.expires_at > clock_timestamp()
+         AND to_timestamp($6) > clock_timestamp() AND c.scopes @> $7::text[] FOR SHARE OF c`,
+      [token.subject, token.connectionId, token.clientId, token.providerGrantId,
         token.consentVersion, token.expiresAt, required]);
-    if (!connection.rows[0]) throw DENIED();
-    // Actor is explicit. Unset is neither browser nor bot, and this does not alter stored scopes.
-    await client.query(
-      "SELECT set_config('renote.bot_request_actor','bot',true), set_config('renote.bot_connection_id',$1,true)",
-      [token.connectionId],
-    );
-    const scopes = token.scopes.filter(scope => connection.rows[0].scopes.includes(scope));
-    const result = await callback({ kind: "bot", userId, subject: token.subject, connectionId: token.connectionId, scopes, expiresAt: token.expiresAt }, client);
+    const grant = connection.rows[0];
+    if (!grant) throw DENIED();
+    const scopes = token.scopes.filter(scope => grant.scopes.includes(scope));
+    const result = await callback({ kind: "bot", userId: grant.user_id, subject: token.subject,
+      connectionId: token.connectionId, scopes, expiresAt: token.expiresAt,
+      contextVisibility: grant.context_visibility === true }, client);
     await client.query("COMMIT");
     return result;
   } catch (error) { await client.query("ROLLBACK"); throw error; }

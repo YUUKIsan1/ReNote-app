@@ -179,12 +179,12 @@ test("MCP rechecks the SQL connection on the same valid credential after revocat
     let taskReads = 0;
     const client = {
       async query(sql) {
-        if (sql.includes("SELECT u.id::text FROM users")) return { rows: [{ id: "42" }] };
-        if (sql.includes("SELECT id::text, scopes FROM bot_connections")) {
+        if (sql.includes("FROM bot_connections c")) {
+          assert.match(sql, /FROM users u/);
           assert.equal(events.at(-1).action, "request_received");
           connectionChecks++;
           assert.match(sql, /revoked_at IS NULL/);
-          return { rows: revoked ? [] : [{ id: connectionId, scopes: ["tasks:read"] }] };
+          return { rows: revoked ? [] : [{ user_id: "42", scopes: ["tasks:read"] }] };
         }
         if (sql.includes("FROM tasks t")) taskReads++;
         return { rows: [] };
