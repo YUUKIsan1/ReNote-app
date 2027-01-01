@@ -74,7 +74,7 @@ export function HomeNotices({
             >
               <span className="min-w-0 flex-1">
                 <span className="block text-sm font-medium text-text-primary">{visibleAnnouncement.title}</span>
-                <span className="mt-0.5 block text-xs leading-5 text-text-muted">{visibleAnnouncement.body}</span>
+                <span className="mt-0.5 block whitespace-pre-line text-xs leading-5 text-text-muted">{visibleAnnouncement.body}</span>
               </span>
               <ArrowRight aria-hidden className="h-4 w-4 shrink-0 text-text-muted transition-transform group-hover:translate-x-0.5 group-hover:text-brand" />
             </button>
