@@ -14,7 +14,7 @@ import { watchShareSession } from "@/lib/share/session"
 import { cleanShareText, readShareTarget, SHARE_LIMITS } from "@/lib/share/share-target"
 
 type Draft = ReturnType<typeof readShareTarget>
-type Result = { kind: "memo" | "task"; queued: boolean }
+type Result = { owner: string; kind: "memo" | "task"; queued: boolean }
 const field = "mt-2 min-h-11 w-full min-w-0 rounded-lg border border-border-default bg-primary px-3 py-3 text-base text-text-primary outline-none placeholder:text-text-muted focus-visible:border-brand focus-visible:ring-2 focus-visible:ring-brand/30"
 
 export function ShareTargetClient() {
@@ -28,12 +28,14 @@ export function ShareTargetClient() {
   const [result, setResult] = useState<Result | null>(null)
   const [error, setError] = useState<string | null>(null)
   const expires = useRef<number | null>(null)
+  const draftVersion = useRef(0)
   const inFlight = useRef(false)
   const completed = useRef(false)
   const liveOwner = useRef<string | null>(null)
   const alive = useRef(false)
 
   const clearInput = useCallback(() => {
+    draftVersion.current++
     discardShare()
     expires.current = null
     setDraft(readShareTarget(new URLSearchParams()))
@@ -45,6 +47,7 @@ export function ShareTargetClient() {
   const invalidate = useCallback(() => {
     clearInput()
     liveOwner.current = null
+    setResult(null)
     setAccountChanged(true)
   }, [clearInput])
 
@@ -100,6 +103,15 @@ export function ShareTargetClient() {
 
   async function save(kind: Result["kind"]) {
     if (!owner || accountChanged || inFlight.current || completed.current) return
+    const version = draftVersion.current
+    const isCurrentDraft = () => alive.current && draftVersion.current === version
+    // An empty auth notification suspends display, but does not undo a committed write.
+    const finish = (queued: boolean) => {
+      if (!isCurrentDraft()) return
+      completed.current = true
+      clearInput()
+      setResult({ owner, kind, queued })
+    }
     const deadline = expires.current
     const body = cleanShareText(memoText).slice(0, SHARE_LIMITS.memo)
     const title = cleanShareText(taskTitle).slice(0, SHARE_LIMITS.title)
@@ -109,7 +121,7 @@ export function ShareTargetClient() {
     setError(null)
     try {
       const current = await readFreshBrowserSessionUserId()
-      if (!alive.current || liveOwner.current !== owner) return
+      if (!isCurrentDraft() || liveOwner.current !== owner) return
       if (!current) {
         setOwner(null)
         liveOwner.current = null
@@ -132,12 +144,10 @@ export function ShareTargetClient() {
         const externalUrl = draft?.url ? draft.externalUrl : draft?.externalUrl ?? readShareTarget(new URLSearchParams({ text: body })).externalUrl
         await createTask({ title, source_memo_text: source, delegation_type: "other", time_budget_minutes: 30, ...(externalUrl ? { external_url: externalUrl } : {}) }, owner)
       }
-      completed.current = true
-      clearInput()
-      if (alive.current && liveOwner.current === owner) setResult({ kind, queued: false })
+      finish(false)
     } catch (cause) {
-      if (!alive.current || liveOwner.current !== owner) return
-      if (cause instanceof QueuedOfflineError) { completed.current = true; clearInput(); setResult({ kind, queued: true }) }
+      if (!isCurrentDraft()) return
+      if (cause instanceof QueuedOfflineError) finish(true)
       else if (cause instanceof ApiException && cause.error.code === "session_mismatch") invalidate()
       else setError("保存できませんでした。入力を残しています。接続を確認して、もう一度お試しください。")
     } finally {
@@ -158,7 +168,7 @@ export function ShareTargetClient() {
         : !owner || !draft || accountChanged ? <div className="space-y-4 rounded-lg border border-border-default bg-card p-4">
           <p role="alert" className="text-sm leading-6 text-text-secondary">{accountChanged ? "アカウントが変わりました。この画面を開き直してから保存してください。" : "ログインして、共有した内容を保存してください。"}</p>
           <Link className="action-primary min-h-11" href={loginHref}>ログインする</Link>
-        </div> : result ? <div className="space-y-4 rounded-lg border border-border-default bg-card p-4">
+        </div> : result?.owner === owner ? <div className="space-y-4 rounded-lg border border-border-default bg-card p-4">
           <p role="status" className="text-sm leading-6 text-text-primary">{result.queued ? "オフラインのため保存に回しました。オンライン復帰時に送信します。" : result.kind === "memo" ? "メモに保存しました。" : "タスクとして保存しました。"}</p>
           <Link className="action-primary min-h-11" href={result.kind === "memo" ? "/memos" : "/tasks"}>{result.kind === "memo" ? "メモ一覧へ" : "タスク一覧へ"}</Link>
           <p className="text-xs leading-5 text-text-muted">この画面は閉じてかまいません。続けて保存する場合は、新しい内容を共有してください。</p>

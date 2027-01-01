@@ -1,3 +1,4 @@
+import { IDBFactory } from "fake-indexeddb"
 import assert from "node:assert/strict"
 import { after, test } from "node:test"
 import { createRequire } from "node:module"
@@ -17,7 +18,7 @@ const mocks = {
   "@/lib/supabase/proxy": `export const updateSession=async()=>({user:globalThis.__share.owner?{}:null,response:{cookies:{getAll:()=>[]}}});`,
   "@serwist/turbopack": `export const withSerwist=config=>config;`,
 }
-await build({absWorkingDir:frontend,outfile:join(dir,"ui.cjs"),platform:"node",format:"cjs",bundle:true,logLevel:"silent",define:{"import.meta.url":JSON.stringify(new URL("../../../next.config.ts",import.meta.url).href)},stdin:{resolveDir:frontend,loader:"tsx",contents:`export{act,createElement,StrictMode}from'react';export{createRoot}from'react-dom/client';export{ShareShellWarmup}from'./src/components/pwa/ShareShellWarmup';export{ShareTargetClient}from'./src/components/share/ShareTargetClient';export{QueuedOfflineError}from'./src/lib/pwa/outbox';export{proxy}from'./src/proxy';export{NextRequest}from'next/server';export{default as manifest}from'./src/app/manifest';export{default as config}from'./next.config';`},plugins:[{name:"share-ui",setup(b){
+await build({absWorkingDir:frontend,outfile:join(dir,"ui.cjs"),platform:"node",format:"cjs",bundle:true,logLevel:"silent",define:{"import.meta.url":JSON.stringify(new URL("../../../next.config.ts",import.meta.url).href)},stdin:{resolveDir:frontend,loader:"tsx",contents:`export{act,createElement,StrictMode}from'react';export{createRoot}from'react-dom/client';export{ShareShellWarmup}from'./src/components/pwa/ShareShellWarmup';export{ShareTargetClient}from'./src/components/share/ShareTargetClient';export{QueuedOfflineError,sendOrQueue,enqueueOutbox,listOutbox}from'./src/lib/pwa/outbox';export{proxy}from'./src/proxy';export{NextRequest}from'next/server';export{default as manifest}from'./src/app/manifest';export{default as config}from'./next.config';`},plugins:[{name:"share-ui",setup(b){
   b.onResolve({filter:/^(?:react|react-dom|next\/server)(?:\/.*)?$/},a=>({path:req.resolve(a.path),external:true}))
   b.onResolve({filter:/.*/},a=>Object.hasOwn(mocks,a.path)?{path:a.path,namespace:"mock"}:undefined)
   b.onLoad({filter:/.*/,namespace:"mock"},a=>({contents:mocks[a.path],loader:"tsx",resolveDir:frontend}))
@@ -26,7 +27,7 @@ const win = new Window({url:"https://app.example/share"})
 for(const name of ["document","navigator","HTMLElement","HTMLInputElement","Element","Node","Event","MouseEvent"]) Object.defineProperty(globalThis,name,{configurable:true,value:win[name]})
 Object.defineProperty(globalThis,"window",{configurable:true,value:win})
 globalThis.IS_REACT_ACT_ENVIRONMENT=true
-const {act,createElement,StrictMode,createRoot,ShareShellWarmup,ShareTargetClient,QueuedOfflineError,proxy,NextRequest,manifest,config}=req(join(dir,"ui.cjs"))
+const {act,createElement,StrictMode,createRoot,ShareShellWarmup,ShareTargetClient,QueuedOfflineError,sendOrQueue,enqueueOutbox,listOutbox,proxy,NextRequest,manifest,config}=req(join(dir,"ui.cjs"))
 after(()=>{stop();win.happyDOM.close();rmSync(dir,{recursive:true,force:true})})
 async function fixture(t,options={}){
   const search=options.search??new URLSearchParams({title:"記事を読む",text:"確認する本文",url:"https://example.com/read"}).toString()
@@ -278,3 +279,77 @@ test("warmup does not publish a stale owner over another tab's account switch", 
   await act(async () => check.resolve("owner-a"))
   assert.equal(win.localStorage.getItem(key), "owner-b")
 })
+
+for (const [kind, label, path] of [["memo", "メモに保存", "/memos"], ["task", "タスクとして保存", "/tasks"]]) {
+  for (const mode of ["online", "offline", "network-error"]) {
+    for (const first of ["save", "session"]) {
+      test(`${kind} ${mode}: ${first} finishes first during account recheck`, async t => {
+        const f = await fixture(t)
+        const session = Promise.withResolvers()
+        const save = Promise.withResolvers()
+        const queued = mode !== "online"
+        // Exercise the real outbox with an isolated database and deterministic I/O.
+        globalThis.indexedDB = new IDBFactory()
+        t.after(() => { delete globalThis.indexedDB })
+        let write
+        f.s.save = (type, input, owner) => {
+          f.s.writes.push({ type, owner })
+          write = sendOrQueue({ method: "POST", path: "/api/v1" + path, body: JSON.stringify(input) },
+            async () => {
+              await save.promise
+              if (mode === "network-error") throw Error("Failed to fetch")
+              return { id: "1" }
+            }, {
+              readUserId: async () => owner,
+              isOffline: () => mode === "offline",
+              enqueue: async (id, item) => { await save.promise; await enqueueOutbox(id, item) },
+            })
+          return write
+        }
+        await f.click(label)
+        assert.deepEqual(f.s.writes, [{ type: kind, owner: "owner-a" }])
+        f.s.owner = session.promise
+        await authEvent(f, "INITIAL_SESSION")
+        const finishSave = () => act(async () => {
+          save.resolve()
+          if (queued) await assert.rejects(write, QueuedOfflineError)
+          else await write
+        })
+        const resume = () => act(async () => session.resolve("owner-a"))
+        if (first === "save") {
+          await finishSave()
+          assert.equal(f.container.querySelectorAll("textarea, button, a").length, 0)
+          assert.equal(win.sessionStorage.getItem("renote.share.pending"), null)
+          await resume()
+        } else {
+          await resume()
+          assert.ok(f.container.querySelector("textarea")?.disabled)
+          await finishSave()
+        }
+        assert.equal(win.sessionStorage.getItem("renote.share.pending"), null)
+        assert.equal(f.container.querySelectorAll("textarea, input, button").length, 0)
+        assert.match(f.container.textContent, queued ? /オンライン復帰時に送信/ : /保存しました/)
+        assert.ok(f.container.querySelector(`a[href="${path}"]`))
+        assert.equal(f.s.writes.length, 1)
+        assert.equal((await listOutbox("owner-a")).length, queued ? 1 : 0)
+        await authEvent(f, "SIGNED_IN", "owner-b")
+        assert.equal(f.container.querySelector(`a[href="${path}"]`), null)
+        assert.doesNotMatch(f.container.textContent, /保存しました|オンライン復帰時に送信/)
+      })
+    }
+  }
+}
+
+for (const event of ["SIGNED_OUT", "SIGNED_IN"]) {
+  test("late save cannot erase the next handoff after " + event, async t => {
+    const save = Promise.withResolvers()
+    const f = await fixture(t, { pending: save.promise })
+    await f.click("メモに保存")
+    await authEvent(f, event, event === "SIGNED_IN" ? "owner-b" : null)
+    const next = JSON.stringify({ owner: "owner-b", body: "text=next", expires: Date.now() + 60000 })
+    win.sessionStorage.setItem("renote.share.pending", next)
+    await act(async () => save.resolve())
+    assert.equal(win.sessionStorage.getItem("renote.share.pending"), next)
+    assert.equal(f.container.querySelector('a[href="/memos"], textarea'), null)
+  })
+}
