@@ -372,6 +372,18 @@ test("semantic outbox is atomic, private, and retires derived drafts and withdra
   assert.equal((await jobs()).filter(j=>j.action==="index").length,0);
 });
 
+const unitVector=score=>[score,Math.sqrt(1-score*score),...Array(1022).fill(0)];
+
+// Keep the retry contracts under an unavailable direct comparison. The
+// query embedding must still succeed, and ordinary indexing is unaffected.
+function queryOnly(env) {
+  let runs=0;
+  return {...env,AI:{run:async(...args)=>{
+    if (++runs>1) throw Error("comparison unavailable");
+    return env.AI.run(...args);
+  }}};
+}
+
 async function semanticFixture(t,{legacy=false,revisions=false}={}) {
   const f = await contextFixture(t,true), { c,owner,project } = f;
   const { dispatchContext, processContextTicket, backfillContext } = await import("../src/context-index.ts");
@@ -386,7 +398,7 @@ async function semanticFixture(t,{legacy=false,revisions=false}={}) {
     CONTEXT_SEMANTIC_ENABLED:"true", CONTEXT_QUEUE:{send:async work => tickets.push(work)},
     AI:{run:async (_, {text}) => {
       inputs.push(...text);
-      return {data:text.map(s => Array(1024).fill(s.includes("宿泊") ? 0.97 : 0.1))};
+      return {data:text.map(s => unitVector(s==="旅費" ? 1 : s.includes("宿泊") ? 0.97 : 0.1))};
     }},
     VECTORIZE:{
       getByIds:async ids => ids.flatMap(id=>vectors.has(id) ? [vectors.get(id)] : []),
@@ -469,7 +481,8 @@ test("semantic hits use current authorized paragraphs and fall back to keywords 
   assert.ok(result.items.some(i=>i.id===ref && i.kind==="document"));
   assert.doesNotMatch(JSON.stringify(result),/範囲外|他人の題名/);
   await c.query("UPDATE documents SET excerpt='宿泊 更新後の別版' WHERE id=$1",[doc]);
-  assert.ok(!(await read()).items.some(i=>i.kind==="document" && i.id===doc));
+  const current=(await read()).items.filter(i=>i.kind==="document" && i.id===doc);
+  assert.deepEqual(current.map(i=>i.excerpt),["宿泊 更新後の別版"]);
   await f.drain();
   const search=env.VECTORIZE.query;
   const {client:editor}=await makeAuthzDb();
@@ -1174,7 +1187,7 @@ test("automatic context keeps the best eligible weak paraphrase without single-c
   await seedMemo(c,owner.id,{projectId:project,text:"領収証は経理へ"});
   await seedMemo(c,owner.id,{projectId:project,text:"精算の期限"});
   const scores=new Map([["検索対象外",0.99],["製本体験",0.47],["会場案内",0.49],["領収証は経理へ",0.57]]);
-  env.AI.run=async (_, {text})=>({data:text.map(s=>Array(1024).fill(scores.get(s)??0.1))});
+  env.AI.run=async (_, {text})=>({data:text.map(s=>unitVector(scores.get(s)??0.1))});
   await f.drain();
   const req=await f.create(f.task,{instruction:"ホテル代の精算、レシートの送り先"});
   const input={bot_request_id:req.id};
@@ -1276,7 +1289,7 @@ test("first search: only undelivered eligible material prompts a retry until sea
   await f.drain();
   const request=await f.create(task,{instruction:"ホテル代の上限"});
   const input={bot_request_id:request.id};
-  const web=()=>f.as(()=>queryBrowserContextPack(c,f.session,contextPackSchema.parse(input),true,env));
+  const web=()=>f.as(()=>queryBrowserContextPack(c,f.session,contextPackSchema.parse(input),true,queryOnly(env)));
   const lookup=env.VECTORIZE.query;
   const previous=await lookup();
   const outside=await seedProject(c,owner.id,"outside");
@@ -1284,7 +1297,7 @@ test("first search: only undelivered eligible material prompts a retry until sea
   await seedTask(c,owner.id,{projectId:project,title:"別タスク"});
   assert.equal((await f.read(input)).retry_after_seconds,undefined);
   const memo=await seedMemo(c,owner.id,{projectId:project,text:"宿泊は一泊8300円まで"});
-  const pending=await f.read(input);
+  const pending=await f.read(input,queryOnly(f.env));
   assert.equal(pending.retry_after_seconds,30);
   assert.equal(pending.retry_reason,"index_pending");
   assert.equal(pending.items.some(i=>i.kind==="memo"),false);
@@ -1329,7 +1342,7 @@ test("first search: an empty probe and failed retry recheck pending material aft
       memo_text_ciphertext='hidden',protection_label='private',protection_key_version=1,protected_at=now() WHERE id=$1`,[memo]);
     throw Error("unavailable");
   };
-  const pending=await f.read(input);
+  const pending=await f.read(input,queryOnly(f.env));
   assert.equal(probes,2);
   assert.equal(pending.retry_after_seconds,30);
   assert.equal(JSON.parse(info.mock.calls.at(-1).arguments[0]).retry_status,"vectorize_error");
@@ -1357,7 +1370,7 @@ test("first search: a match in an early batch leaves room for the final batch of
   assert.equal(ready.items.find(i=>i.kind==="memo")?.excerpt,amount);
   assert.equal(ready.retry_after_seconds,undefined);
   f.env.VECTORIZE.getByIds=async()=>[]; // the last batch is still propagating
-  const partial=await f.read(input);
+  const partial=await f.read(input,queryOnly(f.env));
   assert.equal(probes,4);
   assert.equal(partial.items.find(i=>i.kind==="memo")?.excerpt,"前置き");
   assert.equal(partial.retry_after_seconds,30);
@@ -1472,7 +1485,7 @@ test("first search: a provisional low hit can be displaced, but does not disappe
   const input={scope:{task_id:f.task},limit:2,query:"ホテル"};
   let attempts=0;
   f.env.VECTORIZE.query=async()=>({matches:++attempts===1?previous:[]});
-  const initial=await f.read(input);
+  const initial=await f.read(input,queryOnly(f.env));
   assert.equal(initial.retry_after_seconds,30);
   assert.equal(attempts,2);
   assert.ok(initial.items.some(i=>i.kind==="memo"&&i.id===old));
@@ -1524,7 +1537,6 @@ for (const target of ["account","storage"]) {
   });
 }
 
-const unitVector=score=>[score,Math.sqrt(1-score*score),...Array(1022).fill(0)];
 async function crowdedProject(t) {
   const f=await semanticFixture(t);
   const {c,owner,env}=f;
@@ -1544,10 +1556,10 @@ async function crowdedProject(t) {
   const outside=await rev(noise), revision=await rev(memo);
   env.VECTORIZE.query=async()=>({matches:Array.from({length:64},(_,i)=>({id:outside+":"+i,score:0.96}))});
   f.inputs.length=0;
-  env.AI.run=async(_,{text})=>{f.inputs.push(...text);return {data:[unitVector(1)]}};
+  env.AI.run=async(_,{text})=>{f.inputs.push(...text);return {data:text.map(s=>unitVector(s===answer?0.83:s==="連絡事項"?0.1:1))}};
   const request=await f.create(task,{instruction});
   const input={bot_request_id:request.id,include_style:false};
-  const web=()=>f.as(()=>queryBrowserContextPack(c,f.session,contextPackSchema.parse(input),true,env));
+  const web=(options=env)=>f.as(()=>queryBrowserContextPack(c,f.session,contextPackSchema.parse(input),true,options));
   return {...f,memo,answer,instruction,revision,input,web,projectId};
 }
 
@@ -1584,11 +1596,11 @@ test("scoped search: distinguish visibility delay beyond 90s from weak scores an
   await c.query("UPDATE context_index_jobs SET next_at=now()-interval '110 seconds' WHERE revision=$1",[revision]);
   const fetch=env.VECTORIZE.getByIds;
   env.VECTORIZE.getByIds=async()=>[];
-  const waiting=await f.read(input);
+  const waiting=await f.read(input,queryOnly(env));
   assert.equal(waiting.retry_reason,"index_propagating");
   assert.equal(waiting.retry_after_seconds,30);
   env.VECTORIZE.getByIds=async()=>{throw Error("private")};
-  const fallback=await f.web();
+  const fallback=await f.web(queryOnly(env));
   assert.equal(fallback.retry_reason,"index_propagating");
   assert.deepEqual(fallback.items.map(i=>i.kind),["task"]);
   env.VECTORIZE.getByIds=async ids=>(await fetch(ids)).map(row=>({...row,values:unitVector(0.44)}));
@@ -1639,13 +1651,13 @@ test("scoped search: a short memo passes from save to a deferred ticket, propaga
   const req=await f.create(task,{request_mode:"overnight",overnight_note:"レンタル料はいくら？"});
   const input={bot_request_id:req.id,include_style:false};
   f.inputs.length=0;
-  assert.equal((await f.read(input)).retry_reason,"index_pending");
+  assert.equal((await f.read(input,queryOnly(env))).retry_reason,"index_pending");
   assert.deepEqual(f.inputs,["レンタル料はいくら？\nイベント"]);
   await f.processTicket(f.tickets.shift());
   const fetch=env.VECTORIZE.getByIds;
   env.VECTORIZE.query=async()=>({matches:[]});
   env.VECTORIZE.getByIds=async()=>[];
-  assert.equal((await f.read(input)).retry_reason,"index_propagating");
+  assert.equal((await f.read(input,queryOnly(env))).retry_reason,"index_propagating");
   env.VECTORIZE.getByIds=fetch;
   const delivered=await f.read(input);
   assert.equal(delivered.retry_reason,undefined);
@@ -1669,4 +1681,167 @@ test("scoped search: browser excludes a memo moved to another project during loo
   assert.equal(calls,1);
   assert.deepEqual(pack.items.map(i=>i.kind),["task"]);
   assert.equal(pack.retry_after_seconds,undefined);
+});
+
+async function freshMaterial(t) {
+  const f=await semanticFixture(t);
+  const {c,owner,env}=f;
+  const projectId=await seedProject(c,owner.id,"講習会");
+  const task=await seedTask(c,owner.id,{projectId,title:"会場の準備"});
+  const instruction="道具のレンタル料と支払い場所は？";
+  const request=await f.create(task,{instruction});
+  const input={bot_request_id:request.id,include_style:false};
+  const calls=[];
+  env.AI.run=async(_,{text})=>{
+    calls.push(text);
+    return {data:text.map(s=>unitVector(s.includes("レンタル")?1:s.includes("貸出")?0.86:0.1))};
+  };
+  env.VECTORIZE.query=async()=>({matches:[]});
+  env.VECTORIZE.getByIds=async()=>[];
+  const web=()=>f.as(()=>queryBrowserContextPack(c,f.session,contextPackSchema.parse({
+    scope:{task_id:task,project_id:projectId},query:instruction,include_style:false,
+  }),false,env));
+  return {...f,projectId,task,input,calls,web};
+}
+
+for(const state of ["pending","ready"]) {
+  test("fresh material: "+state+" memo supplies paragraph nine and a short note on the first call", {skip:!READY},async t=>{
+    const f=await freshMaterial(t);
+    const {c,owner,projectId,input,calls}=f;
+    const ninth="貸出料金は千円。現金は受付へ。",short="貸出窓口は西棟。";
+    const memo=await seedMemo(c,owner.id,{projectId,text:[...Array(8).fill("🌲 庭園"),ninth].join("\r\n")});
+    await seedMemo(c,owner.id,{projectId,text:short});
+    await seedMemo(c,owner.id,{projectId,text:"青い花と小さな庭"});
+    if(state==="ready")await f.drain();
+    calls.length=0;
+    const info=t.mock.method(console,"info",()=>{});
+    const before=await c.query("SELECT revision,state,attempts,position FROM context_index_jobs WHERE kind='memo' AND source_id=$1",[memo]);
+    assert.equal(before.rows[0].state,state);
+    const pack=await f.read(input);
+    assert.deepEqual(pack.items.filter(i=>i.kind==="memo").map(i=>i.excerpt).sort(),[ninth,short].sort());
+    assert.equal(pack.retry_after_seconds,undefined);
+    assert.equal(calls.flat().filter(s=>s.includes("レンタル")).length,1);
+    assert.equal(calls.flat().filter(s=>s===ninth).length,1);
+    const log=JSON.parse(info.mock.calls.at(-1).arguments[0]);
+    assert.equal(log.fresh_matches,2);
+    assert.equal(log.refresh_suggested,false);
+    assert.doesNotMatch(JSON.stringify(log),new RegExp("貸出|庭園|レンタル|"+before.rows[0].revision));
+    const web=await f.web();
+    assert.ok(web.items.some(i=>i.kind==="memo"&&i.id===memo&&i.excerpt===ninth&&i.reason==="意味の近さ"));
+    assert.equal(web.retry_reason,undefined);
+    assert.equal((await c.query("SELECT count(*)::int n FROM context_request_sources WHERE request_id=$1 AND parent_kind='memo'",[input.bot_request_id])).rows[0].n,2);
+    assert.deepEqual((await c.query("SELECT revision,state,attempts,position FROM context_index_jobs WHERE kind='memo' AND source_id=$1",[memo])).rows,before.rows);
+  });
+}
+
+test("fresh material: latest page only, with project, protection, style and budget boundaries before embedding", {skip:!READY},async t=>{
+  const f=await freshMaterial(t);
+  const {c,owner,projectId,input,env,calls}=f;
+  const page=await seedDocument(c,owner.id,{projectId,title:"備品"});
+  await c.query("UPDATE documents SET excerpt='貸出 旧版' WHERE id=$1",[page]);
+  await f.drain();
+  calls.length=0;
+  await c.query("UPDATE documents SET excerpt=$2,updated_at=now() WHERE id=$1",[page,"📝 はじめに\n貸出 新版"]);
+  await seedMemo(c,owner.id,{projectId:f.project,text:"貸出 別の企画"});
+  await seedMemo(c,f.other.id,{text:"貸出 別の利用者"});
+  const hidden=await seedDocument(c,owner.id,{projectId,title:"貸出 非公開"});
+  await c.query("UPDATE documents SET protection_enabled=true,excerpt='',excerpt_ciphertext='SECRET',protection_key_version=1,protected_at=now() WHERE id=$1",[hidden]);
+  const locked=await seedMemo(c,owner.id,{projectId,text:"貸出 秘密"});
+  await c.query("UPDATE memos SET protection_enabled=true,memo_text='',memo_text_ciphertext=$2,protection_label=$3,protection_key_version=1,protected_at=now() WHERE id=$1",[locked,"SECRET","秘密"]);
+  const old=await seedMemo(c,owner.id,{projectId,text:"貸出 過去"});
+  await c.query("UPDATE memos SET updated_at=now()-interval '2 days' WHERE id=$1",[old]);
+  const style=await seedDocument(c,owner.id,{projectId,title:"貸出 文体"});
+  await c.query("INSERT INTO bot_style_settings(user_id,style_document_id) VALUES($1,$2) ON CONFLICT(user_id) DO UPDATE SET style_document_id=$2",[owner.id,style]);
+  await f.read(input,{...env,CONTEXT_SEMANTIC_ENABLED:"owner:"+f.other.id});
+  assert.equal(calls.length,0);
+  await f.read({...input,limit:1});
+  assert.equal(calls.flat().length,1);
+  const pack=await f.read(input);
+  assert.equal(pack.items.find(i=>i.kind==="document"&&i.id===page)?.excerpt,"貸出 新版");
+  assert.doesNotMatch(JSON.stringify([calls,pack]),/旧版|別の|非公開|SECRET|秘密|過去|文体/);
+});
+
+test("fresh material: a change while comparing cannot deliver the previous version or register its receipt", {skip:!READY},async t=>{
+  const f=await freshMaterial(t);
+  const {c,owner,projectId,env,input}=f;
+  const memo=await seedMemo(c,owner.id,{projectId,text:"貸出 一時版"});
+  const {client:editor}=await makeAuthzDb();
+  t.after(()=>editor.release());
+  const run=env.AI.run;
+  let changes=0;
+  env.AI.run=async(model,args)=>{
+    if(args.text.includes("貸出 一時版")){
+      changes++;
+      await editor.query("UPDATE memos SET memo_text='新しい内容' WHERE id=$1",[memo]);
+    }
+    return run(model,args);
+  };
+  const pack=await f.read(input);
+  assert.equal(changes,1);
+  assert.equal(pack.items.some(i=>i.kind==="memo"),false);
+  assert.equal(pack.retry_reason,"index_pending");
+  assert.equal((await c.query("SELECT FROM context_request_sources WHERE request_id=$1 AND parent_kind='memo'",[input.bot_request_id])).rowCount,0);
+});
+
+test("fresh material: failed index reads still use a single query embedding and exclude weak notes", {skip:!READY},async t=>{
+  const f=await freshMaterial(t);
+  await seedMemo(f.c,f.owner.id,{projectId:f.projectId,text:"貸出 受付"});
+  await seedMemo(f.c,f.owner.id,{projectId:f.projectId,text:"庭の花"});
+  f.env.VECTORIZE.query=async()=>{throw Error("private")};
+  const pack=await f.read(f.input);
+  assert.deepEqual(pack.items.filter(i=>i.kind==="memo").map(i=>i.excerpt),["貸出 受付"]);
+  assert.equal(pack.retry_reason,undefined);
+  assert.equal(f.calls.length,2);
+});
+
+test("fresh material: a bounded comparison retains the wait for unchecked paragraphs and documents", {skip:!READY},async t=>{
+  const f=await freshMaterial(t);
+  for(let i=0;i<5;i++)await seedMemo(f.c,f.owner.id,{projectId:f.projectId,text:Array(20).fill("貸出 "+i).join("\n")});
+  const pack=await f.read(f.input);
+  assert.equal(f.calls.length,2);
+  assert.equal(f.calls[1].length,16);
+  assert.equal(new Set(f.calls[1]).size,4);
+  assert.equal(pack.retry_reason,"index_pending");
+  assert.equal(pack.items.filter(i=>i.kind==="memo").length,4);
+});
+
+test("fresh material: protection or revocation during comparison invalidates the result", {skip:!READY},async t=>{
+  const f=await freshMaterial(t);
+  const {client:editor}=await makeAuthzDb();
+  t.after(()=>editor.release());
+  const {env,input,owner,c,projectId}=f;
+  const memo=await seedMemo(c,owner.id,{projectId,text:"貸出 保護前"});
+  const run=env.AI.run;
+  let comparisons=0;
+  env.AI.run=async(model,args)=>{
+    if(args.text.includes("貸出 保護前")){
+      comparisons++;
+      await editor.query("UPDATE memos SET protection_enabled=true,memo_text='',memo_text_ciphertext='hidden',protection_label='秘密',protection_key_version=1,protected_at=now() WHERE id=$1",[memo]);
+    }
+    if(args.text.includes("貸出 失効前")){
+      comparisons++;
+      await editor.query("UPDATE bot_connections SET revoked_at=now() WHERE id=$1",[f.token.connectionId]);
+    }
+    return run(model,args);
+  };
+  const pack=await f.web();
+  assert.equal(pack.items.some(i=>i.kind==="memo"),false);
+  assert.equal(pack.retry_reason,undefined);
+  await seedMemo(c,owner.id,{projectId,text:"貸出 失効前"});
+  await assert.rejects(f.as(()=>queryBrowserContextPack(c,f.session,contextPackSchema.parse(input),false,env)),{code:"target_unavailable"});
+  assert.equal(comparisons,2);
+});
+
+test("fresh material: exhausted comparison time preserves keyword results and retry with no private logs", {skip:!READY},async t=>{
+  const f=await freshMaterial(t);
+  const info=t.mock.method(console,"info",()=>{});
+  await seedMemo(f.c,f.owner.id,{projectId:f.projectId,text:"貸出 未反映"});
+  await seedMemo(f.c,f.owner.id,{projectId:f.projectId,text:"レンタル 条件"});
+  const run=f.env.AI.run;
+  f.env.AI.run=async(model,args)=>args.text.includes("貸出 未反映")?new Promise(()=>{}):run(model,args);
+  const pack=await f.read(f.input);
+  assert.deepEqual(pack.items.filter(i=>i.kind==="memo").map(i=>i.excerpt),["レンタル 条件"]);
+  assert.equal(pack.retry_reason,"index_pending");
+  assert.equal(JSON.parse(info.mock.calls.at(-1).arguments[0]).fresh_status,"embedding_timeout");
+  assert.doesNotMatch(JSON.stringify(info.mock.calls.map(call=>call.arguments)),/貸出|レンタル/);
 });

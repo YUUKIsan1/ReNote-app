@@ -5,6 +5,9 @@ const DIMENSIONS = 1024;
 const MIN_SCORE = 0.45;
 export const TOP_K = 64;
 export const INDEX_BATCH_SIZE = 8;
+const PART_CHARS = 640;
+const FRESH_PARTS = 16;
+export const FRESH_BODY_CHARS = PART_CHARS * FRESH_PARTS;
 export type Match = {revision: string; part: number; score: number};
 export type ContextBindings = Pick<Env,"CONTEXT_SEMANTIC_ENABLED"|"VECTORIZE"|"AI"|"CONTEXT_QUEUE">;
 // One atomic flag: dropping a separate owner setting must never turn a pilot into global indexing.
@@ -29,14 +32,14 @@ export const namespace = (owner: string) => "owner-" + owner;
 // Store only code-point offsets alongside the revision in PostgreSQL. The title
 // has its own vector. Neither fragments nor metadata are copied into Vectorize.
 export function* paragraphs(title: string | null, body: string) {
-  if (title?.trim()) yield {text: Array.from(title.trim()).slice(0,640).join(""), start:0, length:0};
+  if (title?.trim()) yield {text: Array.from(title.trim()).slice(0,PART_CHARS).join(""), start:0, length:0};
   let offset = 1; // PostgreSQL substr() starts at 1
   for (const line of body.split("\n")) {
     const text = line.trim();
     const chars = Array.from(text);
     const start = offset + line.length - line.trimStart().length;
-    for (let i = 0; i < chars.length; i += 640) {
-      const slice = chars.slice(i, i+640);
+    for (let i = 0; i < chars.length; i += PART_CHARS) {
+      const slice = chars.slice(i, i+PART_CHARS);
       yield {text:slice.join(""), start:start+i, length:slice.length};
     }
     offset += chars.length + line.length - text.length + 1;
@@ -96,7 +99,7 @@ const timedOut = (error: unknown) => error instanceof Error && error.message ===
 export function semanticProbe(env: ContextBindings, owner: string, query: string) {
   let vector: number[] | undefined;
   let embeddingMs: number | null = null;
-  return async (ids?: string[]): Promise<SemanticLookup> => {
+  const probe = async (ids?: string[]): Promise<SemanticLookup> => {
     const result: SemanticLookup = {status:"not_configured", matches:[], embedding_ms:null, vectorize_ms:null,
       vector_rows:null, matched_revisions:0};
     if (indexingScope(env) === null) return result;
@@ -113,6 +116,12 @@ export function semanticProbe(env: ContextBindings, owner: string, query: string
     }
     return queryVector(env,owner,vector,{...result,embedding_ms:embeddingMs},ids);
   };
+  return Object.assign(probe, {
+    fresh(sources: FreshSource[], seen: string[]) {
+      if (!vector || !enabled(env,owner)) return null;
+      return compareFresh(env.AI!,vector,sources,seen);
+    },
+  });
 }
 
 export function lookupSimilar(env: ContextBindings, owner: string, query: string) {
@@ -136,26 +145,74 @@ export function combineProbes(first: SemanticLookup, next: SemanticLookup): Sema
     seen:[...new Set([...(first.seen ?? []),...(next.seen ?? [])])]};
 }
 
+function cosine(query: number[], v: number[] | Float32Array | Float64Array) {
+  if (v.length !== DIMENSIONS) return NaN;
+  let dot=0, norm=0, queryNorm=0;
+  for (let i=0; i<DIMENSIONS; i++) {
+    if (!Number.isFinite(v[i])) return NaN;
+    dot+=v[i]*query[i];
+    norm+=v[i]*v[i];
+    queryNorm+=query[i]*query[i];
+  }
+  return dot/(Math.sqrt(norm)*Math.sqrt(queryNorm));
+}
+
+type FreshSource = {revision:string; version:string; title:string|null; body:string; clipped:boolean};
+export type FreshResult = {
+  matches: {revision:string; version:string; part_start:number; part_length:number; score:number}[];
+  complete: string[];
+  status: "ok" | "no_hits" | "embedding_error" | "embedding_timeout";
+  ms: number;
+};
+// Nothing from this comparison is persisted. Use the same Unicode offsets
+// as the indexer, and only consider a version complete after its last part.
+async function compareFresh(ai: NonNullable<Env["AI"]>, query: number[], sources: FreshSource[], seen: string[]): Promise<FreshResult> {
+  const started = performance.now();
+  const complete: string[] = [];
+  const parts: {revision:string; version:string; text:string; start:number; length:number}[] = [];
+  const observed = new Set(seen);
+  for (const [i,source] of sources.entries()) {
+    const {revision,version} = source;
+    // Prefer the most recent edit, leaving a slot for each other source.
+    const limit = FRESH_PARTS - (sources.length-i-1);
+    let full = !source.clipped, n=0;
+    for (const part of paragraphs(source.title,source.body)) {
+      if (observed.has(revision+":"+n++)) continue;
+      if (parts.length>=limit) {full=false;break;}
+      parts.push({revision,version,...part});
+    }
+    if (full) complete.push(revision+":"+version);
+  }
+  try {
+    const vectors = parts.length ? await bounded(()=>embed(ai,parts.map(p=>p.text)),1500) : [];
+    const best = new Map<string,FreshResult["matches"][number]>();
+    parts.forEach(({revision,version,start,length},i)=>{
+      const score=cosine(query,vectors[i]);
+      if (!Number.isFinite(score)) throw new Error("Invalid similarity");
+      if (score>=MIN_SCORE && (best.get(revision)?.score ?? 0)<score) {
+        best.set(revision,{revision,version,score,part_start:start,part_length:length});
+      }
+    });
+    return {status:best.size?"ok":"no_hits",matches:[...best.values()],complete,ms:elapsed(started)};
+  } catch (error) {
+    return {status:timedOut(error)?"embedding_timeout":"embedding_error",matches:[],complete:[],ms:elapsed(started)};
+  }
+}
+
 // Reuse the index's cosine metric. Only score the exact parts authorized by
 // the DB, even if the service returns extra rows or a different namespace.
 function scopedScores(rows: unknown[], ids: string[], owner: string, query: number[]) {
   const wanted = new Set(ids);
   const scores: {id:string; score:number}[] = [];
-  const queryNorm = Math.sqrt(query.reduce((sum,x)=>sum+x*x,0));
   for (const row of rows.slice(0,TOP_K)) {
     if (!row || typeof row !== "object" || !("id" in row) || typeof row.id !== "string" || !wanted.has(row.id)
       || !("namespace" in row) || row.namespace !== namespace(owner) || !("values" in row)) continue;
     const v = row.values;
-    if (!(Array.isArray(v) || v instanceof Float32Array || v instanceof Float64Array) || v.length !== DIMENSIONS) continue;
-    let dot=0, norm=0;
-    for (let i=0; i<DIMENSIONS; i++) {
-      if (!Number.isFinite(v[i])) { norm=0; break; }
-      dot+=v[i]*query[i];
-      norm+=v[i]*v[i];
-    }
-    if (!norm || !Number.isFinite(norm) || !Number.isFinite(dot)) continue;
+    if (!(Array.isArray(v) || v instanceof Float32Array || v instanceof Float64Array)) continue;
+    const score=cosine(query,v);
+    if (!Number.isFinite(score)) continue;
     wanted.delete(row.id);
-    scores.push({id:row.id,score:dot/(Math.sqrt(norm)*queryNorm)});
+    scores.push({id:row.id,score});
   }
   return scores;
 }
