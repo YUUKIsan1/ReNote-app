@@ -262,10 +262,19 @@ function search(installed: boolean, hybrid: boolean, automatic: boolean, version
     SELECT * FROM waiting WHERE updated_at>(now() AT TIME ZONE 'UTC')-interval '3 minutes'
     ORDER BY updated_at DESC,revision LIMIT ${FRESH_SOURCES}
   )` : "";
-  // Only the initial task ranking may hand pending rows straight to the
-  // comparison. Never reuse their contents after another network operation.
+  // Prefetch only when compareFirst can use these rows immediately. $9
+  // includes a lookahead row. Before trimming excerpts, the selected text
+  // bounds the final character count. If in doubt, defer to the normal read.
   const pendingSources = pending ? `
-    CASE WHEN row_number() OVER ()=1 AND NOT EXISTS (SELECT FROM optional_jobs WHERE state='ready')
+    CASE WHEN row_number() OVER ()=1
+      AND count(*) OVER () < $9::bigint - 1
+      AND max(hit.priority) OVER () < 5
+      AND sum(length(hit.title) + length(coalesce(hit.body,''))) OVER () < $17::int
+      AND NOT EXISTS (SELECT FROM optional_jobs WHERE state='ready')
+      AND NOT EXISTS (
+        SELECT FROM recent r JOIN unnest($14::text[]) seen(part)
+          ON split_part(seen.part,':',1)=r.revision::text
+      )
       THEN (SELECT jsonb_agg(to_jsonb(src) ORDER BY src.updated_at DESC,src.revision) FROM (
         SELECT revision,state,version,updated_at,title,body,clipped
         FROM recent WHERE state='pending' AND (source_version=version OR source_version IS NULL)
@@ -400,10 +409,12 @@ async function readPack(client: Client, owner: string, subject: string, connecti
   const select = async (result: SemanticLookup, fresh?: FreshResult, firstPass = false) => {
     // A failed index read may still leave a usable request-local embedding.
     const hybrid = ["ok","no_hits","vectorize_timeout","vectorize_error"].includes(result.status);
-    const sql = search(installed,hybrid,!!input.bot_request_id,source.draft_versions === true,
-      firstPass && !!connection && !!input.scope && !!source.project_id && (result.status==="ok" || result.status==="no_hits"));
+    const prefetch = firstPass && !!connection && !!input.scope && !!source.project_id
+      && input.limit > 1 && (result.status==="ok" || result.status==="no_hits");
+    const sql = search(installed,hybrid,!!input.bot_request_id,source.draft_versions === true,prefetch);
     const {rows} = await measured(timing,"rank",client.query(sql,hybrid ? [...params,
-      JSON.stringify([...result.matches,...(fresh?.matches ?? [])]),result.seen ?? [],!!result.saturated,fresh?.complete ?? []] : params));
+      JSON.stringify([...result.matches,...(fresh?.matches ?? [])]),result.seen ?? [],!!result.saturated,fresh?.complete ?? [],
+      ...(prefetch ? [input.max_chars] : [])] : params));
     checkActive();
     const current = rows[0];
     if (!current) throw new BotRequestError("target_unavailable");

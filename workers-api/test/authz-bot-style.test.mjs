@@ -1936,6 +1936,62 @@ test("fresh material: exhausted comparison time preserves keyword results and re
   assert.doesNotMatch(JSON.stringify(info.mock.calls.map(call=>call.arguments)),/貸出|レンタル/);
 });
 
+// Observe the actual payload returned by PostgreSQL, including data that
+// never appears in the pack or reaches the embedding service.
+for (const [scenario,budget,prefetch,reread] of [
+  ["item limit",{limit:1},0,0],
+  ["task and linked draft",{limit:2},0,0],
+  ["character limit",{max_chars:1},0,0],
+  ["exact task budget",{max_chars:9},0,0],
+  ["room after trimming",{max_chars:24},0,4],
+  ["keyword hit",{},0,4],
+  ["partially indexed",{},0,4],
+  ["room for new sources",{},4,0],
+]) {
+  test("MCP pending transfer: "+scenario, {skip:!READY}, async t=>{
+    const f=await freshMaterial(t);
+    const {c,owner,projectId,task}=f;
+    const description=scenario==="room after trimming" ? "貸出窓口".padEnd(40) : "貸出窓口";
+    await c.query("UPDATE tasks SET objective='',description=$2 WHERE id=$1",[task,description]);
+    if(scenario==="task and linked draft"){
+      const draft=await seedDocument(c,owner.id,{projectId});
+      await c.query("UPDATE documents SET source_task_id=$2,excerpt='原稿' WHERE id=$1",[draft,task]);
+    }
+    for(let i=0;i<5;i++){
+      await seedMemo(c,owner.id,{projectId,text:"貸出"+String(i).repeat(9998)});
+    }
+    const keyword=scenario==="keyword hit"
+      ? await seedMemo(c,owner.id,{projectId,text:"レンタル 料金表"}) : null;
+    if(scenario==="partially indexed"){
+      const {rows}=await c.query("SELECT revision FROM context_index_jobs WHERE owner_id=$1 AND kind='memo' AND state='pending'",[owner.id]);
+      f.env.VECTORIZE.query=async()=>({matches:rows.map(r=>({id:r.revision+":0",score:0.8}))});
+    }
+    const early=[],late=[];
+    const query=c.query.bind(c);
+    t.mock.method(c,"query",async(sql,...args)=>{
+      const result=await query(sql,...args);
+      if(sql.includes("AS match_rank")){
+        for(const row of result.rows)early.push(...(row.pending_sources??[]));
+      }
+      if(sql.includes("j.revision=ANY($11::uuid[])"))late.push(...result.rows);
+      return result;
+    });
+    const pack=await f.read({scope:{task_id:task,project_id:projectId},query:"レンタル",...budget});
+    const size=rows=>[rows.length,rows.reduce((n,row)=>n+row.body.length,0)];
+    assert.deepEqual({early:size(early),late:size(late)},
+      {early:[prefetch,prefetch*10000],late:[reread,reread*10000]},"rows and characters transferred");
+    assert.equal(pack.items[0].id,task);
+    if(!prefetch && !reread){
+      assert.deepEqual(pack.items.map(item=>item.kind),scenario==="task and linked draft"?["task","draft"]:["task"]);
+      assert.equal(pack.retry_after_seconds,undefined);
+      assert.equal(f.calls.length,1);
+    } else {
+      assert.ok(pack.items.some(item=>item.kind==="memo" && item.excerpt.startsWith("貸出")));
+      if(keyword)assert.ok(pack.items.some(item=>item.kind==="memo" && item.id===keyword));
+    }
+  });
+}
+
 // Count actual writer round trips, including the grant and commit. Wall-clock
 // thresholds in CI would mostly measure the speed of the test machine.
 for (const [position,ready] of [["short",true],["ninth",false],["first",false]]) {
