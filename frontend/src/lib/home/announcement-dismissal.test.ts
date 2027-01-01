@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import {
   dismissOperatorAnnouncement,
+  formatAnnouncementDate,
   readDismissedOperatorAnnouncement,
   visibleOperatorAnnouncement,
 } from "./announcement-dismissal.ts"
@@ -56,4 +57,10 @@ describe("operator announcement dismissal", () => {
     assert.deepEqual(visibleOperatorAnnouncement(announcement, null), announcement)
     assert.deepEqual(visibleOperatorAnnouncement(announcement, "older"), announcement)
   })
+})
+
+it("shows the operator's Japan time even across local date boundaries", () => {
+  assert.equal(formatAnnouncementDate("2027-01-01T22:00:00+09:00"), "2027年1月1日 22:00")
+  assert.equal(formatAnnouncementDate("2027-01-01T15:45:00Z"), "2027年1月2日 0:45")
+  assert.equal(formatAnnouncementDate("unknown"), "unknown")
 })

@@ -44,6 +44,11 @@ jobs:
         run: |
           pnpm test:navigation
           pnpm -C frontend exec node --experimental-strip-types --test src/lib/home/daily-document-entry-ui.test.ts src/lib/home/today-shipments.test.ts
+      - name: Check Home notice dates across time zones
+        run: |
+          for zone in UTC America/Los_Angeles Pacific/Kiritimati; do
+            TZ="$zone" pnpm -C frontend exec node --experimental-strip-types --test src/lib/home/announcement-dismissal.test.ts
+          done
       - name: Check global search interactions
         run: pnpm -C frontend exec node --experimental-strip-types --test src/lib/home/global-search.test.ts
       - name: Type-check service worker source

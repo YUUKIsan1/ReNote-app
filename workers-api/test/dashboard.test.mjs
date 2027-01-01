@@ -100,8 +100,9 @@ test("dashboard full preserves Rails envelopes, limits, and insight priority", a
 
 test("dashboard announcements are owned by the Workers contract", () => {
   const ids = OPERATOR_ANNOUNCEMENTS.map((item) => item.id);
-  assert.deepEqual(ids.slice(0, 21), [
+  assert.deepEqual(ids.slice(0, 22), [
     "beta-feedback",
+    "update-20270101-project-timeline",
     "update-20261220-calendar-sharing-memos",
     "update-20261210-mobile-calendar-history",
     "update-20261208-bot-request-composer",
@@ -124,6 +125,11 @@ test("dashboard announcements are owned by the Workers contract", () => {
     "update-20261018-update-prompt-app-only",
   ]);
   assert.equal(new Set(ids).size, ids.length);
+  const release = OPERATOR_ANNOUNCEMENTS.find((item) => item.id === "update-20270101-project-timeline");
+  assert.equal(release.title, "アップデート情報");
+  assert.equal(release.published_at, "2027-01-01T22:00:00+09:00");
+  assert.equal(release.href, "/projects");
+  assert.equal(release.body, "・プロジェクトとタスクのタイムラインで締切の重なりを確認できます。スマホではプロジェクトごとにタスクを開けます。\n・ドキュメントとメモの本文を暗号化し、認証アプリでロックを解除できます。端末ごとのアプリロックも選べます。\n・ドキュメントを一覧から開き、変更履歴で差分の確認や復元ができます。限定共有リンクでは、気になる箇所にコメントできます。\n・プロジェクトをテンプレートにしてリンクで共有・複製できます。無料ギャラリーには全体公開を選んだものだけが並びます。\n・全体検索に予定とジャーナルを追加しました。種類での絞り込みや検索履歴を使えます。週・月のふりかえりから下書きも作れます。\n・対応端末の共有メニューからメモやタスクを保存できます。オフラインでの閲覧と再接続時の同期に対応し、CSVの取り込み口も追加しました。\n・チャンネルでメンバーを探しやすくなり、集中タイマーにひとことを添えて完了記録を残せます。\n・タスクからBotの下書きを直接開けます。Botの接続一覧には最初に接続中のものだけを表示します。\n・ログイン前に日本語と英語のデモを試せます。スマホでの読み込みを改善し、投稿を非表示にした画面のメニューも整理しました。");
   const sharing = OPERATOR_ANNOUNCEMENTS.find((item) => item.id === "update-20261220-calendar-sharing-memos");
   assert.equal(sharing.title, "アップデート情報");
   assert.equal(sharing.href, "/calendar");
