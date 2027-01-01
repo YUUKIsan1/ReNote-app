@@ -372,7 +372,7 @@ function normalizedExternalUrl(value: unknown) {
   }
 }
 
-export type CreatedTask = { payload: unknown; events: PendingProductEvent[] };
+export type CreatedTask = { payload: Awaited<ReturnType<typeof queryTaskShow>>; events: PendingProductEvent[] };
 
 async function initialTaskStatus(client: PoolClient, projectId: string | null, input: TaskCreateInput) {
   const status = input.status ?? "pending";

@@ -372,10 +372,11 @@ test("semantic outbox is atomic, private, and retires derived drafts and withdra
   assert.equal((await jobs()).filter(j=>j.action==="index").length,0);
 });
 
-async function semanticFixture(t,{legacy=false}={}) {
+async function semanticFixture(t,{legacy=false,revisions=false}={}) {
   const f = await contextFixture(t,true), { c,owner,project } = f;
   const { dispatchContext, processContextTicket, backfillContext } = await import("../src/context-index.ts");
   await c.query(file("add-content-protection-production.sql"));
+  if(revisions) await c.query(file("create-document-revisions-production.sql"));
   if(!legacy) {
     await c.query(file("add-context-index-production.sql"));
     await c.query(file("add-context-draft-versions-production.sql"));
@@ -1245,4 +1246,236 @@ test("draft markers backfill without changing documents, remain private and foll
   assert.equal(await markers(),1);
   await c.query("DELETE FROM documents WHERE id=$1",[draft]);
   assert.equal(await markers(),0);
+});
+
+test("first search: a save dispatches only the committed owner's selected jobs once, before cron", {skip:!READY}, async t=>{
+  const {dispatchSavedContext}=await import("../src/context-index.ts");
+  const f=await semanticFixture(t);
+  const {owner,other,c,project,env,tickets}=f;
+  const memo=await seedMemo(c,owner.id,{projectId:project,text:"宿泊の精算"});
+  const foreign=await seedMemo(c,other.id,{text:"別の人のメモ"});
+  const send=()=>f.as(()=>dispatchSavedContext(c,env,owner.id,"memo",[memo,foreign]));
+  env.CONTEXT_SEMANTIC_ENABLED="owner:"+other.id;
+  await send();
+  assert.equal(tickets.length,0);
+  env.CONTEXT_SEMANTIC_ENABLED="owner:"+owner.id;
+  await send();
+  await send();
+  assert.equal(tickets.length,1);
+  assert.deepEqual(Object.keys(tickets[0]).sort(),["lease","revision"]);
+  await f.dispatch();
+  assert.equal(tickets.filter(x=>x.revision===tickets[0].revision).length,1);
+  await f.processTicket(tickets[0]);
+  assert.deepEqual(f.inputs,["宿泊の精算"]);
+  assert.equal((await c.query("SELECT attempts FROM context_index_jobs WHERE kind='memo' AND source_id=$1",[foreign])).rows[0].attempts,0);
+});
+
+test("first search: only undelivered eligible material prompts a retry until searchable", {skip:!READY},async t=>{
+  const f=await semanticFixture(t);
+  const {c,owner,task,project,env}=f;
+  await f.drain();
+  const request=await f.create(task,{instruction:"ホテル代の上限"});
+  const input={bot_request_id:request.id};
+  const web=()=>f.as(()=>queryBrowserContextPack(c,f.session,contextPackSchema.parse(input),true,env));
+  const lookup=env.VECTORIZE.query;
+  const previous=await lookup();
+  const outside=await seedProject(c,owner.id,"outside");
+  await seedMemo(c,owner.id,{projectId:outside,text:"宿泊の上限"});
+  await seedTask(c,owner.id,{projectId:project,title:"別タスク"});
+  assert.equal((await f.read(input)).retry_after_seconds,undefined);
+  const memo=await seedMemo(c,owner.id,{projectId:project,text:"宿泊は一泊8300円まで"});
+  const pending=await f.read(input);
+  assert.equal(pending.retry_after_seconds,30);
+  assert.equal(pending.items.some(i=>i.kind==="memo"),false);
+  assert.equal((await f.read({scope:{task_id:task},query:"宿泊"})).retry_after_seconds,undefined);
+  assert.equal((await f.read(input,{})).retry_after_seconds,undefined);
+  assert.equal((await f.read({...input,limit:1})).retry_after_seconds,undefined);
+  await f.drain();
+  let probes=0;
+  env.VECTORIZE.query=async()=>{probes++;return previous};
+  assert.equal((await web()).retry_after_seconds,30);
+  assert.equal(probes,2);
+  probes=0;
+  f.inputs.length=0;
+  env.VECTORIZE.query=async()=>++probes===1?previous:lookup();
+  const ready=await f.read(input);
+  assert.equal(ready.retry_after_seconds,undefined);
+  assert.ok(ready.items.some(i=>i.kind==="memo"&&i.id===memo&&i.reason==="意味の近さ"));
+  assert.equal(probes,2);
+  assert.equal(f.inputs.length,1);
+  assert.equal((await c.query("SELECT count(*)::int n FROM context_request_sources WHERE request_id=$1 AND parent_kind='memo'",[request.id])).rows[0].n,1);
+  await c.query("UPDATE memos SET protection_enabled=true,memo_text='',memo_text_ciphertext='hidden',protection_label='private',protection_key_version=1,protected_at=now() WHERE id=$1",[memo]);
+  assert.equal((await web()).retry_after_seconds,undefined);
+  assert.equal((await f.read(input)).items.some(i=>i.kind==="memo"),false);
+});
+
+test("first search: an empty probe and failed retry recheck pending material after protection", {skip:!READY},async t=>{
+  const f=await semanticFixture(t);
+  const projectId=await seedProject(f.c,f.owner.id,"旅程");
+  const task=await seedTask(f.c,f.owner.id,{projectId,title:"旅費"});
+  const input={scope:{task_id:task},query:"旅費"};
+  const memo=await seedMemo(f.c,f.owner.id,{projectId,text:"宿泊費は8300円"});
+  const {client:editor}=await makeAuthzDb();
+  t.after(()=>editor.release());
+  const info=t.mock.method(console,"info",()=>{});
+  let probes=0;
+  f.env.VECTORIZE.query=async()=>{
+    if (++probes%2===1) return {matches:[]};
+    if (probes===4) await editor.query(`UPDATE memos SET protection_enabled=true,memo_text='',
+      memo_text_ciphertext='hidden',protection_label='private',protection_key_version=1,protected_at=now() WHERE id=$1`,[memo]);
+    throw Error("unavailable");
+  };
+  const pending=await f.read(input);
+  assert.equal(probes,2);
+  assert.equal(pending.retry_after_seconds,30);
+  assert.equal(JSON.parse(info.mock.calls.at(-1).arguments[0]).retry_status,"vectorize_error");
+  const after=await f.as(()=>queryBrowserContextPack(f.c,f.session,contextPackSchema.parse(input),true,f.env));
+  assert.equal(probes,4);
+  assert.equal(after.retry_after_seconds,undefined);
+  assert.ok(!after.items.some(i=>i.kind==="memo"));
+});
+
+test("first search: a match in an early batch leaves room for the final batch of the same revision", {skip:!READY},async t=>{
+  const f=await semanticFixture(t);
+  const projectId=await seedProject(f.c,f.owner.id,"旅程");
+  const task=await seedTask(f.c,f.owner.id,{projectId,title:"旅費"});
+  const amount="宿泊費は8300円";
+  const memo=await seedMemo(f.c,f.owner.id,{projectId,
+    text:[...Array(8).fill("前置き"),amount,"備考"].join("\n")});
+  await f.drain();
+  const {revision}=(await f.c.query("SELECT revision FROM context_index_jobs WHERE kind='memo' AND source_id=$1 AND state='ready'",[memo])).rows[0];
+  const input={scope:{task_id:task},query:"ホテル",limit:2};
+  const early={id:revision+":0",score:0.51}, late={id:revision+":8",score:0.94};
+  let probes=0;
+  f.env.VECTORIZE.query=async()=>({matches:++probes===2?[late]:[early]});
+  const ready=await f.read(input);
+  assert.equal(probes,2);
+  assert.equal(ready.items.find(i=>i.kind==="memo")?.excerpt,amount);
+  assert.equal(ready.retry_after_seconds,undefined);
+  const partial=await f.read(input);
+  assert.equal(probes,4);
+  assert.equal(partial.items.find(i=>i.kind==="memo")?.excerpt,"前置き");
+  assert.equal(partial.retry_after_seconds,30);
+  assert.equal((await f.read({...input,limit:1})).retry_after_seconds,undefined);
+  assert.equal(probes,5);
+  f.env.VECTORIZE.query=async()=>{probes++;return {matches:[early,{...late,score:0.1}]}};
+  assert.equal((await f.read(input)).retry_after_seconds,undefined);
+  assert.equal(probes,6);
+});
+
+async function savedContextHttp(t){
+  const {createWorker}=await import("../src/index.ts");
+  const {SignJWT}=await import("jose");
+  const f=await semanticFixture(t,{revisions:true});
+  const env={...f.env, HYPERDRIVE_WRITER:{connectionString:authzDbUrl()},
+    SUPABASE_URL:"https://fixture.supabase.co",SUPABASE_JWT_SECRET:crypto.randomUUID()+crypto.randomUUID()};
+  const jwt=await new SignJWT({role:"authenticated"}).setProtectedHeader({alg:"HS256"})
+    .setSubject(f.owner.subject).setIssuer(env.SUPABASE_URL+"/auth/v1").setAudience("authenticated")
+    .setExpirationTime("5m").sign(new TextEncoder().encode(env.SUPABASE_JWT_SECRET));
+  const worker=createWorker(), background=[];
+  const save=async (kind,data,key,id)=>{
+    const response=await worker.fetch(new Request("https://worker.example/api/v1/"+kind+"s"+(id?"/"+id:""),{
+      method:id?"PATCH":"POST",headers:{authorization:"Bearer "+jwt,"content-type":"application/json",
+        ...(key?{"idempotency-key":key}:{})},body:JSON.stringify({[kind]:{...data,project_id:f.project}}),
+    }), env,{waitUntil(p){background.push(p)}});
+    assert.equal(response.status,id?200:201,kind);
+    await Promise.all(background.splice(0));
+    return (await response.json())[kind].id;
+  };
+  const publish=async id=>{
+    const response=await worker.fetch(new Request("https://worker.example/api/v1/documents/"+id+"/publish",{
+      method:"POST",headers:{authorization:"Bearer "+jwt},
+    }),env,{waitUntil(p){background.push(p)}});
+    assert.equal(response.status,200);
+    assert.equal((await response.json()).document.publication_status,"published");
+    await Promise.all(background.splice(0));
+  };
+  return {f,env,save,publish};
+}
+
+test("first search: publishing a new document immediately replaces the draft ticket before cron", {skip:!READY},async t=>{
+  const {f,save,publish}=await savedContextHttp(t);
+  const id=await save("document",{title:"精算の手順",excerpt:"宿泊費は一泊8300円まで"});
+  assert.equal(f.tickets.length,1);
+  const draft=f.tickets.shift();
+  await publish(id);
+  assert.equal(f.tickets.length,1);
+  const published=f.tickets.shift();
+  assert.notEqual(published.revision,draft.revision);
+  await publish(id);
+  assert.equal(f.tickets.length,0);
+  await f.processTicket(draft);
+  assert.equal(f.inputs.length,0);
+  await f.processTicket(published);
+  assert.ok(f.vectors.has(published.revision+":1"));
+  assert.ok([...f.vectors.keys()].every(key=>key.startsWith(published.revision+":")));
+  const pack=await f.read({scope:{task_id:f.task},query:"ホテル"});
+  assert.deepEqual(pack.items.filter(i=>i.kind==="document").map(i=>[i.id,i.excerpt,i.reason]),
+    [[id,"宿泊費は一泊8300円まで","意味の近さ"]]);
+});
+
+test("first search: committed HTTP saves wake only their own jobs; queue errors leave cron recovery", {skip:!READY},async t=>{
+  const {f,env,save}=await savedContextHttp(t);
+  for(const [kind,data] of [["memo",{memo_text:"宿泊費"}],["task",{title:"旅費"}],["document",{title:"明細",excerpt:"宿泊先"}]]){
+    const key=kind==="document"?null:crypto.randomUUID();
+    const id=await save(kind,data,key);
+    if(key)assert.equal(await save(kind,data,key),id);
+    assert.equal(f.tickets.length,1);
+    const ticket=f.tickets.shift();
+    const job=(await f.c.query("SELECT kind,source_id::text FROM context_index_jobs WHERE revision=$1",[ticket.revision])).rows[0];
+    assert.deepEqual(job,{kind,source_id:id});
+    await f.processTicket(ticket);
+    await save(kind,kind==="memo"?{memo_text:"交通費"}:{title:"日程"},null,id);
+    assert.equal(f.tickets.length,1);
+    await f.processTicket(f.tickets.shift());
+  }
+  env.CONTEXT_QUEUE={send:async()=>{throw Error("unavailable")}};
+  const id=await save("memo",{memo_text:"再開できる"});
+  const failed=await f.c.query("SELECT state,lease,attempts FROM context_index_jobs WHERE kind='memo' AND source_id=$1",[id]);
+  assert.deepEqual(failed.rows,[{state:"pending",lease:null,attempts:1}]);
+  await f.c.query("UPDATE context_index_jobs SET next_at=now() WHERE kind='memo' AND source_id=$1",[id]);
+  await f.drain();
+  assert.ok(f.inputs.includes("再開できる"));
+});
+
+test("first search: a long memo advances in bounded batches without waiting for cron", {skip:!READY},async t=>{
+  const {dispatchSavedContext}=await import("../src/context-index.ts");
+  const f=await semanticFixture(t);
+  const memo=await seedMemo(f.c,f.owner.id,{projectId:f.project,text:Array(8).fill("項目").join("\n")+"\n宿泊費"});
+  await f.as(()=>dispatchSavedContext(f.c,f.env,f.owner.id,"memo",[memo]));
+  const first=f.tickets.shift();
+  await f.processTicket(first);
+  assert.equal(f.tickets.length,1);
+  const second=f.tickets.shift();
+  assert.equal(second.revision,first.revision);
+  assert.notEqual(second.lease,first.lease);
+  await f.processTicket(first);
+  await f.processTicket(second);
+  assert.equal(f.inputs.length,9);
+  assert.equal(f.tickets.length,0);
+  assert.ok((await f.read()).items.some(i=>i.kind==="memo"&&i.id===memo&&i.excerpt==="宿泊費"));
+});
+
+test("first search: a provisional low hit can be displaced, but does not disappear on a transient empty retry", {skip:!READY},async t=>{
+  const f=await semanticFixture(t);
+  const add=text=>seedMemo(f.c,f.owner.id,{projectId:f.project,text});
+  const old=await add("宿泊施設");
+  await f.drain();
+  const query=f.env.VECTORIZE.query;
+  const previous=(await query()).matches.map(m=>({...m,score:m.score>0.9?0.51:m.score}));
+  const latest=await add("宿泊費の目安");
+  const input={scope:{task_id:f.task},limit:2,query:"ホテル"};
+  let attempts=0;
+  f.env.VECTORIZE.query=async()=>({matches:++attempts===1?previous:[]});
+  const initial=await f.read(input);
+  assert.equal(initial.retry_after_seconds,30);
+  assert.equal(attempts,2);
+  assert.ok(initial.items.some(i=>i.kind==="memo"&&i.id===old));
+  await f.drain();
+  attempts=0;
+  f.env.VECTORIZE.query=async()=>++attempts===1?{matches:previous}:query();
+  const improved=await f.read(input);
+  assert.equal(improved.retry_after_seconds,undefined);
+  assert.ok(improved.items.some(i=>i.kind==="memo"&&i.id===latest));
+  assert.equal(improved.items.some(i=>i.kind==="memo"&&i.id===old),false);
 });

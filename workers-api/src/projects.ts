@@ -1,3 +1,4 @@
+import { scheduleSavedContext, type ContextExecution, type ContextSave } from "./context-index.ts";
 import { documentReviewShare, publicReviewShare, postReviewComment, ReviewShareError, type ReviewShareAction } from "./document-review-shares.ts";
 import { projectTemplate, TemplateError, type TemplateAction } from "./project-templates.ts";
 import { readDocumentRevisions, restoreDocumentRevision } from "./document-revisions.ts";
@@ -18,7 +19,7 @@ import { MeValidationError, queryMeFull, queryMeProfile, updateMeProfile } from 
 import { queryDashboard } from "./dashboard.ts";
 import { queryHomeResume, type InvalidVisitedEntry, type VisitedRef } from "./home-resume.ts";
 import { createMemo, createMemoInTransaction, delegateMemo, deleteMemo, memoReadableSql, MemoNotFoundError, MemoValidationError, queryMemos, type MemoListOptions, queryMemoShow, updateMemo } from "./memos.ts";
-import { runIdempotentCreate, type IdempotentRequest } from "./idempotency.ts";
+import { IDEMPOTENCY_REPLAYED_HEADER, runIdempotentCreate, type IdempotentRequest } from "./idempotency.ts";
 import { deleteMemoShare, MemoShareCreateDisabledError, MemoShareNotFoundError, queryMemoShares, rejectMemoShareCreation } from "./memo-shares.ts";
 import { addMemoChannels, createMemoComment, deleteMemoChannel, listMemoComments, MemoCollaborationNotFoundError, MemoCommentValidationError } from "./memo-collaboration.ts";
 import { calendarRange, createCalendarList, deleteCalendarList, queryCalendar, respondToCalendarEvent, updateCalendarList, CalendarListNotFoundError, CalendarListValidationError, CalendarParticipantNotFoundError, CalendarResponseRequestError } from "./calendar.ts";
@@ -440,12 +441,17 @@ export class PostgresProjectReader implements ProjectReader {
 
   private readonly protection?: ProtectionAccess;
 
+  private readonly onSaved?: ContextSave;
+
   protectedContent() { return listProtected(this.client, this.userId); }
-  protect(kind: ContentKind, id: string, input: object) {
-    return changeProtection(this.client, this.userId, kind, id, input, this.protection);
+  async protect(kind: ContentKind, id: string, input: object) {
+    const result = await changeProtection(this.client, this.userId, kind, id, input, this.protection);
+    this.onSaved?.(kind,[id]);
+    return result;
   }
 
-  constructor(client: PoolClient, userId: string, frontendOrigins: readonly string[] = [], protection?: ProtectionAccess) {
+  constructor(client: PoolClient, userId: string, frontendOrigins: readonly string[] = [], protection?: ProtectionAccess, onSaved?: ContextSave) {
+    this.onSaved = onSaved;
     this.protection = protection;
     this.frontendOrigins = frontendOrigins;
     this.client = client;
@@ -575,21 +581,38 @@ export class PostgresProjectReader implements ProjectReader {
   async updateOnboarding(input: Record<string, unknown>) { return updateOnboarding(this.client, this.userId, input); }
   async createFollow(input: Record<string, unknown>) { return createFollow(this.client, this.userId, input); }
   async deleteFollow(followeeId: string) { await deleteFollow(this.client, this.userId, followeeId); }
-  async createMemo(input: object) { return createMemo(this.client, this.userId, input); }
+  async createMemo(input: object) {
+    const result = await createMemo(this.client, this.userId, input);
+    this.onSaved?.("memo", [result.memo.id]);
+    return result;
+  }
   async createMemoIdempotent(key: string, request: IdempotentRequest, input: { memo_text?: unknown; mode?: unknown; project_id?: unknown; channel_ids?: unknown }) {
-    return runIdempotentCreate(this.client, this.userId, { key, ...request }, async () => {
+    let createdId: string | undefined;
+    const response = await runIdempotentCreate(this.client, this.userId, { key, ...request }, async () => {
       const id = await createMemoInTransaction(this.client, this.userId, input);
       const memo = await queryMemoShow(this.client, this.userId, id);
+      createdId = id;
       return {
         status: 201,
         body: JSON.stringify(memo),
         events: [{ name: "memo_captured", properties: { memo_id: String(id) } }],
       };
     });
+    if (createdId && response.ok && !response.headers.has(IDEMPOTENCY_REPLAYED_HEADER)) this.onSaved?.("memo", [createdId]);
+    return response;
   }
-  async updateMemo(id: string, input: object) { return updateMemo(this.client, this.userId, id, input, this.protection); }
+  async updateMemo(id: string, input: object) {
+    const result = await updateMemo(this.client, this.userId, id, input, this.protection);
+    this.onSaved?.("memo", [id]);
+    return result;
+  }
   async deleteMemo(id: string) { await deleteMemo(this.client, this.userId, id, this.protection); }
-  async delegateMemo(id: string) { return delegateMemo(this.client, this.userId, id); }
+  async delegateMemo(id: string) {
+    const result = await delegateMemo(this.client, this.userId, id);
+    this.onSaved?.("task", [result.task.id]);
+    this.onSaved?.("memo", [id]);
+    return result;
+  }
   async listMemoShares(id: string) { return queryMemoShares(this.client, this.userId, id); }
   async rejectMemoShareCreation(id: string) { return rejectMemoShareCreation(this.client, this.userId, id); }
   async deleteMemoShare(memoId: string, shareId: string) { await deleteMemoShare(this.client, this.userId, memoId, shareId); }
@@ -852,7 +875,9 @@ export class PostgresProjectReader implements ProjectReader {
   }
 
   async restoreDocumentRevision(id: string, revisionId: string, expected: unknown) {
-    return restoreDocumentRevision(this.client, this.userId, id, revisionId, expected);
+    const result = await restoreDocumentRevision(this.client, this.userId, id, revisionId, expected);
+    this.onSaved?.("document", [id]);
+    return result;
   }
 
   async getDocument(id: string) {
@@ -872,15 +897,21 @@ export class PostgresProjectReader implements ProjectReader {
   }
 
   async importDocuments(input: unknown) {
-    return importDocuments(this.client, this.userId, input);
+    const result = await importDocuments(this.client, this.userId, input);
+    this.onSaved?.("document", result.created.map(item => item.id));
+    return result;
   }
 
   async createDocument(input: DocumentCreateInput) {
-    return createDocument(this.client, this.userId, input);
+    const result = await createDocument(this.client, this.userId, input);
+    this.onSaved?.("document", [result.document.id]);
+    return result;
   }
 
   async updateDocument(id: string, input: DocumentUpdateInput) {
-    return updateDocument(this.client, this.userId, id, input, this.protection);
+    const result = await updateDocument(this.client, this.userId, id, input, this.protection);
+    this.onSaved?.("document", [id]);
+    return result;
   }
 
   async deleteDocument(id: string) {
@@ -888,7 +919,7 @@ export class PostgresProjectReader implements ProjectReader {
   }
 
   async publishDocument(id: string) {
-    return publishDocument(this.client, this.userId, id);
+    return publishDocument(this.client, this.userId, id, () => this.onSaved?.("document", [id]));
   }
 
   async listTasks(params: TaskListParams) {
@@ -900,22 +931,42 @@ export class PostgresProjectReader implements ProjectReader {
   }
 
   async createTask(input: TaskCreateInput) {
-    return createTask(this.client, this.userId, input);
+    const result = await createTask(this.client, this.userId, input);
+    this.onSaved?.("task", [result.task.id]);
+    return result;
   }
 
   async createTaskIdempotent(key: string, request: IdempotentRequest, input: TaskCreateInput) {
-    return runIdempotentCreate(this.client, this.userId, { key, ...request }, async () => {
+    let createdId: string | undefined;
+    const response = await runIdempotentCreate(this.client, this.userId, { key, ...request }, async () => {
       const { events, payload } = await createTaskInTransaction(this.client, this.userId, input);
+      createdId = payload.task.id;
       return { status: 201, body: JSON.stringify(payload), events };
     });
+    if (createdId && response.ok && !response.headers.has(IDEMPOTENCY_REPLAYED_HEADER)) this.onSaved?.("task", [createdId]);
+    return response;
   }
 
   async updateTask(id: string, input: TaskUpdateInput) {
-    return updateTask(this.client, this.userId, id, input);
+    const result = await updateTask(this.client, this.userId, id, input);
+    this.onSaved?.("task", [id]);
+    return result;
   }
-  async createTaskDocument(id: string, input: TaskDocumentInput) { return createTaskDocument(this.client, this.userId, id, input); }
-  async linkTaskDocument(id: string, documentId: string) { return linkTaskDocument(this.client, this.userId, id, documentId); }
-  async unlinkTaskDocument(id: string, documentId: string) { return unlinkTaskDocument(this.client, this.userId, id, documentId); }
+  async createTaskDocument(id: string, input: TaskDocumentInput) {
+    const result = await createTaskDocument(this.client, this.userId, id, input);
+    this.onSaved?.("document", [result.document.id]);
+    return result;
+  }
+  async linkTaskDocument(id: string, documentId: string) {
+    const result = await linkTaskDocument(this.client, this.userId, id, documentId);
+    this.onSaved?.("document", [documentId]);
+    return result;
+  }
+  async unlinkTaskDocument(id: string, documentId: string) {
+    const result = await unlinkTaskDocument(this.client, this.userId, id, documentId);
+    this.onSaved?.("document", [documentId]);
+    return result;
+  }
 
   async deleteTask(id: string) {
     return deleteTask(this.client, this.userId, id);
@@ -1323,7 +1374,7 @@ export async function withProjectReader<T>(env: Env, session: AuthenticatedSessi
   } finally { await pool.end(); }
 }
 
-export async function withProjectWriter<T>(env: Env, session: AuthenticatedSession, fn: (writer: ProjectReader) => Promise<T>): Promise<T> {
+export async function withProjectWriter<T>(env: Env, session: AuthenticatedSession, fn: (writer: ProjectReader) => Promise<T>, ctx?: ContextExecution): Promise<T> {
   if (!env.HYPERDRIVE_WRITER?.connectionString) throw new DatabaseUnavailableError();
   const pool = new Pool({ connectionString: env.HYPERDRIVE_WRITER.connectionString, ...WORKER_PG_POOL_OPTIONS });
   try {
@@ -1331,7 +1382,8 @@ export async function withProjectWriter<T>(env: Env, session: AuthenticatedSessi
     try {
       const user = await client.query("SELECT id::text FROM users WHERE supabase_id = $1::uuid LIMIT 1", [session.subject]);
       const userId = user.rows[0]?.id ?? await ensureUserProvisioned(client, session);
-      return await fn(new PostgresProjectReader(client, userId, (env.FRONTEND_URLS ?? "http://localhost:3000").split(",").map(value=>value.trim()).filter(Boolean), { session, secret: env.CONTENT_PROTECTION_KEY }));
+      return await fn(new PostgresProjectReader(client, userId, (env.FRONTEND_URLS ?? "http://localhost:3000").split(",").map(value=>value.trim()).filter(Boolean), { session, secret: env.CONTENT_PROTECTION_KEY },
+        (kind,ids) => scheduleSavedContext(env,ctx,userId,kind,ids)));
     } finally { client.release(); }
   } catch (error) {
     if (error instanceof ReviewShareError || error instanceof ProtectionError || error instanceof ContentKeyError || error instanceof SheetUnavailableError || error instanceof SheetConflictError || error instanceof AccountWithdrawnError || error instanceof RejoinRequiredError || error instanceof UserNotProvisionedError || error instanceof ProjectNotFoundError || error instanceof ProjectForbiddenError

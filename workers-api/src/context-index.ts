@@ -1,14 +1,13 @@
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import { withBotManagementDb } from "./bot-management-db.ts";
-import { bounded, embed, enabled, indexingScope, namespace, paragraphs, type ContextBindings } from "./context-embeddings.ts";
+import { bounded, embed, enabled, indexingScope, namespace, paragraphs, INDEX_BATCH_SIZE, type ContextBindings } from "./context-embeddings.ts";
 import type { Env } from "./types.ts";
 
 type Client = Pick<PoolClient,"query">;
 const ticket = z.strictObject({revision:z.uuid(), lease:z.uuid()});
 type Ticket = z.infer<typeof ticket>;
 export type ContextBatch = {messages: readonly {body:unknown; ack():void; retry():void}[]};
-const PARTS = 8;
 const MAX_ATTEMPTS = 5;
 // Check before limiting the pilot batch and again when consuming a queued revision.
 const ownedOrUnassigned = `(s.project_id IS NULL OR EXISTS (
@@ -102,6 +101,13 @@ const since = (from: number) => Math.max(0, Math.round(performance.now() - from)
 const pausing = `EXISTS (SELECT FROM users u JOIN withdrawal_storage_cleanups w ON w.supabase_id=u.supabase_id
   WHERE u.id=owner_id AND NOT EXISTS (SELECT FROM withdrawn_users x WHERE x.supabase_id=u.supabase_id))`;
 
+// Both dispatchers must reserve exactly the same range before handing off a job.
+const leaseDue = `UPDATE context_index_jobs j SET lease=gen_random_uuid(),attempts=attempts+1,
+        uncertain=uncertain OR (action='index' AND written>position),
+        next_at=clock_timestamp()+interval '5 minutes',
+        reserved=CASE WHEN action='index' THEN greatest(reserved,position+$3) ELSE reserved END
+        FROM due WHERE j.revision=due.revision RETURNING j.revision,j.lease`;
+
 async function claim(client: Client, scope: string | null): Promise<Ticket[]> {
   return transaction(client, async () => {
     // A paused attempt does not spend the retry budget, even if its consumer crashed.
@@ -129,11 +135,7 @@ async function claim(client: Client, scope: string | null): Promise<Ticket[]> {
         SELECT revision FROM candidates
         ORDER BY (row_number() OVER (PARTITION BY priority ORDER BY next_at,revision)>8),
           priority,next_at,revision LIMIT 32
-      ) UPDATE context_index_jobs j SET lease=gen_random_uuid(),attempts=attempts+1,
-        uncertain=uncertain OR (action='index' AND written>position),
-        next_at=clock_timestamp()+interval '5 minutes',
-        reserved=CASE WHEN action='index' THEN greatest(reserved,position+$3) ELSE reserved END
-        FROM due WHERE j.revision=due.revision RETURNING j.revision,j.lease`,[scope==="all",MAX_ATTEMPTS,PARTS,scope==="all" ? null : scope]);
+      ) ${leaseDue}`,[scope==="all",MAX_ATTEMPTS,INDEX_BATCH_SIZE,scope==="all" ? null : scope]);
     return result.rows as Ticket[];
   });
 }
@@ -158,11 +160,39 @@ export async function dispatchContext(client: Client, env: ContextBindings) {
   // A locked backfill page must not block unrelated protection/deletion jobs.
   if (scope === "all") await backfillContext(client).catch(reportFailure);
   else if (scope) await backfillOwner(client,scope).catch(reportFailure);
-  const tickets = await claim(client,scope);
+  await enqueue(client,env,await claim(client,scope));
+}
+
+async function enqueue(client: Client, env: ContextBindings, tickets: Ticket[]) {
   for (const work of tickets) {
-    try { await env.CONTEXT_QUEUE.send(work); }
+    try { await env.CONTEXT_QUEUE!.send(work); }
     catch { await fail(client,work,false,"queue_send_error"); }
   }
+}
+
+type SourceKind = keyof typeof sources;
+export type ContextSave = (kind: SourceKind, ids: string[]) => void;
+export type ContextExecution = {waitUntil(promise: Promise<unknown>): void};
+
+// A save never runs the global backfill or takes over a lease, retry or deletion.
+// The SQL trigger already committed the jobs. A missed wake-up is recovered by cron.
+export async function dispatchSavedContext(client: Client, env: ContextBindings, owner: string, kind: SourceKind, ids: string[], revision?: string) {
+  if (!enabled(env,owner) || !ids.length) return;
+  const tickets = await transaction(client, () => client.query<Ticket>(`WITH due AS (
+    SELECT revision FROM context_index_jobs
+    WHERE owner_id=$1 AND kind=$2 AND source_id=ANY($4::bigint[]) AND action='index'
+      AND state='pending' AND attempts=0 AND lease IS NULL AND next_at<=clock_timestamp()
+      AND ($5::uuid IS NULL OR revision=$5) AND NOT ${pausing}
+    ORDER BY next_at,revision LIMIT 50 FOR UPDATE SKIP LOCKED
+  ) ${leaseDue}`, [owner,kind,INDEX_BATCH_SIZE,ids,revision ?? null]));
+  await enqueue(client,env,tickets.rows);
+}
+
+export function scheduleSavedContext(env: Env, ctx: ContextExecution | undefined, owner: string, kind: SourceKind, ids: string[]) {
+  if (!ctx || !ids.length || !env.HYPERDRIVE_WRITER?.connectionString || !enabled(env,owner)) return;
+  try {
+    ctx.waitUntil(withBotManagementDb(env,c=>dispatchSavedContext(c,env,owner,kind,ids)).catch(reportFailure));
+  } catch { reportFailure(); }
 }
 
 export function scheduleContextIndex(env: Env, ctx:{waitUntil(promise:Promise<unknown>):void}) {
@@ -171,7 +201,7 @@ export function scheduleContextIndex(env: Env, ctx:{waitUntil(promise:Promise<un
 }
 
 type Job = Ticket & {
-  action:"index"|"delete"; kind:keyof typeof sources; owner_id:string; source_id:string;
+  attempts:number; action:"index"|"delete"; kind:keyof typeof sources; owner_id:string; source_id:string;
   position:number; reserved:number; written:number; uncertain:boolean; rechecking:boolean; deletion_pending:boolean; checked_through:number; source_version:string|null;
 };
 
@@ -298,7 +328,7 @@ async function applyJob(c: Client, env: ContextBindings, job: Job): Promise<Outc
   const texts:string[] = [], spans:number[] = [];
   for (const part of paragraphs(row.title,row.body ?? "")) {
     if (i++ < position) continue;
-    if (texts.length === PARTS) { more=true; break; }
+    if (texts.length === INDEX_BATCH_SIZE) { more=true; break; }
     texts.push(part.text);
     spans.push(part.start,part.length);
   }
@@ -318,7 +348,7 @@ export async function processContextTicket(client:Client, env:ContextBindings, w
   const startedAt = performance.now();
   let timing: Partial<AttemptLog> = {};
   let result: Outcome | null = null;
-  let seen: {action:"index"|"delete"; kind:string; attempts:number; queued_ms:number} | null = null;
+  let seen: Job | null = null;
   try {
     // Persist a possible external write *only* when a consumer starts.
     // A source edit can safely discard an untouched notification. A crash
@@ -354,10 +384,15 @@ export async function processContextTicket(client:Client, env:ContextBindings, w
     return;
   }
   const done: Outcome = result ?? {outcome:"skipped", reason:"stale_lease"};
-  const job = seen as {action:"index"|"delete"; kind:string; attempts:number} | null;
+  const job = seen as Job | null;
   const duration = since(startedAt);
   logAttempt({...(job ? {job_action:job.action, kind:job.kind, attempt:job.attempts} : {}),
     ...done, ...timing, duration_ms: duration, completed_ms: timing.started_ms == null ? null : timing.started_ms + duration});
+  // Each batch commits before the next lease. Edits invalidate the revision,
+  // and delete/recheck jobs keep their original scheduling policy.
+  if (job?.action === "index" && done.reason === "more_parts") {
+    await dispatchSavedContext(client,env,job.owner_id,job.kind,[job.source_id],work.revision).catch(reportFailure);
+  }
 }
 
 export async function consumeContextBatch(batch:ContextBatch, env:Env) {
