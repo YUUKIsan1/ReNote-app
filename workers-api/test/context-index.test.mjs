@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { paragraphs, findSimilar, embed, namespace, parseMatches } from "../src/context-embeddings.ts";
+import { paragraphs, findSimilar, embed, namespace, parseMatches, semanticProbe } from "../src/context-embeddings.ts";
 import { consumeContextBatch, scheduleContextIndex } from "../src/context-index.ts";
 import { buildContextPack } from "../src/bot-context-pack.ts";
 
@@ -42,6 +42,30 @@ test("semantic lookup is owner-scoped, bounded and uses only validated ids and s
     ["費用"],{max_chars:5,limit:1});
   assert.equal(text.items[0].excerpt, "該当の");
   assert.ok(text.truncated);
+});
+
+test("scoped probes validate namespace, requested ids, dimension and cosine and reuse the embedding", async () => {
+  const env=bindings(), ids=Array.from({length:70},(_,i)=>revision+":"+i);
+  const calls=[];
+  let embeds=0;
+  env.AI.run=async()=>{embeds++;return {data:[vector]}};
+  env.VECTORIZE.getByIds=async keys=>{
+    calls.push(keys);
+    const row=(n,values,ns=namespace("8"))=>({id:ids[n],namespace:ns,values});
+    return [row(0,vector,namespace("9")),row(1,[1]),row(2,Array(1024).fill(0)),row(3,Array(1024).fill(NaN)),
+      row(4,vector.map(n=>-n)),row(5,new Float32Array(1024).fill(3)),row(65,vector)];
+  };
+  const probe=semanticProbe(env,"8","旅費");
+  await probe();
+  const result=await probe(ids);
+  assert.equal(embeds,1);
+  assert.deepEqual(calls,[ids.slice(0,64)]);
+  assert.deepEqual(result.seen,ids.slice(4,6));
+  assert.equal(result.belowThreshold,1);
+  assert.equal(result.rejected,5);
+  assert.deepEqual(result.matches,[{revision,part:5,score:1}]);
+  env.VECTORIZE.getByIds=async()=>new Promise(()=>{});
+  assert.equal((await probe(ids)).status,"vectorize_timeout");
 });
 
 test("missing bindings, opt-out, malformed vectors and service failures keep lexical search", async () => {

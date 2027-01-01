@@ -111,7 +111,7 @@ const draftRule = "初稿でも修正稿でも、同義の見出しをまとめ�
   "文字数指定があれば本文だけを句読点・改行も含めて実測する。範囲外なら固定文と全手順を残して表現を調整し、再計測する。" +
   "最後に全条件を再確認し、両立できない場合は保存せず利用者に確認する。";
 
-const refreshRule = "retry_after_seconds があれば資料が反映中の可能性があります。指定秒数待って同じ引数で最大3回まで再取得してください。案内が消えたら再取得を終え、最後の結果だけを使ってください。";
+const refreshRule = "retry_after_seconds があれば指定秒数待って同じ引数で再取得してください。retry_reason が index_pending（索引作成中）なら最大5回、index_propagating（検索への反映待ち）なら別に最大5回、合計10回までです。案内が消えたら再取得を終え、最後の結果だけを使ってください。";
 
 function workflow(c: Capabilities) {
   const steps = ["公開・承認は行わず、判断は利用者に委ねてください。"];
