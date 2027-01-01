@@ -2,7 +2,8 @@ import { splitOvernightInstruction } from "../../shared/bot-overnight.ts";
 import { inspectReferenceLines, stripReferenceLines } from "../../shared/bot-references.ts";
 import type { PoolClient } from "pg";
 import { z } from "zod";
-import { combineProbes, INDEX_BATCH_SIZE, TOP_K, semanticProbe, type ContextBindings, type SemanticLookup } from "./context-embeddings.ts";
+import { combineProbes, FRESH_BODY_CHARS, INDEX_BATCH_SIZE, TOP_K, semanticProbe,
+  type ContextBindings, type FreshResult, type SemanticLookup } from "./context-embeddings.ts";
 import { AuthenticationError } from "./auth.ts";
 import { BotRequestError, browser, recordDeliveredSources } from "./bot-requests.ts";
 import { documentSearchBody, memoSearchBody, searchPattern } from "./search.ts";
@@ -181,15 +182,40 @@ const materials = (installed: boolean, versions: boolean) => `
   FROM memos m WHERE m.user_id=$1 AND NOT m.protection_enabled
     AND (m.project_id=a.project_id OR (m.project_id IS NULL AND a.project_id IS NULL AND m.id=a.source_memo_id))`;
 
-// Turn only known, completed revision IDs into candidates. Scores never override
-// Phase 1's source, space, attachment and style boundaries.
+const FRESH_SOURCES = 4;
+const nonLexical = `c.priority=5 AND NOT coalesce(c.title ILIKE ANY($8::text[]),false)
+    AND NOT coalesce(c.body ILIKE ANY($8::text[]),false)`;
+
+// Re-read the exact waiting revisions under the current request/connection
+// right before embedding. A new backfill job alone is not a recent edit.
+function freshSources(versions: boolean) {
+  return `SELECT j.revision,c.version,left(c.title,640) AS title,left(coalesce(c.body,''),${FRESH_BODY_CHARS}) AS body,
+      length(coalesce(c.body,''))>${FRESH_BODY_CHARS} AS clipped
+    FROM (${anchor}) a CROSS JOIN LATERAL (${materials(true,versions)}) c
+    JOIN context_index_jobs j ON j.owner_id=$1 AND j.action='index' AND j.state IN ('pending','ready')
+      AND j.kind=c.kind AND j.source_id=c.id AND j.revision=ANY($11::uuid[])
+      AND (j.source_version=c.version OR (j.state='pending' AND j.source_version IS NULL))
+    WHERE a.source_version=$9 AND a.request_version IS NOT DISTINCT FROM $10::text
+      AND (a.document_id IS NULL OR public.context_document_visible($1,a.document_id))
+      AND (a.task_id IS NULL OR public.context_task_visible($1,a.task_id))
+      AND a.project_id IS NOT NULL AND ${nonLexical}
+      AND c.updated_at>(now() AT TIME ZONE 'UTC')-interval '3 minutes'
+    ORDER BY c.updated_at DESC,j.revision LIMIT ${FRESH_SOURCES}`;
+}
+
+// Scores never override the owner, project, attachment and style boundaries.
+// Fresh offsets are generated inside this request for one exact row version.
 function search(installed: boolean, hybrid: boolean, automatic: boolean, versions: boolean) {
   const matches = hybrid ? `
-    SELECT j.revision,j.kind,j.source_id,j.source_version,m.score,j.spans[2*m.part+1] AS part_start,
-      j.spans[2*m.part+2] AS part_length
-    FROM jsonb_to_recordset($13::jsonb) AS m(revision uuid,part int,score float8)
+    SELECT DISTINCT ON (j.revision) j.revision,j.kind,j.source_id,coalesce(m.version,j.source_version) AS source_version,
+      m.score,coalesce(m.part_start,j.spans[2*m.part+1]) AS part_start,
+      coalesce(m.part_length,j.spans[2*m.part+2]) AS part_length
+    FROM jsonb_to_recordset($13::jsonb) AS m(revision uuid,part int,score float8,version text,part_start int,part_length int)
     JOIN context_index_jobs j ON j.revision=m.revision AND j.owner_id=$1 AND j.action='index'
-      AND j.state='ready' AND m.part>=0 AND m.part<j.position` : `
+    WHERE (m.version IS NULL AND j.state='ready' AND m.part>=0 AND m.part<j.position)
+      OR (m.version IS NOT NULL AND j.state IN ('pending','ready')
+        AND (j.source_version=m.version OR (j.state='pending' AND j.source_version IS NULL)))
+    ORDER BY j.revision,m.score DESC,m.part NULLS LAST` : `
     SELECT NULL::text AS kind,NULL::bigint AS source_id,NULL::text AS source_version,
       NULL::float8 AS score,NULL::int AS part_start,NULL::int AS part_length WHERE false`;
   const scored = `
@@ -209,29 +235,30 @@ function search(installed: boolean, hybrid: boolean, automatic: boolean, version
       FROM (${scored}) scored
     ) suggestions
     WHERE priority<5 OR score IS NULL OR match_rank>score OR score>=0.60 OR score=best` : scored;
-  // Both the wait hint and the bounded second pass use the very same
-  // optional, non-lexical sources. No text leaves the DB for this pass.
+  // Only unresolved versions can trigger another wait. A completed direct
+  // comparison stays valid if the same index job becomes ready meanwhile.
   const jobs = hybrid ? `, optional_jobs AS (
     SELECT j.state,j.revision,j.position,j.next_at,c.updated_at
     FROM available c JOIN context_index_jobs j
       ON j.owner_id=$1 AND j.kind=c.kind AND j.source_id=c.id AND j.action='index'
-    WHERE c.priority=5 AND NOT coalesce(c.title ILIKE ANY($8::text[]),false)
-      AND NOT coalesce(c.body ILIKE ANY($8::text[]),false)
+    WHERE ${nonLexical} AND (j.revision::text||':'||c.version)<>ALL($16::text[])
       AND ((j.state='pending' AND j.queued_at>now()-interval '3 minutes')
         OR (j.state='ready' AND j.source_version=c.version AND j.position>0
           AND ($15::boolean OR j.next_at>now()-interval '3 minutes')))
-  )` : "";
-  // Seeing any part of the final batch (even below threshold) resolves
-  // propagation for that revision. Older jobs never extend the wait hint.
-  const progress = hybrid ? `
-    EXISTS (SELECT FROM optional_jobs WHERE state='pending') AS index_pending,
-    EXISTS (SELECT FROM optional_jobs j WHERE state='ready' AND j.next_at>now()-interval '3 minutes'
-      AND NOT EXISTS (
+  ), waiting AS (
+    SELECT * FROM optional_jobs j WHERE state='pending'
+      OR (j.next_at>now()-interval '3 minutes' AND NOT EXISTS (
         SELECT FROM generate_series(
           ((j.position-1)/${INDEX_BATCH_SIZE})*${INDEX_BATCH_SIZE}, j.position-1
         ) AS final_batch(part)
         WHERE (j.revision::text||':'||final_batch.part)=ANY($14::text[])
-      )) AS refresh_suggested,
+      ))
+  )` : "";
+  const progress = hybrid ? `
+    EXISTS (SELECT FROM waiting WHERE state='pending') AS index_pending,
+    EXISTS (SELECT FROM waiting WHERE state='ready') AS refresh_suggested,
+    ARRAY(SELECT revision FROM waiting WHERE updated_at>(now() AT TIME ZONE 'UTC')-interval '3 minutes'
+      ORDER BY updated_at DESC,revision LIMIT ${FRESH_SOURCES}) AS fresh_revisions,
     ARRAY(
       SELECT j.revision::text||':'||(j.position-1-g.n)
       FROM (SELECT * FROM optional_jobs WHERE state='ready'
@@ -304,6 +331,7 @@ async function indexCounts(client: Client, owner: string, project: string): Prom
 type SearchLog = {
   initial_status?: SemanticLookup["status"]; initial_vectorize_ms?: number | null;
   retry_status?: SemanticLookup["status"]; retry_vectorize_ms?: number | null;
+  fresh_status?: FreshResult["status"]; fresh_matches?: number; fresh_ms?: number;
   scoped_requested?: number; scoped_found?: number; scoped_matches?: number;
   scoped_below_threshold?: number; scoped_rejected?: number;
   scoped_status?: SemanticLookup["status"]; scoped_ms?: number | null;
@@ -361,12 +389,14 @@ async function readPack(client: Client, owner: string, subject: string, connecti
     signal?.throwIfAborted();
     if (expiresAt !== undefined && expiresAt*1000 <= Date.now()) throw new BotRequestError("target_unavailable");
   }
-  const params = [...args, style && input.include_style, terms.map(searchPattern), input.limit + 1, terms,
-    source.source_version, source.request_version];
-  const select = async (result: SemanticLookup) => {
-    const hybrid = ["ok","no_hits","vectorize_timeout"].includes(result.status);
+  const filters = [...args, style && input.include_style, terms.map(searchPattern)];
+  const params = [...filters, input.limit + 1, terms, source.source_version, source.request_version];
+  const select = async (result: SemanticLookup, fresh?: FreshResult) => {
+    // A failed index read may still leave a usable request-local embedding.
+    const hybrid = ["ok","no_hits","vectorize_timeout","vectorize_error"].includes(result.status);
     const sql = search(installed,hybrid,!!input.bot_request_id,source.draft_versions === true);
-    const {rows} = await client.query(sql,hybrid ? [...params,JSON.stringify(result.matches),result.seen ?? [],!!result.saturated] : params);
+    const {rows} = await client.query(sql,hybrid ? [...params,
+      JSON.stringify([...result.matches,...(fresh?.matches ?? [])]),result.seen ?? [],!!result.saturated,fresh?.complete ?? []] : params);
     checkActive();
     const current = rows[0];
     if (!current) throw new BotRequestError("target_unavailable");
@@ -391,7 +421,9 @@ async function readPack(client: Client, owner: string, subject: string, connecti
   if (selection.refresh || lookup.status === "vectorize_timeout") {
     // Keep the grant transaction short. Reuse the embedding, never a previous
     // result set: the request, authorization and source version may have changed.
-    if (lookup.status !== "vectorize_timeout") await new Promise(resolve=>setTimeout(resolve,300));
+    if (lookup.status !== "vectorize_timeout" && !selection.current.fresh_revisions?.length) {
+      await new Promise(resolve=>setTimeout(resolve,300));
+    }
     checkActive();
     const valid = await client.query(`SELECT 1 FROM (${anchor}) a
       WHERE a.source_version=$7 AND a.request_version IS NOT DISTINCT FROM $8::text
@@ -407,14 +439,16 @@ async function readPack(client: Client, owner: string, subject: string, connecti
     diagnostics = {initial_status:firstLookup.status,initial_vectorize_ms:firstLookup.vectorize_ms,
       retry_status:next.status,retry_vectorize_ms:next.vectorize_ms};
   }
-  // One extra read at most. Only re-use this call's query vector; never
+  // One scoped index read at most. Only re-use this call's query vector; never
   // trust either the source IDs or excerpts from the pre-read snapshot.
+  let combined = lookup;
   const {scopedIds} = selection;
   if (scopedIds.length && (lookup.status==="ok" || lookup.status==="no_hits")) {
     checkActive();
     const scoped = await probe(scopedIds);
     checkActive();
-    selection = await select(combineProbes(lookup,scoped));
+    combined = combineProbes(lookup,scoped);
+    selection = await select(combined);
     diagnostics.scoped_requested=scopedIds.length;
     diagnostics.scoped_found=scoped.seen?.length ?? 0;
     diagnostics.scoped_matches=scoped.matched_revisions;
@@ -422,6 +456,22 @@ async function readPack(client: Client, owner: string, subject: string, connecti
     diagnostics.scoped_rejected=scoped.rejected;
     diagnostics.scoped_status=scoped.status;
     diagnostics.scoped_ms=scoped.vectorize_ms;
+  }
+  const revisions: string[] = selection.current.fresh_revisions ?? [];
+  if (selection.refresh && selection.current.project_id && revisions.length) {
+    checkActive();
+    const sources = await client.query(freshSources(source.draft_versions === true),
+      [...filters,source.source_version,source.request_version,revisions]);
+    checkActive();
+    const fresh = sources.rows.length ? await probe.fresh(sources.rows,combined.seen ?? []) : null;
+    checkActive();
+    if (fresh) {
+      diagnostics.fresh_status=fresh.status;
+      diagnostics.fresh_matches=fresh.matches.length;
+      diagnostics.fresh_ms=fresh.ms;
+    }
+    // Re-authorize even after a failed comparison or loss of all candidates.
+    selection = await select(combined,fresh ?? undefined);
   }
   const {rows,current,pack,refresh} = selection;
   if (diagnostics.retry_status || diagnostics.scoped_status) diagnostics.refresh_suggested=refresh;
