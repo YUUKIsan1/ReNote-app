@@ -31,7 +31,7 @@ export interface Env {
     getByIds(ids:string[]): Promise<unknown>;
     query(vector:number[], options:{namespace:string; topK:number; returnValues:false; returnMetadata:"none"}): Promise<unknown>;
   };
-  CONTEXT_QUEUE?: { send(body: {revision:string; lease:string}): Promise<unknown> };
+  CONTEXT_QUEUE?: { send(body: {revision:string; lease:string; lockRetry?:number}, options?:{delaySeconds:number}): Promise<unknown> };
   MCP_STYLE_NOTE_ENABLED?: string;
   BOT_REQUEST_MUSE_ENABLED?: string;
   /** Opt-in fixed-field diagnostics; enabled only by generated isolated STG config. */

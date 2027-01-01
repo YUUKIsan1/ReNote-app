@@ -5,7 +5,9 @@ import { bounded, embed, enabled, indexingScope, namespace, paragraphs, INDEX_BA
 import type { Env } from "./types.ts";
 
 type Client = Pick<PoolClient,"query">;
-const ticket = z.strictObject({revision:z.uuid(), lease:z.uuid()});
+const LOCK_RETRY_SECONDS = [2,5,10];
+const ticket = z.strictObject({revision:z.uuid(), lease:z.uuid(),
+  lockRetry:z.number().int().min(1).max(LOCK_RETRY_SECONDS.length).optional()});
 type Ticket = z.infer<typeof ticket>;
 export type ContextBatch = {messages: readonly {body:unknown; ack():void; retry():void}[]};
 const MAX_ATTEMPTS = 5;
@@ -160,13 +162,24 @@ export async function dispatchContext(client: Client, env: ContextBindings) {
   // A locked backfill page must not block unrelated protection/deletion jobs.
   if (scope === "all") await backfillContext(client).catch(reportFailure);
   else if (scope) await backfillOwner(client,scope).catch(reportFailure);
-  await enqueue(client,env,await claim(client,scope));
+  await enqueue(client,env,await claim(client,scope),"cron");
 }
 
-async function enqueue(client: Client, env: ContextBindings, tickets: Ticket[]) {
+async function enqueue(client: Client, env: ContextBindings, tickets: Ticket[],
+  origin: "cron" | "save" | "continued" | "lock_retry", lockRetry=0) {
+  const delaySeconds = LOCK_RETRY_SECONDS[lockRetry-1];
+  let sent = 0;
   for (const work of tickets) {
-    try { await env.CONTEXT_QUEUE!.send(work); }
+    try {
+      if (delaySeconds) await env.CONTEXT_QUEUE!.send({...work,lockRetry},{delaySeconds});
+      else await env.CONTEXT_QUEUE!.send(work);
+      sent++;
+    }
     catch { await fail(client,work,false,"queue_send_error"); }
+  }
+  if (sent) {
+    try { console.info(JSON.stringify({event:"context_index.dispatch",origin,sent,delay_seconds:delaySeconds ?? 0})); }
+    catch { /* Diagnostics must not affect delivery. */ }
   }
 }
 
@@ -176,7 +189,7 @@ export type ContextExecution = {waitUntil(promise: Promise<unknown>): void};
 
 // A save never runs the global backfill or takes over a lease, retry or deletion.
 // The SQL trigger already committed the jobs. A missed wake-up is recovered by cron.
-export async function dispatchSavedContext(client: Client, env: ContextBindings, owner: string, kind: SourceKind, ids: string[], revision?: string) {
+export async function dispatchSavedContext(client: Client, env: ContextBindings, owner: string, kind: SourceKind, ids: string[], revision?: string, lockRetry=0) {
   if (!enabled(env,owner) || !ids.length) return;
   const tickets = await transaction(client, () => client.query<Ticket>(`WITH due AS (
     SELECT revision FROM context_index_jobs
@@ -185,7 +198,7 @@ export async function dispatchSavedContext(client: Client, env: ContextBindings,
       AND ($5::uuid IS NULL OR revision=$5) AND NOT ${pausing}
     ORDER BY next_at,revision LIMIT 50 FOR UPDATE SKIP LOCKED
   ) ${leaseDue}`, [owner,kind,INDEX_BATCH_SIZE,ids,revision ?? null]));
-  await enqueue(client,env,tickets.rows);
+  await enqueue(client,env,tickets.rows,lockRetry ? "lock_retry" : revision ? "continued" : "save",lockRetry);
 }
 
 export function scheduleSavedContext(env: Env, ctx: ContextExecution | undefined, owner: string, kind: SourceKind, ids: string[]) {
@@ -289,20 +302,21 @@ async function paused(c: Client, owner:string) {
   const subject = account.rows[0]?.subject;
   if (!subject) return false;
   const storage = await c.query("SELECT pg_try_advisory_xact_lock_shared(hashtextextended($1::text,0)) AS ok",["storage-upload:"+subject]);
-  if (!storage.rows[0].ok) return true;
+  if (!storage.rows[0].ok) return "storage_busy";
   const lock = await c.query("SELECT pg_try_advisory_xact_lock_shared(hashtext($1::text)) AS ok",["account:"+subject]);
-  if (!lock.rows[0].ok) return true;
+  if (!lock.rows[0].ok) return "account_busy";
   const block = await c.query(`SELECT FROM withdrawal_storage_cleanups w WHERE w.supabase_id=$1
     AND NOT EXISTS(SELECT FROM withdrawn_users x WHERE x.supabase_id=w.supabase_id)`,[subject]);
-  return !!block.rowCount;
+  return block.rowCount ? "withdrawal_pending" : false;
 }
 
 type Outcome = {outcome: string; reason: string};
 async function applyJob(c: Client, env: ContextBindings, job: Job): Promise<Outcome> {
   const {owner_id,source_id,revision,position} = job;
-  if ((job.action==="index" && !enabled(env,owner_id)) || await paused(c,owner_id)) {
+  const pause = job.action==="index" && !enabled(env,owner_id) ? "disabled" : await paused(c,owner_id);
+  if (pause) {
     await c.query("UPDATE context_index_jobs SET lease=NULL,attempts=0,written=CASE WHEN action='index' THEN position ELSE written END,next_at=clock_timestamp() WHERE revision=$1",[revision]);
-    return {outcome:"deferred", reason: job.action==="index" && !enabled(env,owner_id) ? "disabled" : "paused"};
+    return {outcome:"deferred", reason:pause};
   }
   if (job.action==="delete") {
     // The account may have resumed after the observation transaction.
@@ -390,8 +404,12 @@ export async function processContextTicket(client:Client, env:ContextBindings, w
     ...done, ...timing, duration_ms: duration, completed_ms: timing.started_ms == null ? null : timing.started_ms + duration});
   // Each batch commits before the next lease. Edits invalidate the revision,
   // and delete/recheck jobs keep their original scheduling policy.
-  if (job?.action === "index" && done.reason === "more_parts") {
-    await dispatchSavedContext(client,env,job.owner_id,job.kind,[job.source_id],work.revision).catch(reportFailure);
+  const busy = done.reason === "storage_busy" || done.reason === "account_busy";
+  const lockRetry = busy ? (work.lockRetry ?? 0)+1 : 0;
+  if (job?.action === "index" && (done.reason === "more_parts" || (busy && lockRetry <= LOCK_RETRY_SECONDS.length))) {
+    // Re-reserve after commit. No sleep under a DB lock, and cron can pick up
+    // an unleased revision if contention persists or the source changes.
+    await dispatchSavedContext(client,env,job.owner_id,job.kind,[job.source_id],work.revision,lockRetry).catch(reportFailure);
   }
 }
 

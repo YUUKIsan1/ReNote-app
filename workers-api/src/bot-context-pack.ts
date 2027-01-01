@@ -2,7 +2,7 @@ import { splitOvernightInstruction } from "../../shared/bot-overnight.ts";
 import { inspectReferenceLines, stripReferenceLines } from "../../shared/bot-references.ts";
 import type { PoolClient } from "pg";
 import { z } from "zod";
-import { combineProbes, INDEX_BATCH_SIZE, semanticProbe, type ContextBindings, type SemanticLookup } from "./context-embeddings.ts";
+import { combineProbes, INDEX_BATCH_SIZE, TOP_K, semanticProbe, type ContextBindings, type SemanticLookup } from "./context-embeddings.ts";
 import { AuthenticationError } from "./auth.ts";
 import { BotRequestError, browser, recordDeliveredSources } from "./bot-requests.ts";
 import { documentSearchBody, memoSearchBody, searchPattern } from "./search.ts";
@@ -28,19 +28,24 @@ type Hit = {
 
 function wordsFor(text: string): string[] {
   // Keep Japanese compounds even when there are no spaces around particles.
-  const parts = stripReferenceLines(text).match(/[\p{Script=Han}々]+|[\p{Script=Katakana}ー]+|[\p{Script=Hiragana}]{3,}|[\p{Script=Latin}\p{N}%_\\]+/gu) ?? [];
+  const parts = text.match(/[\p{Script=Han}々]+|[\p{Script=Katakana}ー]+|[\p{Script=Hiragana}]{3,}|[\p{Script=Latin}\p{N}%_\\]+/gu) ?? [];
   return parts.filter(s => s.length <= 100 && !/^(ください|してください|について|します)$/.test(s));
 }
 
-function termsFor(title: string, instruction: string, mode: string | null): string[] {
+function searchText(title: string, instruction: string, mode: string | null) {
   // A redo can quote an overnight template even when its own deadline mode changed.
   const parts = mode === "overnight" || instruction.startsWith("やり直し：") ? splitOvernightInstruction(instruction) : null;
   const prompt = parts?.corrections ?? instruction;
   const note = parts?.note ?? "";
-  const groups = [prompt.replace(/^やり直し：/gm, ""), note, title].map(wordsFor);
+  const text = [prompt.replace(/^やり直し：/gm, ""), note, title].map(s=>stripReferenceLines(s).trim());
+  const groups = text.map(wordsFor);
   // Reserve a term per source so a long correction cannot displace the note or title.
   const first = groups.flatMap(words => words.slice(0, 1));
-  return [...new Set([...first, ...groups.flat()])].slice(0, 8);
+  const words = [...new Set([...first, ...groups.flat()])].slice(0, 8);
+  // Keep particles, compounds and word order in the embedding. Reserve space
+  // for the owner's note and title even after a long correction.
+  const semantic = text.map((s,i)=>Array.from(s).slice(0,[350,160,128][i]).join("")).filter(Boolean).join("\n");
+  return {words,semantic};
 }
 
 function excerptFor(hit: Hit, terms: string[]) {
@@ -204,28 +209,42 @@ function search(installed: boolean, hybrid: boolean, automatic: boolean, version
       FROM (${scored}) scored
     ) suggestions
     WHERE priority<5 OR score IS NULL OR match_rank>score OR score>=0.60 OR score=best` : scored;
-  // A hit from an earlier upsert does not establish that the final batch is
-  // searchable. Count any observed part of that batch, even below the cutoff.
-  const refresh = hybrid ? `EXISTS (
-    SELECT 1 FROM available c JOIN context_index_jobs j
+  // Both the wait hint and the bounded second pass use the very same
+  // optional, non-lexical sources. No text leaves the DB for this pass.
+  const jobs = hybrid ? `, optional_jobs AS (
+    SELECT j.state,j.revision,j.position,j.next_at,c.updated_at
+    FROM available c JOIN context_index_jobs j
       ON j.owner_id=$1 AND j.kind=c.kind AND j.source_id=c.id AND j.action='index'
     WHERE c.priority=5 AND NOT coalesce(c.title ILIKE ANY($8::text[]),false)
       AND NOT coalesce(c.body ILIKE ANY($8::text[]),false)
       AND ((j.state='pending' AND j.queued_at>now()-interval '3 minutes')
         OR (j.state='ready' AND j.source_version=c.version AND j.position>0
-          AND j.next_at>now()-interval '90 seconds'
-          AND NOT EXISTS (
-            SELECT FROM generate_series(
-              ((j.position-1)/${INDEX_BATCH_SIZE})*${INDEX_BATCH_SIZE}, j.position-1
-            ) AS final_batch(part)
-            WHERE (j.revision::text||':'||final_batch.part)=ANY($14::text[])
-          )))
-  )` : "false";
+          AND ($15::boolean OR j.next_at>now()-interval '3 minutes')))
+  )` : "";
+  // Seeing any part of the final batch (even below threshold) resolves
+  // propagation for that revision. Older jobs never extend the wait hint.
+  const progress = hybrid ? `
+    EXISTS (SELECT FROM optional_jobs WHERE state='pending') AS index_pending,
+    EXISTS (SELECT FROM optional_jobs j WHERE state='ready' AND j.next_at>now()-interval '3 minutes'
+      AND NOT EXISTS (
+        SELECT FROM generate_series(
+          ((j.position-1)/${INDEX_BATCH_SIZE})*${INDEX_BATCH_SIZE}, j.position-1
+        ) AS final_batch(part)
+        WHERE (j.revision::text||':'||final_batch.part)=ANY($14::text[])
+      )) AS refresh_suggested,
+    ARRAY(
+      SELECT j.revision::text||':'||(j.position-1-g.n)
+      FROM (SELECT * FROM optional_jobs WHERE state='ready'
+        ORDER BY updated_at DESC,revision LIMIT ${TOP_K}) j
+      CROSS JOIN LATERAL generate_series(0,least(j.position,${TOP_K})-1) g(n)
+      WHERE (j.revision::text||':'||(j.position-1-g.n))<>ALL($14::text[])
+      ORDER BY g.n,j.updated_at DESC,j.revision LIMIT ${TOP_K}
+    ) AS scoped_ids` : "false AS refresh_suggested";
   return `WITH a AS (${anchor}), matches AS (${matches}), available AS NOT MATERIALIZED (
       SELECT m.* FROM a CROSS JOIN LATERAL (${materials(installed, versions)}) m
-    )
+    )${jobs}
     SELECT a.task_id::text,a.project_id::text,a.request_id::text,a.operation,hit.*,
-      ${refresh} AS refresh_suggested
+      ${progress}
     FROM a LEFT JOIN LATERAL (
       SELECT ranked.priority,ranked.kind,ranked.id::text,left(coalesce(ranked.title,'メモ'),201) AS title,
         to_char(ranked.updated_at,'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at,
@@ -282,13 +301,17 @@ async function indexCounts(client: Client, owner: string, project: string): Prom
   }
 }
 
-type RetryLog = {
-  initial_status: SemanticLookup["status"]; initial_vectorize_ms: number | null;
-  retry_status: SemanticLookup["status"]; retry_vectorize_ms: number | null; refresh_suggested: boolean;
+type SearchLog = {
+  initial_status?: SemanticLookup["status"]; initial_vectorize_ms?: number | null;
+  retry_status?: SemanticLookup["status"]; retry_vectorize_ms?: number | null;
+  scoped_requested?: number; scoped_found?: number; scoped_matches?: number;
+  scoped_below_threshold?: number; scoped_rejected?: number;
+  scoped_status?: SemanticLookup["status"]; scoped_ms?: number | null;
+  refresh_suggested?: boolean; retry_reason?: "index_pending" | "index_propagating";
 };
 
 async function logSemanticSearch(client: Client, owner: string, lookup: SemanticLookup,
-  hits: {reason?: string}[], pack: ReturnType<typeof buildContextPack>, project: string | null, retry?: RetryLog) {
+  hits: {reason?: string}[], pack: ReturnType<typeof buildContextPack>, project: string | null, diagnostics: SearchLog) {
   try {
     // Unassigned sources do not belong to a shared project.
     const index = project != null && lookup.status !== "not_installed" ? await indexCounts(client, owner, project) : null;
@@ -296,10 +319,11 @@ async function logSemanticSearch(client: Client, owner: string, lookup: Semantic
     console.info(JSON.stringify({
       event: "context_search",
       semantic_status: lookup.status,
-      ...retry,
+      ...diagnostics,
       embedding_ms: lookup.embedding_ms,
       vectorize_ms: lookup.vectorize_ms,
       vector_rows: lookup.vector_rows,
+      ...(lookup.saturated ? {global_top_k_full:true} : {}),
       matched_revisions: lookup.matched_revisions,
       semantic_candidates: hits.filter(h => h.reason === "意味の近さ").length,
       semantic_items: delivered.filter(i => i.reason === "意味の近さ").length,
@@ -327,7 +351,8 @@ async function readPack(client: Client, owner: string, subject: string, connecti
       AND ($3::bigint IS NULL OR public.context_task_visible($1,$3)) AS safe`, [owner,source.document_id,source.task_id]);
     if (!ok.rows[0]?.safe) throw new BotRequestError("target_unavailable");
   }
-  const words = input.query ? [input.query] : termsFor(source.title, source.instruction ?? "", source.request_mode);
+  const {words,semantic} = input.query ? {words:[input.query],semantic:input.query}
+    : searchText(source.title, source.instruction ?? "", source.request_mode);
   // A particle boundary can leave a single kanji such as 送. Preserve the full
   // embedding query and explicit searches, but avoid incidental substring hits.
   const longer = words.filter(word => [...word].length > 1);
@@ -341,7 +366,7 @@ async function readPack(client: Client, owner: string, subject: string, connecti
   const select = async (result: SemanticLookup) => {
     const hybrid = ["ok","no_hits","vectorize_timeout"].includes(result.status);
     const sql = search(installed,hybrid,!!input.bot_request_id,source.draft_versions === true);
-    const {rows} = await client.query(sql,hybrid ? [...params,JSON.stringify(result.matches),result.seen ?? []] : params);
+    const {rows} = await client.query(sql,hybrid ? [...params,JSON.stringify(result.matches),result.seen ?? [],!!result.saturated] : params);
     checkActive();
     const current = rows[0];
     if (!current) throw new BotRequestError("target_unavailable");
@@ -349,17 +374,20 @@ async function readPack(client: Client, owner: string, subject: string, connecti
     // Optional hits can be displaced by a stronger new match. Only a budget
     // exhausted by fixed items (task, attachments, etc.) rules out a refresh.
     const used = pack.items.length + Number(!!pack.previous_draft);
-    const refresh = current.refresh_suggested === true && (
+    const room = (
       (used < input.limit && pack.budget.used_chars < input.max_chars) ||
       rows.slice(0,used).some(r=>r.priority===5));
-    return {rows,current,pack,refresh};
+    const refresh = room && (current.index_pending === true || current.refresh_suggested === true);
+    const scopedIds: string[] = room && current.project_id && (result.saturated || current.refresh_suggested)
+      ? current.scoped_ids ?? [] : [];
+    return {rows,current,pack,refresh,scopedIds};
   };
   checkActive();
-  const probe = semanticProbe(env,owner,input.query ?? words.join(" "));
+  const probe = semanticProbe(env,owner,semantic);
   let lookup: SemanticLookup = installed ? await probe()
     : {status:"not_installed", matches:[], embedding_ms:null, vectorize_ms:null, vector_rows:null, matched_revisions:0};
   let selection = await select(lookup);
-  let retry: RetryLog | undefined;
+  let diagnostics: SearchLog = {};
   if (selection.refresh || lookup.status === "vectorize_timeout") {
     // Keep the grant transaction short. Reuse the embedding, never a previous
     // result set: the request, authorization and source version may have changed.
@@ -376,10 +404,28 @@ async function readPack(client: Client, owner: string, subject: string, connecti
     const next = await probe();
     lookup = combineProbes(firstLookup,next);
     selection = await select(lookup);
-    retry = {initial_status:firstLookup.status,initial_vectorize_ms:firstLookup.vectorize_ms,
-      retry_status:next.status,retry_vectorize_ms:next.vectorize_ms,refresh_suggested:selection.refresh};
+    diagnostics = {initial_status:firstLookup.status,initial_vectorize_ms:firstLookup.vectorize_ms,
+      retry_status:next.status,retry_vectorize_ms:next.vectorize_ms};
+  }
+  // One extra read at most. Only re-use this call's query vector; never
+  // trust either the source IDs or excerpts from the pre-read snapshot.
+  const {scopedIds} = selection;
+  if (scopedIds.length && (lookup.status==="ok" || lookup.status==="no_hits")) {
+    checkActive();
+    const scoped = await probe(scopedIds);
+    checkActive();
+    selection = await select(combineProbes(lookup,scoped));
+    diagnostics.scoped_requested=scopedIds.length;
+    diagnostics.scoped_found=scoped.seen?.length ?? 0;
+    diagnostics.scoped_matches=scoped.matched_revisions;
+    diagnostics.scoped_below_threshold=scoped.belowThreshold;
+    diagnostics.scoped_rejected=scoped.rejected;
+    diagnostics.scoped_status=scoped.status;
+    diagnostics.scoped_ms=scoped.vectorize_ms;
   }
   const {rows,current,pack,refresh} = selection;
+  if (diagnostics.retry_status || diagnostics.scoped_status) diagnostics.refresh_suggested=refresh;
+  if (refresh) diagnostics.retry_reason=current.index_pending ? "index_pending" : "index_propagating";
   if (installed && current.request_id && current.operation === "create_document_draft") {
     // Record only what survived both budgets. Both callers hold the account
     // transaction until this receipt commits, so a failed receipt yields no pack.
@@ -389,10 +435,10 @@ async function readPack(client: Client, owner: string, subject: string, connecti
       kind:s.kind==="draft" || s.kind==="style_note" ? "document" : s.kind,
     })));
   }
-  await logSemanticSearch(client, owner, lookup, rows.filter(r => r.id), pack, current.project_id, retry);
+  await logSemanticSearch(client, owner, lookup, rows.filter(r => r.id), pack, current.project_id, diagnostics);
   return {
     ...pack,
-    ...(refresh ? { retry_after_seconds: 30 } : {}),
+    ...(refresh ? { retry_after_seconds: 30, retry_reason: diagnostics.retry_reason } : {}),
     request: current.request_id ? { id: current.request_id, operation: current.operation } : null,
     scope: { task_id: current.task_id, project_id: current.project_id },
   };

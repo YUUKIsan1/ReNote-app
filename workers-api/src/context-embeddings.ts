@@ -2,7 +2,8 @@ import type { Env } from "./types.ts";
 
 const MODEL = "@cf/baai/bge-m3";
 const DIMENSIONS = 1024;
-const TOP_K = 64;
+const MIN_SCORE = 0.45;
+export const TOP_K = 64;
 export const INDEX_BATCH_SIZE = 8;
 export type Match = {revision: string; part: number; score: number};
 export type ContextBindings = Pick<Env,"CONTEXT_SEMANTIC_ENABLED"|"VECTORIZE"|"AI"|"CONTEXT_QUEUE">;
@@ -62,7 +63,7 @@ export function parseMatches(rows: unknown, seen?: Set<string>): Match[] {
     const [,revision,part] = match;
     // A visible but weak match is not a pending write.
     seen?.add(row.id);
-    if (row.score < 0.45) continue;
+    if (row.score < MIN_SCORE) continue;
     if ((best.get(revision)?.score ?? 0) < row.score) best.set(revision,{revision,part:Number(part),score:row.score});
   }
   return [...best.values()];
@@ -85,7 +86,8 @@ export type SemanticLookup = {
   status: SemanticStatus; matches: Match[];
   embedding_ms: number | null; vectorize_ms: number | null;
   // Raw Vectorize rows, and revisions left after score and ID validation.
-  vector_rows: number | null; matched_revisions: number; seen?: string[];
+  vector_rows: number | null; matched_revisions: number; seen?: string[]; saturated?: boolean;
+  belowThreshold?: number; rejected?: number;
 };
 const elapsed = (from: number) => Math.max(0, Math.round(performance.now() - from));
 const timedOut = (error: unknown) => error instanceof Error && error.message === "Context service timeout";
@@ -94,7 +96,7 @@ const timedOut = (error: unknown) => error instanceof Error && error.message ===
 export function semanticProbe(env: ContextBindings, owner: string, query: string) {
   let vector: number[] | undefined;
   let embeddingMs: number | null = null;
-  return async (): Promise<SemanticLookup> => {
+  return async (ids?: string[]): Promise<SemanticLookup> => {
     const result: SemanticLookup = {status:"not_configured", matches:[], embedding_ms:null, vectorize_ms:null,
       vector_rows:null, matched_revisions:0};
     if (indexingScope(env) === null) return result;
@@ -109,7 +111,7 @@ export function semanticProbe(env: ContextBindings, owner: string, query: string
       }
       embeddingMs = elapsed(started);
     }
-    return queryVector(env,owner,vector,{...result,embedding_ms:embeddingMs});
+    return queryVector(env,owner,vector,{...result,embedding_ms:embeddingMs},ids);
   };
 }
 
@@ -130,29 +132,60 @@ export function combineProbes(first: SemanticLookup, next: SemanticLookup): Sema
   }
   return {...next,status:best.size?"ok":"no_hits",matches:[...best.values()],matched_revisions:best.size,
     vector_rows:(first.vector_rows ?? 0) + (next.vector_rows ?? 0),
+    saturated:first.saturated || next.saturated,
     seen:[...new Set([...(first.seen ?? []),...(next.seen ?? [])])]};
 }
 
-async function queryVector(env: ContextBindings, owner: string, vector: number[], result: SemanticLookup): Promise<SemanticLookup> {
-  let response: {matches?:unknown};
+// Reuse the index's cosine metric. Only score the exact parts authorized by
+// the DB, even if the service returns extra rows or a different namespace.
+function scopedScores(rows: unknown[], ids: string[], owner: string, query: number[]) {
+  const wanted = new Set(ids);
+  const scores: {id:string; score:number}[] = [];
+  const queryNorm = Math.sqrt(query.reduce((sum,x)=>sum+x*x,0));
+  for (const row of rows.slice(0,TOP_K)) {
+    if (!row || typeof row !== "object" || !("id" in row) || typeof row.id !== "string" || !wanted.has(row.id)
+      || !("namespace" in row) || row.namespace !== namespace(owner) || !("values" in row)) continue;
+    const v = row.values;
+    if (!(Array.isArray(v) || v instanceof Float32Array || v instanceof Float64Array) || v.length !== DIMENSIONS) continue;
+    let dot=0, norm=0;
+    for (let i=0; i<DIMENSIONS; i++) {
+      if (!Number.isFinite(v[i])) { norm=0; break; }
+      dot+=v[i]*query[i];
+      norm+=v[i]*v[i];
+    }
+    if (!norm || !Number.isFinite(norm) || !Number.isFinite(dot)) continue;
+    wanted.delete(row.id);
+    scores.push({id:row.id,score:dot/(Math.sqrt(norm)*queryNorm)});
+  }
+  return scores;
+}
+
+async function queryVector(env: ContextBindings, owner: string, vector: number[], result: SemanticLookup, ids?: string[]): Promise<SemanticLookup> {
   const started = performance.now();
   try {
-    response = await bounded(() => env.VECTORIZE!.query(vector,{
-      namespace:namespace(owner), topK:TOP_K, returnValues:false, returnMetadata:"none",
-    }), 1000) as {matches?:unknown};
-  } catch (error) {
-    return {...result, status: timedOut(error) ? "vectorize_timeout" : "vectorize_error", vectorize_ms: elapsed(started)};
-  }
-  result.vectorize_ms = elapsed(started);
-  try {
-    const rows = response?.matches;
+    let rows: unknown;
+    if (ids) {
+      const keys = ids.slice(0,TOP_K);
+      const response = await bounded(() => env.VECTORIZE!.getByIds(keys),650);
+      if (!Array.isArray(response)) return {...result,status:"vectorize_error",vectorize_ms:elapsed(started)};
+      const scores = scopedScores(response,keys,owner,vector);
+      result.rejected = response.length - scores.length;
+      result.belowThreshold = scores.filter(row=>row.score < MIN_SCORE).length;
+      rows = scores;
+    } else {
+      const response = await bounded(() => env.VECTORIZE!.query(vector,{
+        namespace:namespace(owner), topK:TOP_K, returnValues:false, returnMetadata:"none",
+      }), 1000) as {matches?:unknown};
+      rows = response?.matches;
+    }
+    result.vectorize_ms = elapsed(started);
     if (!Array.isArray(rows)) return {...result, status:"vectorize_error"};
     const seen = new Set<string>();
     const matches = parseMatches(rows,seen);
     return {...result, status: matches.length ? "ok" : "no_hits", matches,
-      vector_rows: rows.length, matched_revisions: matches.length, seen:[...seen]};
-  } catch {
-    return {...result, status:"vectorize_error"};
+      vector_rows: rows.length, matched_revisions: matches.length, seen:[...seen], saturated:!ids && rows.length>=TOP_K};
+  } catch (error) {
+    return {...result, status: timedOut(error) ? "vectorize_timeout" : "vectorize_error", vectorize_ms: elapsed(started)};
   }
 }
 
