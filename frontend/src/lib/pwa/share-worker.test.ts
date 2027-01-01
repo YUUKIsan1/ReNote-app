@@ -77,3 +77,20 @@ test("background sync skips review tabs and still notifies private tabs", async 
   await pending
   assert.deepEqual(sent, [["/memos", "RENOTE_OUTBOX_FLUSH"]])
 })
+
+test("offline POST is handled locally without fetching or caching shared data",async()=>{
+  const url=new URL("/share/receive",self.location.origin)
+  const request=new Request(url,{method:"POST",body:new URLSearchParams({text:"example"})})
+  Object.defineProperty(request,"destination",{value:"document"})
+  const route=s.config.runtimeCaching.find(r=>r.method==="POST"&&r.matcher({url,request}))
+  assert.ok(route)
+  const before=s.fetches.length
+  s.offline=true
+  try {
+    const response=await route.handler({request})
+    assert.equal(response.status,200)
+    assert.match(await response.text(),/location.replace\("\/share"\)/)
+    assert.equal(s.fetches.length,before)
+    assert.equal(cache.size,0)
+  } finally {s.offline=false}
+})

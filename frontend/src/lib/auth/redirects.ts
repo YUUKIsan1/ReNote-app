@@ -13,6 +13,7 @@ export function getSafeRedirectPath(value: string | null | undefined): string {
 
     const url = new URL(value, REDIRECT_BASE_URL)
     if (url.origin === REDIRECT_BASE_URL) {
+      if (/^\/share(?:\/|$)/.test(url.pathname)) return "/share"
       return `${url.pathname}${url.search}`
     }
   } catch {

@@ -38,12 +38,25 @@ function isPublicPath(pathname: string) {
 
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl
+  // The intake writes no server data. Never redirect a POST body to the login handler.
+  if (pathname === "/share/receive" && request.method === "POST") return NextResponse.next()
   if (isPublicPath(pathname)) {
     return NextResponse.next()
   }
 
   const { response, user } = await updateSession(request)
   const protectedPath = matchesPath(pathname, PROTECTED_PATHS)
+
+  if (matchesPath(pathname, ["/share"])) {
+    const legacy = ["title", "text", "url"].some(key => request.nextUrl.searchParams.has(key))
+    if (user && !legacy && (request.method === "GET" || request.method === "HEAD")) return response
+    const destination = user ? "/share" : createLoginPath("/share")
+    const clean = NextResponse.redirect(new URL(destination, request.url), 303)
+    clean.headers.set("Referrer-Policy", "no-referrer")
+    clean.headers.set("Cache-Control", "private, no-store")
+    for (const cookie of response.cookies.getAll()) clean.cookies.set(cookie)
+    return clean
+  }
 
   if (!user && protectedPath) {
     // Never forward a single-use Google authorization code through the login URL.

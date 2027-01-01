@@ -252,3 +252,77 @@ test("a first visit survives a script failure and task drafts do not break the p
   assert.deepEqual(responses, [200, 200, 200, 200, 200, 200])
   assert.deepEqual(chunkResponses, [503, 200])
 })
+
+async function checkShareCapture() {
+  const check = (ok, reason) => { if (!ok) throw Error(reason) }
+  const wait = async ready => {
+    const end = Date.now() + 9000
+    while (!ready()) {
+      check(Date.now() < end, "share navigation timed out")
+      await new Promise(resolve => setTimeout(resolve, 30))
+    }
+  }
+  const view = window.open("about:blank", "share-test")
+  const post = async (owner, body) => {
+    if (owner) localStorage.setItem("renote.share.owner", owner)
+    else localStorage.removeItem("renote.share.owner")
+    const form = document.createElement("form")
+    Object.assign(form, { method: "post", target: "share-test", action: "/share/receive" })
+    const input = document.createElement("input")
+    Object.assign(input, { name: "text", value: body })
+    form.append(input)
+    document.documentElement.append(form)
+    const old = view.document
+    form.submit()
+    form.remove()
+    await wait(() => view.document !== old && view.location.pathname === "/share" && view.document.readyState === "complete")
+    check(view.location.href === location.origin + "/share", "share URL contained data")
+    const pending = JSON.parse(view.sessionStorage.getItem("renote.share.pending"))
+    if (owner) {
+      check(pending?.owner === owner && new URLSearchParams(pending.body).get("text") === body, "wrong handoff")
+      check(!view.document.body.innerText.includes(body), "content in shell")
+    } else check(!pending, "ownerless handoff")
+  }
+  await post(null, "no-owner")
+  await post("a", "before worker")
+  await navigator.serviceWorker.register("/sw.js")
+  await navigator.serviceWorker.ready
+  await wait(() => navigator.serviceWorker.controller)
+  await post("a", "worker online")
+  await fetch("/offline", { method: "POST" })
+  await post("a", "worker offline")
+  view.close()
+}
+
+test("share POST stays tab-local with or without a worker and reuses the offline shell", {timeout:45000}, async t => {
+  const { receiveShare } = await import("../src/lib/share/handoff.ts")
+  const worker = await build({
+    entryPoints: ["src/app/sw.ts"], bundle: true, write: false,
+    define: { "process.env.NODE_ENV": '"production"', "self.__SW_MANIFEST": '[{"url":"/~offline","revision":"fixture"}]' },
+  })
+  let offline = false, posts = 0
+  await checkInChrome(t, checkShareCapture, (port, reject) => (req, res, path) => {
+    if (req.url.includes("?")) return reject(Error("unexpected navigation query"))
+    if (path === "/sw.js") {
+      res.setHeader("Content-Type", "application/javascript")
+      return res.end(worker.outputFiles[0].contents)
+    }
+    if (path === "/offline") { offline = true; return res.end() }
+    if (offline) return req.socket.destroy()
+    if (path === "/share/receive" && req.method === "POST") {
+      posts++
+      const request = new Request("http://127.0.0.1:" + port + path, {
+        method: "POST", headers: req.headers, body: req, duplex: "half",
+      })
+      receiveShare(request).then(async response => {
+        res.writeHead(response.status, Object.fromEntries(response.headers))
+        res.end(await response.text())
+      }).catch(reject)
+      return
+    }
+    res.setHeader("Content-Type", "text/html; charset=utf-8")
+    if (path === "/share" || path === "/~offline") return res.end("<body>shell</body>")
+    res.writeHead(404).end()
+  })
+  assert.equal(posts, 2, "only requests before SW activation should reach the server")
+})

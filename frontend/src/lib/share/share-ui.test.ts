@@ -30,7 +30,9 @@ const {act,createElement,StrictMode,createRoot,ShareTargetClient,QueuedOfflineEr
 after(()=>{stop();win.happyDOM.close();rmSync(dir,{recursive:true,force:true})})
 async function fixture(t,options={}){
   const search=options.search??new URLSearchParams({title:"記事を読む",text:"確認する本文",url:"https://example.com/read"}).toString()
-  win.history.replaceState({router:"keep"},"","/share?"+search)
+  win.sessionStorage.clear()
+  win.history.replaceState({router:"keep"},"","/share"+(options.legacy??""))
+  if(search) win.sessionStorage.setItem("renote.share.pending",JSON.stringify({owner:"owner-a",expires:Date.now()+600000,body:search,...options.pendingShare}))
   const s={owner:"owner-a",listeners:new Set(),writes:[],offline:false,fail:false,pending:null,...options}
   s.save=async(kind,input,owner)=>{s.writes.push({kind,input,owner});if(s.pending)await s.pending;if(s.offline)throw new QueuedOfflineError();if(s.fail)throw Error("failure");return{id:"1"}}
   globalThis.__share=s
@@ -41,16 +43,16 @@ async function fixture(t,options={}){
   const input=async(selector,value)=>{const el=container.querySelector(selector);assert.ok(el);await act(async()=>{Object.getOwnPropertyDescriptor(el.tagName==="TEXTAREA"?win.HTMLTextAreaElement.prototype:win.HTMLInputElement.prototype,"value").set.call(el,value);el.dispatchEvent(new win.Event("input",{bubbles:true}))})}
   return{s,container,click,input}
 }
-test("share is protected and login retains every original parameter",async t=>{
-  const f=await fixture(t,{owner:null})
+test("share is protected and legacy data never enters login or history",async t=>{
+  const f=await fixture(t,{owner:null,legacy:"?text=private"})
   assert.equal(f.container.querySelector("textarea"),null)
   const next="/share?title=fixture&text=example%20note&url=https%3A%2F%2Fexample.com"
   const response=await proxy(new NextRequest("https://app.example"+next))
-  assert.equal(new URL(response.headers.get("location")).searchParams.get("next"),next)
-  assert.equal(new URL(f.container.querySelector("a").href).searchParams.get("next"),"/share?"+win.location.search.slice(1))
-  assert.notEqual(win.location.search,"")
+  assert.equal(new URL(response.headers.get("location")).searchParams.get("next"),"/share")
+  assert.equal(new URL(f.container.querySelector("a").href).searchParams.get("next"),"/share")
+  assert.equal(win.location.search,"")
 })
-test("StrictMode captures before query removal and preserves existing history state",async t=>{
+test("StrictMode restores a tab-bound POST once and preserves existing history state",async t=>{
   const f=await fixture(t)
   assert.equal(f.container.querySelector("textarea").value,"記事を読む\n確認する本文\nhttps://example.com/read")
   assert.equal(f.container.querySelector("input").value,"記事を読む")
@@ -62,6 +64,7 @@ test("memo saves once with quick mode and a pinned owner, then links to its list
   await f.input("textarea","編集したメモ")
   await f.click("メモに保存")
   assert.deepEqual(f.s.writes,[{kind:"memo",owner:"owner-a",input:{memo_text:"編集したメモ",mode:"quick"}}])
+  assert.equal(win.sessionStorage.getItem("renote.share.pending"),null)
   assert.match(f.container.textContent,/メモに保存しました/)
   assert.equal(f.container.querySelector('a[href="/memos"]').textContent,"メモ一覧へ")
 })
@@ -78,6 +81,7 @@ for(const kind of ["メモに保存","タスクとして保存"])test(`${kind}: 
   const f=await fixture(t,{offline:true})
   await f.click(kind)
   assert.equal(f.s.writes.length,1)
+  assert.equal(win.sessionStorage.getItem("renote.share.pending"),null)
   assert.match(f.container.textContent,/オンライン復帰時に送信/)
   assert.doesNotMatch(f.container.textContent,/保存しました/)
   assert.equal(f.container.querySelector('[role="alert"]'),null)
@@ -117,9 +121,9 @@ test("invalid explicit URL is never substituted with a URL from text",async t=>{
   assert.equal(f.s.writes[0].input.external_url,undefined)
   assert.match(f.s.writes[0].input.source_memo_text,/javascript:/)
 })
-test("manifest adds GET text sharing and keeps its existing launch and assets",()=>{
+test("manifest adds POST text sharing and keeps its existing launch and assets",()=>{
   const m=manifest()
-  assert.deepEqual(m.share_target,{action:"/share",method:"GET",params:{title:"title",text:"text",url:"url"}})
+  assert.deepEqual(m.share_target,{action:"/share/receive",method:"POST",enctype:"application/x-www-form-urlencoded",params:{title:"title",text:"text",url:"url"}})
   assert.equal(m.id,"/");assert.equal(m.start_url,"/dashboard");assert.equal(m.name,"ReNote");assert.equal(m.icons.length,4);assert.equal(m.shortcuts.length,4);assert.equal(m.screenshots.length,3)
 })
 test("share and login receive no-referrer and private no-store headers",async()=>{
@@ -136,4 +140,63 @@ test("text-only sharing retains the source URL when the task body is edited",asy
   await f.click("タスクとして保存")
   assert.equal(f.s.writes[0].input.source_memo_text,"確認する\nhttps://example.com/read")
   assert.equal(f.s.writes[0].input.external_url,"https://example.com/read")
+})
+
+for(const pendingShare of [{owner:"owner-b"},{expires:Date.now()-1000}])test("foreign or expired content is discarded "+JSON.stringify(pendingShare),async t=>{
+  const f=await fixture(t,{pendingShare,legacy:"?text=private"})
+  assert.equal(f.container.querySelector("textarea").value,"")
+  assert.equal(win.sessionStorage.getItem("renote.share.pending"),null)
+})
+test("cancel clears both the editor and the handoff",async t=>{
+  const f=await fixture(t)
+  await f.click("共有を取り消す")
+  assert.equal(win.sessionStorage.getItem("renote.share.pending"),null)
+  assert.doesNotMatch(f.container.textContent,/確認する本文/)
+  assert.equal(f.s.writes.length,0)
+})
+test("the same account can resume after reauthentication, another cannot",async t=>{
+  const f=await fixture(t,{owner:null})
+  assert.equal(f.container.querySelector("textarea"),null)
+  await act(async()=>{for(const cb of f.s.listeners)cb("SIGNED_IN",{user:{id:"owner-a"}})})
+  assert.match(f.container.querySelector("textarea").value,/確認する本文/)
+  await act(async()=>{for(const cb of f.s.listeners)cb("SIGNED_IN",{user:{id:"owner-b"}})})
+  assert.equal(f.container.querySelector("textarea"),null)
+  assert.equal(win.sessionStorage.getItem("renote.share.pending"),null)
+})
+test("POST intake reaches the handler without proxy forwarding its body to login",async()=>{
+  globalThis.__share={owner:null}
+  const response=await proxy(new NextRequest("https://app.example/share/receive",{method:"POST",body:"text=private"}))
+  assert.equal(response.headers.get("location"),null)
+})
+
+test("expiry clears an open editor and the pending body",async t=>{
+  const f=await fixture(t,{pendingShare:{expires:Date.now()+150}})
+  assert.match(f.container.querySelector("textarea").value,/確認する本文/)
+  await act(async()=>{await new Promise(resolve=>setTimeout(resolve,200))})
+  assert.equal(f.container.querySelector("textarea").value,"")
+  assert.equal(win.sessionStorage.getItem("renote.share.pending"),null)
+  assert.match(f.container.textContent,/有効期限/)
+})
+test("signed-out tabs discard pending input",async t=>{
+  const f=await fixture(t)
+  await act(async()=>{for(const cb of f.s.listeners)cb("SIGNED_OUT",null)})
+  assert.equal(win.sessionStorage.getItem("renote.share.pending"),null)
+  assert.equal(f.container.querySelector("textarea"),null)
+})
+
+test("account changes in another tab discard a pending share during login", async t => {
+  const { observeShareAccount, watchPendingShare } = await import("./pending.ts")
+  const { SHARE_OWNER, PENDING_SHARE } = await import("./handoff.ts")
+  const f = await fixture(t, { owner: null })
+  observeShareAccount(null, false)
+  const stop = watchPendingShare()
+  t.after(() => stop?.())
+  assert.ok(win.sessionStorage.getItem(PENDING_SHARE))
+  win.dispatchEvent(new win.StorageEvent("storage", { key: SHARE_OWNER, newValue: "owner-b" }))
+  assert.equal(win.sessionStorage.getItem(PENDING_SHARE), null)
+  await act(async () => {
+    for (const cb of f.s.listeners) cb("SIGNED_IN", { user: { id: "owner-a" } })
+  })
+  assert.equal(f.container.querySelector("textarea").value, "")
+  assert.equal(f.s.writes.length, 0)
 })
