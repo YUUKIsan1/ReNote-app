@@ -60,7 +60,7 @@ async function checkNavigations() {
 }
 
 async function checkInChrome(t, checkPage, setup) {
-  let handle
+  let handle, controllerOpened = false
   const result = Promise.withResolvers()
   const server = createServer((req, res) => {
     const path = new URL(req.url, "http://localhost").pathname
@@ -71,7 +71,8 @@ async function checkInChrome(t, checkPage, setup) {
       req.on("end", () => { res.end(); result.resolve(text) })
       return
     }
-    if (path === "/") {
+    if (path === "/" && !controllerOpened) {
+      controllerOpened = true
       res.setHeader("Content-Type", "text/html; charset=utf-8")
       return res.end(`<script>
         const report = body => fetch("/result", {method:"POST", body});
@@ -141,7 +142,7 @@ test("review links under Service Worker control never open the private offline l
 async function checkFirstLoad() {
   const view = window.open("about:blank", "_blank", "width=375,height=812")
   if (!view) throw new Error("test tab unavailable")
-  const read = async navigate => {
+  const navigateTo = async navigate => {
     const previous = view.document
     navigate()
     const deadline = Date.now() + 15000
@@ -149,6 +150,9 @@ async function checkFirstLoad() {
       if (Date.now() > deadline) throw new Error("review navigation stalled")
       await new Promise(resolve => setTimeout(resolve, 25))
     }
+  }
+  const read = async navigate => {
+    await navigateTo(navigate)
     checkText()
   }
   const checkText = () => {
@@ -196,10 +200,25 @@ async function checkFirstLoad() {
       }
     }
   }
+  // The same anonymous 404 must offer a way home without revealing the reason.
+  for (const state of ["invalid", "revoked", "expired", "protected"]) {
+    const slug = state === "invalid" ? state : state.padEnd(24, "0")
+    await navigateTo(() => { view.location.href = "/s/" + slug })
+    const doc = view.document
+    const home = doc.querySelector('main a[href="/"]')
+    if (!home || home.textContent !== "ホームへ") throw Error("missing home link")
+    if (doc.querySelector("main").innerText.replace(/\s/g, "") !== "このリンクは使えないか、期限が切れていますホームへ") {
+      throw Error("unexpected share information")
+    }
+    const rect = home.getBoundingClientRect()
+    if (rect.height < 44 || rect.width < 44 || rect.x < 0 || rect.right > view.innerWidth) throw Error("home link size")
+    await navigateTo(() => home.click())
+    if (view.location.href !== location.origin + "/" || view.document.referrer) throw Error("unexpected home destination or referrer")
+  }
   view.close()
 }
 
-test("a first visit survives a script failure and task drafts do not break the public reader", { timeout: 45000 }, async t => {
+test("a first visit survives a script failure and both public reviews and unavailable links remain usable", { timeout: 45000 }, async t => {
   // Locate the actual production chunk without depending on its build hash.
   const chunks = ".next/static/chunks"
   const scripts = []
@@ -211,7 +230,9 @@ test("a first visit survives a script failure and task drafts do not break the p
   assert.equal(scripts.length, 1, "expected one review client chunk")
   const responses = []
   const chunkResponses = []
-  await checkInChrome(t, checkFirstLoad, async port => {
+  const unavailable = ["revoked", "expired", "protected"].map(s => "/api/v1/public/shares/" + s.padEnd(24, "0"))
+  const missingReads = []
+  await checkInChrome(t, checkFirstLoad, async (port, reject) => {
     // Keep the server-side read local even when a build has an API origin inlined.
     const original = process.env.NEXT_PUBLIC_WORKERS_API_URL
     process.env.NEXT_PUBLIC_WORKERS_API_URL = "http://127.0.0.1:" + port
@@ -221,6 +242,10 @@ test("a first visit survives a script failure and task drafts do not break the p
     })
     t.mock.method(globalThis, "fetch", async input => {
       const url = new URL(input instanceof Request ? input.url : input)
+      if (unavailable.includes(url.pathname)) {
+        missingReads.push(url.pathname)
+        return new Response(null, { status: 404 })
+      }
       if (url.pathname !== "/api/v1/public/shares/ExampleShareToken1234567") {
         throw new Error("unexpected server request")
       }
@@ -235,6 +260,10 @@ test("a first visit survives a script failure and task drafts do not break the p
     await app.prepare()
     const handle = app.getRequestHandler()
     return (req, res, path) => {
+      if (path === "/") {
+        if (req.headers.referer) reject(Error("share referrer sent to home"))
+        return res.writeHead(200, { "Content-Type": "text/html" }).end("<main>Home</main>")
+      }
       // A real worker may claim the page partway through the first navigation.
       if (path === "/serwist/sw.js") {
         res.writeHead(200, { "Content-Type": "application/javascript", "Service-Worker-Allowed": "/" })
@@ -249,7 +278,8 @@ test("a first visit survives a script failure and task drafts do not break the p
       return handle(req, res)
     }
   })
-  assert.deepEqual(responses, [200, 200, 200, 200, 200, 200])
+  assert.deepEqual(responses, [200, 200, 200, 200, 200, 200, 404, 404, 404, 404])
+  assert.deepEqual(missingReads, unavailable)
   assert.deepEqual(chunkResponses, [503, 200])
 })
 

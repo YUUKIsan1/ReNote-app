@@ -2,6 +2,18 @@ import { PENDING_SHARE, SHARE_TTL } from "./handoff.ts"
 
 type PendingShare = { id: string; owner: string; expires: number; body: string }
 
+// A timer can fire just before the wall-clock deadline. Keep the original
+// deadline and let cleanup cancel the most recently scheduled callback.
+export function scheduleShareExpiry(expires: number, expire: () => void) {
+  const check = () => {
+    const remaining = expires - Date.now()
+    if (remaining > 0) timer = window.setTimeout(check, remaining)
+    else expire()
+  }
+  let timer = window.setTimeout(check, Math.max(0, expires - Date.now()))
+  return () => window.clearTimeout(timer)
+}
+
 export function discardShare(id?: string) {
   try {
     if (id !== undefined) {

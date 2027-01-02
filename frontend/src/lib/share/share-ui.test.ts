@@ -207,6 +207,42 @@ test("expiry clears an open editor and the pending body",async t=>{
   assert.equal(win.sessionStorage.getItem("renote.share.pending"),null)
   assert.match(f.container.textContent,/有効期限/)
 })
+for (const warmup of [false, true]) {
+  test(`early expiry timer retries for the ${warmup ? "pending share" : "open editor"}`, async t => {
+    let now = Date.now()
+    const expires = now + 30_000
+    t.mock.method(Date, "now", () => now)
+    const timers = new Map()
+    const setTimer = win.setTimeout.bind(win)
+    const clearTimer = win.clearTimeout.bind(win)
+    t.mock.method(win, "setTimeout", (callback, delay, ...args) => {
+      if (delay !== 30_000 && delay !== 1) return setTimer(callback, delay, ...args)
+      timers.set(callback, delay)
+      return callback
+    })
+    t.mock.method(win, "clearTimeout", id => {
+      if (!timers.delete(id)) clearTimer(id)
+    })
+    const fire = async delay => {
+      const callback = [...timers.keys()].find(fn => timers.get(fn) === delay)
+      assert.ok(callback, `expected a timer for ${delay} ms`)
+      timers.delete(callback)
+      await act(async () => callback())
+    }
+    const f = await fixture(t, { warmup, pendingShare: { expires } })
+    now = expires - 1
+    await fire(30_000)
+    assert.ok(win.sessionStorage.getItem("renote.share.pending"))
+    if (!warmup) assert.match(f.container.querySelector("textarea").value, /確認する本文/)
+    now = expires
+    await fire(1)
+    assert.equal(win.sessionStorage.getItem("renote.share.pending"), null)
+    if (!warmup) {
+      assert.equal(f.container.querySelector("textarea").value, "")
+      assert.match(f.container.textContent, /有効期限/)
+    }
+  })
+}
 test("signed-out tabs discard pending input",async t=>{
   const f=await fixture(t)
   await act(async()=>{for(const cb of f.s.listeners)cb("SIGNED_OUT",null)})
