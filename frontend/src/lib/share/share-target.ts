@@ -27,8 +27,32 @@ function containsLines(text: string, field: string): boolean {
 }
 
 function* embeddedUrls(text: string) {
-  for (const [url] of text.matchAll(/https?:\/\/[^\s<>"'\u3000-\u303f\uff08\uff09]+/gi)) {
-    yield url.replace(/[.,;!?]+$/, "")
+  const token = /[()]|https?:\/\//gi
+  let wrappers = 0
+  let match
+  while ((match = token.exec(text)) !== null) {
+    if (match[0] === "(") {
+      wrappers++
+      continue
+    }
+    if (match[0] === ")") {
+      wrappers = Math.max(0, wrappers - 1)
+      continue
+    }
+    let end = token.lastIndex
+    let depth = 0
+    // Stop at the wrapper's closing parenthesis, keeping pairs inside the URL.
+    while (end < text.length && !/[\s<>"'\u3000-\u303f\uff08\uff09]/.test(text[end])) {
+      if (text[end] === "(") depth++
+      if (text[end] === ")") {
+        if (depth === 0 && wrappers > 0) break
+        if (depth > 0) depth--
+      }
+      end++
+    }
+    if (end === token.lastIndex) continue
+    token.lastIndex = end
+    yield text.slice(match.index, end).replace(/[.,;!?]+$/, "")
   }
 }
 

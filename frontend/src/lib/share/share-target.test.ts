@@ -96,3 +96,30 @@ test("equivalent source URLs are omitted without rewriting the original text", (
   assert.equal(read({ text, url }).memoText, text)
   assert.equal(read({ title: "https://example.com", url }).memoText, "https://example.com")
 })
+
+test("parentheses and Markdown delimiters stay in the text but outside the shared URL", () => {
+  const url = "https://example.com/1"
+  for (const text of ["読む (" + url + ")", "[記事](" + url + ")を読む", "(参考 " + url + ")."]) {
+    assert.equal(read({ text, url }).memoText, text)
+    assert.equal(read({ text }).externalUrl, url)
+  }
+})
+
+test("balanced URL parentheses survive nested wrappers and adjacent Markdown links", () => {
+  const url = "https://example.com/a_(b_(c))"
+  for (const text of [url, "((" + url + "))", "[資料](" + url + ")"]) {
+    assert.equal(read({ text }).externalUrl, url)
+    assert.equal(read({ text, url }).memoText, text)
+  }
+  const second = "https://example.com/2"
+  const text = "[前](" + url + ")[次](" + second + ")"
+  assert.equal(read({ text, url: second }).memoText, text)
+  assert.equal(read({ text, url: "https://example.com/a_" }).memoText, text + "\nhttps://example.com/a_")
+})
+
+test("a closing parenthesis inside an unwrapped URL never turns it into a shorter link", () => {
+  const url = "https://example.com/a)b"
+  assert.equal(read({ text: "参照 " + url }).externalUrl, url)
+  assert.equal(read({ text: "参照 " + url, url: "https://example.com/a" }).memoText, "参照 " + url + "\nhttps://example.com/a")
+  assert.equal(read({ text: "https://name)@example.com/" }).externalUrl, null)
+})

@@ -546,3 +546,24 @@ test("task does not append the normalized root URL to a text-only share", async 
   assert.equal(f.s.writes[0].input.source_memo_text, text)
   assert.equal(f.s.writes[0].input.external_url, "https://example.com/")
 })
+
+for (const [label, key] of [["メモに保存", "memo_text"], ["タスクとして保存", "source_memo_text"]]) {
+  test(label + " preserves Markdown without duplicating a parenthesized source URL", async t => {
+    const url = "https://example.com/a_(b)"
+    const text = "[資料](" + url + ")"
+    const f = await fixture(t, { search: new URLSearchParams({ text, url }).toString() })
+    assert.equal(f.container.querySelector("textarea").value, text)
+    await f.click(label)
+    assert.equal(f.s.writes.length, 1)
+    assert.equal(f.s.writes[0].input[key], text)
+  })
+}
+
+test("a text-only task excludes the wrapper from the link and keeps the original note", async t => {
+  const url = "https://example.com/a_(b)"
+  const text = "読む (" + url + ")"
+  const f = await fixture(t, { search: new URLSearchParams({ text }).toString() })
+  await f.click("タスクとして保存")
+  assert.equal(f.s.writes[0].input.external_url, url)
+  assert.equal(f.s.writes[0].input.source_memo_text, text)
+})
