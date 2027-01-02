@@ -55,10 +55,19 @@ jobs:
         run: pnpm -C frontend exec tsc --noEmit -p tsconfig.sw.json
       - name: Build frontend from the workspace lock
         run: pnpm -C frontend build
+      - name: Check the public reader without authentication settings
+        run: pnpm -C frontend exec node --test --test-name-pattern="a first visit" test/review-offline.test.mjs
       - name: Check shared memo and task capture
         run: pnpm -C frontend test:share
       - name: Check PWA offline and update behavior
         run: pnpm -C frontend test:pwa
+      # Next inlines public settings at build time. The real home needs
+      # client configuration even for anonymous visits. No live service is used.
+      - name: Build with public test settings for home navigation
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: https://auth.example.invalid
+          NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: public-test-fixture
+        run: pnpm -C frontend build
       - name: Check first visits and offline review links in Chrome
         run: pnpm -C frontend exec node --test test/review-offline.test.mjs
       - name: Check Bot passkey browser boundaries

@@ -5,9 +5,24 @@ import { mkdtemp, readdir, readFile, rm } from "node:fs/promises"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { test } from "node:test"
+import { after, test } from "node:test"
 import { build } from "esbuild"
 import { checkMemoRaces, serveMemoTabs } from "./memo-races.mjs"
+
+// Next shares a renderer per build directory, even across different HTTP
+// ports. Closing it between cases breaks the next client-side navigation.
+const apps = []
+after(async () => {
+  for (const app of apps) await app.close()
+})
+
+async function nextHandler(port) {
+  const { default: next } = await import("next")
+  const app = next({ dev: false, hostname: "127.0.0.1", port })
+  apps.push(app)
+  await app.prepare()
+  return app.getRequestHandler()
+}
 
 // Keep the controller page open so it can inspect even a script-free fallback.
 async function checkNavigations() {
@@ -142,7 +157,7 @@ test("review links under Service Worker control never open the private offline l
 async function checkFirstLoad() {
   const view = window.open("about:blank", "_blank", "width=375,height=812")
   if (!view) throw new Error("test tab unavailable")
-  const navigateTo = async navigate => {
+  const read = async navigate => {
     const previous = view.document
     navigate()
     const deadline = Date.now() + 15000
@@ -150,9 +165,6 @@ async function checkFirstLoad() {
       if (Date.now() > deadline) throw new Error("review navigation stalled")
       await new Promise(resolve => setTimeout(resolve, 25))
     }
-  }
-  const read = async navigate => {
-    await navigateTo(navigate)
     checkText()
   }
   const checkText = () => {
@@ -186,8 +198,8 @@ async function checkFirstLoad() {
   await read(reload)
   await checkInteractive()
 
-  // CI builds without Supabase settings. Even a tab with a private task
-  // draft must keep the public article readable after auth effects run.
+  // CI also runs this with no Supabase settings. A private draft must
+  // not replace the public article after auth effects run.
   for (const fields of [{}, { ownerId: "fixture-owner", epoch: "" }]) {
     const draft = JSON.stringify({ ...fields, projectId: "12", title: "Private task" })
     for (const navigate of [visit, reload]) {
@@ -200,10 +212,29 @@ async function checkFirstLoad() {
       }
     }
   }
+  view.close()
+}
+
+async function checkUnavailableLinks() {
+  const view = window.open("about:blank", "_blank", "width=375,height=812")
+  if (!view) throw new Error("test tab unavailable")
+  const waitFor = async (ready, message) => {
+    const deadline = Date.now() + 10000
+    while (!ready()) {
+      if (Date.now() >= deadline) throw new Error(message)
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
+  }
+  const visible = (selector, text) => {
+    const element = view.document.querySelector(selector)
+    return element?.textContent === text && element.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+  }
   // The same anonymous 404 must offer a way home without revealing the reason.
   for (const state of ["invalid", "revoked", "expired", "protected"]) {
     const slug = state === "invalid" ? state : state.padEnd(24, "0")
-    await navigateTo(() => { view.location.href = "/s/" + slug })
+    const previous = view.document
+    view.location.href = "/s/" + slug
+    await waitFor(() => view.document !== previous && view.document.readyState === "complete", "share navigation stalled")
     const doc = view.document
     const home = doc.querySelector('main a[href="/"]')
     if (!home || home.textContent !== "ホームへ") throw Error("missing home link")
@@ -212,13 +243,17 @@ async function checkFirstLoad() {
     }
     const rect = home.getBoundingClientRect()
     if (rect.height < 44 || rect.width < 44 || rect.x < 0 || rect.right > view.innerWidth) throw Error("home link size")
-    await navigateTo(() => home.click())
-    if (view.location.href !== location.origin + "/" || view.document.referrer) throw Error("unexpected home destination or referrer")
+    // Next can keep the same document (and its original document.referrer).
+    // Check the outgoing Referer at the server instead.
+    home.click()
+    await waitFor(() => view.location.href === location.origin + "/" &&
+      visible("main h1", "つくる日々に、余白を。") &&
+      visible('main a[href="/login"]', "ログイン"), "home heading or login link missing")
   }
   view.close()
 }
 
-test("a first visit survives a script failure and both public reviews and unavailable links remain usable", { timeout: 45000 }, async t => {
+test("a first visit survives a script failure and task drafts do not break the public reader", { timeout: 45000 }, async t => {
   // Locate the actual production chunk without depending on its build hash.
   const chunks = ".next/static/chunks"
   const scripts = []
@@ -228,11 +263,26 @@ test("a first visit survives a script failure and both public reviews and unavai
     }
   }
   assert.equal(scripts.length, 1, "expected one review client chunk")
+  const { responses, chunkResponses } = await checkReviewPages(t, checkFirstLoad, scripts[0])
+  assert.deepEqual(responses, [200, 200, 200, 200, 200, 200])
+  assert.deepEqual(chunkResponses, [503, 200])
+})
+
+test("unavailable share links return to the real home without a referrer", { timeout: 45000 }, async t => {
+  const { responses, missingReads, homeVisits } = await checkReviewPages(t, checkUnavailableLinks)
+  assert.deepEqual(responses, [404, 404, 404, 404])
+  assert.deepEqual(missingReads, ["revoked", "expired", "protected"])
+  assert.deepEqual([...homeVisits], [1, 2, 3, 4], "expected a home request after each 404")
+})
+
+async function checkReviewPages(t, checkPage, failedScript) {
   const responses = []
   const chunkResponses = []
-  const unavailable = ["revoked", "expired", "protected"].map(s => "/api/v1/public/shares/" + s.padEnd(24, "0"))
+  const homeVisits = new Set()
+  const unavailable = new Map(["revoked", "expired", "protected"].map(state =>
+    ["/api/v1/public/shares/" + state.padEnd(24, "0"), state]))
   const missingReads = []
-  await checkInChrome(t, checkFirstLoad, async (port, reject) => {
+  await checkInChrome(t, checkPage, async (port, reject) => {
     // Keep the server-side read local even when a build has an API origin inlined.
     const original = process.env.NEXT_PUBLIC_WORKERS_API_URL
     process.env.NEXT_PUBLIC_WORKERS_API_URL = "http://127.0.0.1:" + port
@@ -242,8 +292,8 @@ test("a first visit survives a script failure and both public reviews and unavai
     })
     t.mock.method(globalThis, "fetch", async input => {
       const url = new URL(input instanceof Request ? input.url : input)
-      if (unavailable.includes(url.pathname)) {
-        missingReads.push(url.pathname)
+      if (unavailable.has(url.pathname)) {
+        missingReads.push(unavailable.get(url.pathname))
         return new Response(null, { status: 404 })
       }
       if (url.pathname !== "/api/v1/public/shares/ExampleShareToken1234567") {
@@ -254,15 +304,11 @@ test("a first visit survives a script failure and both public reviews and unavai
         updated_at: "2026-12-01T00:00:00Z", allow_comments: false, expires_at: null, comments: [],
       })
     })
-    const { default: next } = await import("next")
-    const app = next({ dev: false, hostname: "127.0.0.1", port })
-    t.after(() => app.close())
-    await app.prepare()
-    const handle = app.getRequestHandler()
+    const handle = await nextHandler(port)
     return (req, res, path) => {
       if (path === "/") {
         if (req.headers.referer) reject(Error("share referrer sent to home"))
-        return res.writeHead(200, { "Content-Type": "text/html" }).end("<main>Home</main>")
+        homeVisits.add(responses.length)
       }
       // A real worker may claim the page partway through the first navigation.
       if (path === "/serwist/sw.js") {
@@ -270,7 +316,7 @@ test("a first visit survives a script failure and both public reviews and unavai
         return res.end()
       }
       // Only the first visit and its retry exercise the failed script.
-      if (path === scripts[0] && responses.length <= 2) {
+      if (path === failedScript && responses.length <= 2) {
         res.on("finish", () => chunkResponses.push(res.statusCode))
         if (!chunkResponses.length) return res.writeHead(503).end()
       }
@@ -278,10 +324,8 @@ test("a first visit survives a script failure and both public reviews and unavai
       return handle(req, res)
     }
   })
-  assert.deepEqual(responses, [200, 200, 200, 200, 200, 200, 404, 404, 404, 404])
-  assert.deepEqual(missingReads, unavailable)
-  assert.deepEqual(chunkResponses, [503, 200])
-})
+  return { responses, chunkResponses, missingReads, homeVisits }
+}
 
 async function checkShareCapture() {
   const check = (ok, reason) => { if (!ok) throw Error(reason) }
@@ -341,7 +385,6 @@ async function checkShareCapture() {
 }
 
 test("share POST stays tab-local with or without a worker and reuses the offline shell", {timeout:45000}, async t => {
-  const { default: next } = await import("next")
   const worker = await build({
     entryPoints: ["src/app/sw.ts"], bundle: true, write: false,
     define: { "process.env.NODE_ENV": '"production"', "self.__SW_MANIFEST": '[{"url":"/~offline","revision":"fixture"}]' },
@@ -349,10 +392,7 @@ test("share POST stays tab-local with or without a worker and reuses the offline
   const responses = []
   let offline = false
   await checkInChrome(t, checkShareCapture, async (port, reject) => {
-    const app = next({ dev: false, hostname: "127.0.0.1", port })
-    t.after(() => app.close())
-    await app.prepare()
-    const handle = app.getRequestHandler()
+    const handle = await nextHandler(port)
     return (req, res, path) => {
       if (req.url.includes("?")) return reject(Error("unexpected navigation query"))
       if (path === "/sw.js") {
