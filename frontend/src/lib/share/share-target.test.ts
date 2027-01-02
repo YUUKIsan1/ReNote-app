@@ -62,3 +62,77 @@ test("share remains inside the actual app-lock boundary", () => {
   assert.equal(lockablePath("/share"), true)
   assert.equal(lockablePath("/share/"), true)
 })
+
+test("only overlapping fields are omitted; repeated steps, blanks and indentation survive", () => {
+  const text = "出発前\n  施錠確認\n\n帰宅後\n  施錠確認\n\t記録\n\t記録"
+  assert.equal(read({ text: text.replaceAll("\n", "\r\n") }).memoText, text)
+  assert.equal(read({ title: "出発前", text, url: "https://example.com" }).memoText, text + "\nhttps://example.com")
+  assert.equal(read({ title: "確認", text: "  作業\n\n  作業" }).memoText, "確認\n  作業\n\n  作業")
+})
+
+test("multiline titles match only a contiguous block of whole lines, preserving repeats", () => {
+  const title = "上巻\n下巻"
+  for (const text of ["上巻\n下巻\n上巻\n下巻", "序章\n  上巻\n下巻\n\n終章"]) {
+    assert.equal(read({ title, text }).memoText, text)
+  }
+  for (const text of ["上巻\n別章\n下巻", "上巻\n下巻の続き"]) {
+    assert.equal(read({ title, text }).memoText, title + "\n" + text)
+  }
+})
+
+test("share URLs compare complete paths, queries and fragments rather than prefixes", () => {
+  const url = "https://example.com/1"
+  for (const suffix of ["0", "/", "?a=2", "#section"]) {
+    const text = "参照 " + url + suffix
+    assert.equal(read({ text, url }).memoText, text + "\n" + url)
+  }
+  const text = "先に https://example.com/10 次に（https://example.com/1）。"
+  assert.equal(read({ text, url }).memoText, text)
+})
+
+test("equivalent source URLs are omitted without rewriting the original text", () => {
+  const url = "https://example.com/"
+  const text = "参照 https://EXAMPLE.com:443"
+  assert.equal(read({ text, url }).memoText, text)
+  assert.equal(read({ title: "https://example.com", url }).memoText, "https://example.com")
+})
+
+test("parentheses and Markdown delimiters stay in the text but outside the shared URL", () => {
+  const url = "https://example.com/1"
+  for (const text of ["読む (" + url + ")", "[記事](" + url + ")を読む", "(参考 " + url + ")."]) {
+    assert.equal(read({ text, url }).memoText, text)
+    assert.equal(read({ text }).externalUrl, url)
+  }
+})
+
+test("balanced URL parentheses survive nested wrappers and adjacent Markdown links", () => {
+  const url = "https://example.com/a_(b_(c))"
+  for (const text of [url, "((" + url + "))", "[資料](" + url + ")"]) {
+    assert.equal(read({ text }).externalUrl, url)
+    assert.equal(read({ text, url }).memoText, text)
+  }
+  const second = "https://example.com/2"
+  const text = "[前](" + url + ")[次](" + second + ")"
+  assert.equal(read({ text, url: second }).memoText, text)
+  assert.equal(read({ text, url: "https://example.com/a_" }).memoText, text + "\nhttps://example.com/a_")
+})
+
+test("a closing parenthesis inside an unwrapped URL never turns it into a shorter link", () => {
+  const url = "https://example.com/a)b"
+  assert.equal(read({ text: "参照 " + url }).externalUrl, url)
+  assert.equal(read({ text: "参照 " + url, url: "https://example.com/a" }).memoText, "参照 " + url + "\nhttps://example.com/a")
+  assert.equal(read({ text: "https://name)@example.com/" }).externalUrl, null)
+})
+
+test("an opening parenthesis on a previous line cannot shorten or duplicate a URL", () => {
+  const url = "https://example.com/a)b"
+  const title = "半角の開始記号は『(』"
+  for (const gap of ["\n\n", "\n \t\n", "\r\n\r\n", "\n", "\u2028", "\u2029"]) {
+    const text = title + gap + "参照 " + url
+    assert.equal(read({ text }).externalUrl, url)
+    assert.equal(read({ text, url }).memoText, text.replaceAll("\r\n", "\n"))
+  }
+  assert.equal(read({ title, text: "参照 " + url, url }).memoText, title + "\n参照 " + url)
+  assert.equal(read({ text: title + "\n\nhttps://name)@example.com/" }).externalUrl, null)
+  assert.equal(read({ text: title + "\n\n[資料](https://example.com/a_(b))" }).externalUrl, "https://example.com/a_(b)")
+})
