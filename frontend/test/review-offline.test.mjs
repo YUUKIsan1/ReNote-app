@@ -263,21 +263,21 @@ test("a first visit survives a script failure and task drafts do not break the p
     }
   }
   assert.equal(scripts.length, 1, "expected one review client chunk")
-  const { responses, chunkResponses } = await checkReviewPages(t, checkFirstLoad, scripts[0])
-  assert.deepEqual(responses, [200, 200, 200, 200, 200, 200])
-  assert.deepEqual(chunkResponses, [503, 200])
+  const { visits } = await checkReviewPages(t, checkFirstLoad, scripts[0])
+  assert.deepEqual(visits.map(visit => visit.status), [200, 200, 200, 200, 200, 200])
+  assert.deepEqual(visits[0].chunks, [503], "first visit")
+  assert.deepEqual(visits[1].chunks, [200], "reload")
 })
 
 test("unavailable share links return to the real home without a referrer", { timeout: 45000 }, async t => {
-  const { responses, missingReads, homeVisits } = await checkReviewPages(t, checkUnavailableLinks)
-  assert.deepEqual(responses, [404, 404, 404, 404])
+  const { visits, missingReads, homeVisits } = await checkReviewPages(t, checkUnavailableLinks)
+  assert.deepEqual(visits.map(visit => visit.status), [404, 404, 404, 404])
   assert.deepEqual(missingReads, ["revoked", "expired", "protected"])
   assert.deepEqual([...homeVisits], [1, 2, 3, 4], "expected a home request after each 404")
 })
 
 async function checkReviewPages(t, checkPage, failedScript) {
-  const responses = []
-  const chunkResponses = []
+  const visits = []
   const homeVisits = new Set()
   const unavailable = new Map(["revoked", "expired", "protected"].map(state =>
     ["/api/v1/public/shares/" + state.padEnd(24, "0"), state]))
@@ -308,23 +308,29 @@ async function checkReviewPages(t, checkPage, failedScript) {
     return (req, res, path) => {
       if (path === "/") {
         if (req.headers.referer) reject(Error("share referrer sent to home"))
-        homeVisits.add(responses.length)
+        homeVisits.add(visits.length)
       }
       // A real worker may claim the page partway through the first navigation.
       if (path === "/serwist/sw.js") {
         res.writeHead(200, { "Content-Type": "application/javascript", "Service-Worker-Allowed": "/" })
         return res.end()
       }
-      // Only the first visit and its retry exercise the failed script.
-      if (path === failedScript && responses.length <= 2) {
-        res.on("finish", () => chunkResponses.push(res.statusCode))
-        if (!chunkResponses.length) return res.writeHead(503).end()
+      // The browser can request a chunk while the HTML is still streaming.
+      // Associate both responses with the visit when their requests start.
+      if (path.startsWith("/s/")) {
+        const visit = { status: null, chunks: [] }
+        visits.push(visit)
+        res.once("finish", () => { visit.status = res.statusCode })
       }
-      if (path.startsWith("/s/")) res.on("finish", () => responses.push(res.statusCode))
+      if (path === failedScript) {
+        const visit = visits.at(-1)
+        res.once("finish", () => visit.chunks.push(res.statusCode))
+        if (visits.length === 1) return res.writeHead(503).end()
+      }
       return handle(req, res)
     }
   })
-  return { responses, chunkResponses, missingReads, homeVisits }
+  return { visits, missingReads, homeVisits }
 }
 
 async function checkShareCapture() {
