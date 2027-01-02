@@ -103,3 +103,19 @@ test("an overnight cursor and a default-list cursor never continue each other", 
   const plain = await encodeBotRequestCursor(secret, requestToken, { view: "pending", limit: 20 }, last);
   await assert.rejects(decodeBotRequestCursor(secret, requestToken, { view: "pending", limit: 20, mode: "overnight", cursor: plain }), InvalidBotCursor);
 });
+
+test("completed request cursors keep the default received direction separate from sent", async () => {
+  const actor = { ...token, scopes: ["bot_requests:read", "bot_requests:create"] };
+  const last = { at: "2026-12-02T16:00:00.123456Z", id: crypto.randomUUID() };
+  const filter = { view: "completed", limit: 1 };
+  for (const direction of ["received", "sent"]) {
+    const cursor = await encodeBotRequestCursor(secret, actor, { ...filter, direction }, last);
+    const page = { ...filter, direction, cursor };
+    assert.deepEqual(await decodeBotRequestCursor(secret, actor, page), last);
+    const other = direction === "sent" ? "received" : "sent";
+    await assert.rejects(decodeBotRequestCursor(secret, actor, { ...page, direction: other }), InvalidBotCursor);
+    const implicit = decodeBotRequestCursor(secret, actor, { ...filter, cursor });
+    if (direction === "received") assert.deepEqual(await implicit, last);
+    else await assert.rejects(implicit, InvalidBotCursor);
+  }
+});
