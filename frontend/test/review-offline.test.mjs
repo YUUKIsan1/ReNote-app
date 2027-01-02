@@ -265,8 +265,11 @@ test("a first visit survives a script failure and task drafts do not break the p
   assert.equal(scripts.length, 1, "expected one review client chunk")
   const { visits } = await checkReviewPages(t, checkFirstLoad, scripts[0])
   assert.deepEqual(visits.map(visit => visit.status), [200, 200, 200, 200, 200, 200])
-  assert.deepEqual(visits[0].chunks, [503], "first visit")
-  assert.deepEqual(visits[1].chunks, [200], "reload")
+  const [first, ...retries] = visits[0].chunks
+  assert.equal(first, 503, "first script request")
+  for (const status of retries) assert.equal(status, 200, "first visit retry")
+  assert.ok(visits[1].chunks.length > 0, "missing script request on reload")
+  for (const status of visits[1].chunks) assert.equal(status, 200, "reload")
 })
 
 test("unavailable share links return to the real home without a referrer", { timeout: 45000 }, async t => {
@@ -324,8 +327,11 @@ async function checkReviewPages(t, checkPage, failedScript) {
       }
       if (path === failedScript) {
         const visit = visits.at(-1)
-        res.once("finish", () => visit.chunks.push(res.statusCode))
-        if (visits.length === 1) return res.writeHead(503).end()
+        // A preload and its retry may overlap. Reserve the slot before sending
+        // the response so only the first request fails, regardless of finish order.
+        const index = visit.chunks.push(null) - 1
+        res.once("finish", () => { visit.chunks[index] = res.statusCode })
+        if (visits.length === 1 && index === 0) return res.writeHead(503).end()
       }
       return handle(req, res)
     }
