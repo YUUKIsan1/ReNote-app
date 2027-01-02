@@ -323,6 +323,20 @@ test("a stored connection does not gain bot_requests:read from a bot session",{s
   assert.deepEqual((await f.admin("SELECT scopes FROM bot_connections WHERE id=$1",[id])).rows[0].scopes.sort(), [...scopes].sort());
 });
 
+test("a live pending request stays private across a subject mismatch and connection revocation", { skip: !authzDbUrl() }, async t => {
+  const f = await fixture(t);
+  const saved = await f.create(await f.input({ include_source_text: true }));
+  const token = await tokenFor(f);
+  const read = auth => useBotConnection(f.client, auth, ["bot_requests:read"], (actor, db) =>
+    queryBotRequests(db, actor, { view: "pending", limit: 1 }, null));
+  assert.deepEqual((await read(token)).items.map(item => item.id), [saved.id]);
+  const other = await f.user("list_other");
+  await assert.rejects(read({ ...token, subject: other.subject }), { message: "Unauthorized" });
+  await revokeBotConnection(f.client, f.session, f.connectionId);
+  await assert.rejects(read(token), { message: "Unauthorized" });
+  assert.equal((await f.admin("SELECT state FROM bot_requests WHERE id=$1", [saved.id])).rows[0].state, "pending");
+});
+
 test("bot reads stay connection-scoped and do not execute or revive an expired request",{skip:!authzDbUrl()},async t=>{
   const f = await fixture(t);
   const saved = await f.create();
@@ -527,6 +541,9 @@ test("a bound assignee is readable and completable only by that connection",{ski
   assert.equal(visible.items.some(item => item.id === saved.id), true);
   assert.equal(hidden.items.some(item => item.id === saved.id), false);
   await f.admin("UPDATE bot_requests SET assignee_slot='cos' WHERE id=$1", [saved.id]);
+  const reassigned = await useBotConnection(f.client, grokToken, ["bot_requests:read"], (actor, db) =>
+    queryBotRequests(db, actor, read, null, { assignees: true }));
+  assert.deepEqual(reassigned.items, []);
   const stored = (await f.admin("SELECT write_request_id::text, project_id::text FROM bot_requests WHERE id=$1", [saved.id])).rows[0];
   const grokWrite = await tokenFor(f, ALL, f.connectionId);
   await assert.rejects(useBotConnection(f.client, grokWrite, ["documents:draft:create"], (actor, db) => runBotWrite(db, actor, "create_document_draft", {
@@ -1427,7 +1444,10 @@ test("enabled conversations preserve standard create/history/MCP when the legacy
  const page=await useBotConnection(f.client,token,["bot_requests:read"],actor=>queryBotRequests(legacy,actor,{view:"pending",limit:10},null,{conversations:true}));
  assert.equal(page.items[0].id,saved.id);assert.equal(Object.hasOwn(page.items[0],"request_mode"),false);
  assert.equal(await readBrowserBotConversation(legacy,f.session,saved.id),null);
- assert.equal(statements.filter(sql=>sql.includes("AS references_ready")).length,4);
+ const overnight=await useBotConnection(f.client,token,["bot_requests:read"],actor=>
+  queryBotRequests(legacy,actor,{view:"pending",limit:1,mode:"overnight"},null,{overnight:true}));
+ assert.deepEqual(overnight,{items:[],has_more:false,last:null});
+ assert.equal(statements.filter(sql=>sql.includes("AS references_ready")).length,5);
  await assert.rejects(createBrowserBotRequest(legacy,f.session,await f.input({request_mode:"immediate"}),{conversations:true}),e=>e.name==="ZodError");
 });
 
@@ -1808,6 +1828,45 @@ test("document history and conversation retain only the request across a project
   await check(false);
 });
 
+test("sent and received completed pages use descending IDs on timestamp ties with or without conversations", { skip: !authzDbUrl() }, async t => {
+  const f = await museSenderFixture(t, "renote_prod_workers_writer");
+  await bindAssigneeRoute(f.client, f.session, { slot: "muse", connection_id: f.muse }, { muse: true });
+  const results = new Map();
+  for (let i = 0; i < 2; i++) {
+    const saved = await f.send({ ...f.request, client_operation_id: crypto.randomUUID() });
+    const [pending] = (await f.read(f.receiver, "received", "pending")).items;
+    const draft = await useBotConnection(f.client, f.receiver, f.receiver.scopes, (actor, db) =>
+      runBotWrite(db, actor, "create_document_draft", {
+        request_id: pending.write_request_id, bot_request_id: saved.id, project_id: pending.project_id,
+        title: "fixture", body: "fixture",
+      }, crypto.randomUUID(), new AbortController().signal, undefined, { botRequestsEnabled: true, assigneesEnabled: true }));
+    results.set(saved.id, draft.id);
+  }
+  const ids = [...results.keys()].sort().reverse();
+  const at = "2025-01-01T12:34:56.123456Z";
+  await f.admin("UPDATE bot_requests SET created_at=$1 WHERE id=ANY($2::uuid[])", [at, ids]);
+  for (const [direction, token] of [["sent", f.sender], ["received", f.receiver]]) {
+    for (const conversations of [false, true]) {
+      let cursor = null;
+      for (const [index, id] of ids.entries()) {
+        const page = await useBotConnection(f.client, token, token.scopes, (actor, db) =>
+          queryBotRequests(db, actor, { direction, view: "completed", limit: 1 }, cursor, { delegation: true, conversations }));
+        assert.equal(page.has_more, index === 0);
+        assert.deepEqual(page.last, { at, id });
+        cursor = page.last;
+        assert.equal(page.items.length, 1);
+        const [item] = page.items;
+        assert.deepEqual([item.id, item.state, item.result_id, item.result_status], [id, "completed", results.get(id), "draft"]);
+        assert.equal(item.source_snapshot, null);
+        for (const key of ["conversation_id", "request_mode", "due_at", "reply_to_request_id"])
+          assert.equal(Object.hasOwn(item, key), conversations, key);
+        if (conversations) assert.equal(item.conversation_id, id);
+        assert.equal(Object.hasOwn(item, "reply_to_result_id"), conversations && direction === "received");
+      }
+    }
+  }
+});
+
 test("sent and received references and linked replays respect draft movement, closure and protection", {skip: !authzDbUrl()}, async t => {
   const f = await museSenderFixture(t, "renote_prod_workers_writer");
   await bindAssigneeRoute(f.client, f.session, {slot:"muse", connection_id:f.muse}, {muse:true});
@@ -1835,3 +1894,105 @@ test("sent and received references and linked replays respect draft movement, cl
   await f.admin("UPDATE documents SET protection_enabled=true,excerpt='',excerpt_ciphertext='SECRET',protection_key_version=1,protected_at=now() WHERE id=$1", [draft.id]);
   await check(false);
 });
+
+// Count client.query calls, not statements or wire round trips. Keep setup,
+// SET ROLE, arguments and returned content out of the trace.
+function requestQueryKind(sql) {
+  if (sql.startsWith("BEGIN")) return "begin";
+  if (sql.includes("pg_advisory_xact_lock_shared")) return "lock";
+  if (sql.includes("FROM bot_connections c")) return "grant";
+  if (sql.includes("pg_attribute")) return "schema";
+  if (sql.startsWith("SAVEPOINT")) return "savepoint";
+  if (sql.startsWith("RELEASE SAVEPOINT")) return "release";
+  if (sql.includes("AS cursor_at")) return "list";
+  if (sql.includes("FROM bot_requests") && sql.includes("FOR SHARE")) return "delivery lock";
+  if (sql.includes("INSERT INTO context_request_sources")) return "receipt";
+  if (sql === "COMMIT") return "commit";
+  return "other";
+}
+
+// The existing phase 2 pass installs delivery tracking and overnight storage.
+if (process.env.AUTHZ_CONTEXT_SCHEMA === "phase2") {
+  for (const [scenario, assignees, references, total] of [
+    ["plain", false, false, 7],
+    ["assigned", true, false, 9],
+    ["assigned with delivery", true, true, 11],
+  ]) test("phase 2 request list query budget: " + scenario, { skip: !authzDbUrl() }, async t => {
+    const f = await fixture(t);
+    if (assignees) await bindAssigneeRoute(f.client, f.session, { slot: "grok", connection_id: f.connectionId });
+    const input = await f.input({
+      ...(assignees ? { assignee_slot: "grok" } : {}),
+      ...(references ? { reference_document_ids: [f.documentId] } : {}),
+    });
+    const saved = await createBrowserBotRequest(f.client, f.session, input, { assignees });
+    const token = await tokenFor(f);
+    const calls = [];
+    const client = { query(sql, params) {
+      calls.push(requestQueryKind(sql));
+      return f.client.query(sql, params);
+    } };
+    const page = await useBotConnection(client, token, ["bot_requests:read"], (actor, db) =>
+      queryBotRequests(db, actor, { view: "pending", limit: 20 }, null, { assignees }));
+
+    assert.equal(calls.filter(kind => kind === "schema").length, 2, "schema probes");
+    assert.equal(calls.length, total, "BEGIN through COMMIT");
+    assert.deepEqual(calls, [
+      "begin", "lock", "grant", "schema", "schema",
+      ...(assignees ? ["savepoint", "list", "release"] : ["list"]),
+      ...(references ? ["delivery lock", "receipt"] : []), "commit",
+    ]);
+    assert.deepEqual(page.items.map(item => item.id), [saved.id]);
+    assert.equal(page.items[0].instruction.includes(`/documents/${f.documentId}`), references);
+    const receipts = await f.admin("SELECT parent_id::text FROM context_request_sources WHERE request_id=$1", [saved.id]);
+    assert.deepEqual(receipts.rows.map(row => row.parent_id), references ? [f.documentId] : []);
+    assert.equal((await f.admin("SELECT state FROM bot_requests WHERE id=$1", [saved.id])).rows[0].state, "pending");
+  });
+
+  test("phase 2 request list advances past held references and records only the returned page", { skip: !authzDbUrl() }, async t => {
+    const f = await fixture(t);
+    const options = { conversations: true, overnight: true };
+    const standard = await f.create();
+    const closed = await seedDocument({ query: f.admin }, f.userId, { projectId: f.projectId });
+    const night = async () => {
+      const input = await f.input({ request_mode: "overnight", reference_document_ids: [closed, f.documentId] });
+      delete input.instruction;
+      return createBrowserBotRequest(f.client, f.session, input, options);
+    };
+    const [held, visible] = [(await night()).id, (await night()).id].sort();
+    await f.admin("UPDATE documents SET closed_at=now() WHERE id=$1", [closed]);
+    // Equal timestamps force both directions to use the UUID tie-breaker.
+    await f.admin(`UPDATE bot_requests SET created_at='2026-01-01T00:00:00.000123Z',
+      instruction=CASE WHEN id=$1 THEN '参考資料：[unfinished' ELSE instruction END
+      WHERE id IN ($1,$2)`, [held, visible]);
+    const token = await tokenFor(f);
+    const read = (mode, cursor = null) => useBotConnection(f.client, token, ["bot_requests:read"], (actor, db) =>
+      queryBotRequests(db, actor, { view: "pending", mode, limit: 1 }, cursor, options));
+    const receipts = async () => (await f.admin(`SELECT request_id, parent_kind, parent_id::text
+      FROM context_request_sources WHERE owner_id=$1`, [f.userId])).rows;
+
+    const first = await read();
+    assert.deepEqual(first.items.map(item => item.id), [standard.id]);
+    assert.equal(first.has_more, true);
+    assert.equal(first.last.id, standard.id);
+    const skipped = await read("overnight");
+    const at = "2026-01-01T00:00:00.000123Z";
+    assert.deepEqual(skipped, { items: [], has_more: true, last: { id: held, at } });
+    assert.deepEqual(await receipts(), []);
+    const next = await read("overnight", skipped.last);
+    assert.equal(next.has_more, false);
+    assert.deepEqual(next.last, { id: visible, at });
+    assert.deepEqual(next.items.map(item => [item.id, item.request_mode, item.conversation_id]),
+      [[visible, "overnight", visible]]);
+    assert.ok(next.items[0].due_at);
+    assert.ok(next.items[0].instruction.includes(`(/documents/${f.documentId})`));
+    assert.ok(!next.items[0].instruction.includes(`(/documents/${closed})`));
+    const descending = await read(undefined, first.last);
+    assert.deepEqual(descending.items.map(item => item.id), [visible]);
+    assert.deepEqual(descending.last, next.last);
+    assert.equal(descending.has_more, true);
+    assert.deepEqual(await read(undefined, descending.last), { items: [], has_more: false, last: null });
+    assert.deepEqual(await receipts(), [{ request_id: visible, parent_kind: "document", parent_id: f.documentId }]);
+    const rows = await f.admin("SELECT state FROM bot_requests WHERE user_id=$1", [f.userId]);
+    assert.deepEqual(rows.rows.map(row => row.state), ["pending", "pending", "pending"]);
+  });
+}

@@ -81,15 +81,52 @@ test("a write without bot_request_id keeps the previous fingerprint", () => {
   assert.notEqual(requestFingerprint({ tool: "create_document_draft", input: linked }), requestFingerprint({ tool: "create_document_draft", input: { ...linked, bot_request_id: crypto.randomUUID() } }));
 });
 
-test("a missing assignee column falls back to the connection-scoped page", async () => {
-  const row = { id: crypto.randomUUID(), operation: "create_document_draft", source_kind: "task", source_id: "12", source_href: "/tasks/12", source_version: "12:2026-11-07T00:00:00.000001Z", instruction: "残す", source_snapshot: null, target_status: null, write_request_id: crypto.randomUUID(), state: "pending", expires_at: "2026-11-14T00:00:00.000000Z", cursor_at: "2026-11-07T00:00:00.000000Z" };
-  const client = { async query(text) {
-    if (text.includes("bot_assignee_routes")) { const error = new Error("missing"); error.code = "42703"; throw error; }
-    if (text.startsWith("SELECT")) return { rows: [row] };
-    return { rows: [] };
-  } };
-  const page = await queryBotRequests(client, { kind: "bot", userId: "7", connectionId: crypto.randomUUID() }, botRequestReadSchema.parse({ view: "pending" }), null, { assignees: true });
-  assert.equal(page.items[0]?.instruction, "残す");
+test("only missing assignee storage retries the connection-scoped list", async () => {
+  const session = { kind: "bot", userId: "7", connectionId: crypto.randomUUID() };
+  for (const code of ["42703", "42P01", "42501", "57014"]) {
+    const error = Object.assign(new Error("fixture"), { code });
+    const calls = [];
+    const client = { async query(sql, params) {
+      if (sql.includes("pg_attribute")) return { rows: [] };
+      if (!sql.startsWith("SELECT")) {
+        calls.push(sql);
+        return { rows: [] };
+      }
+      assert.match(sql, /user_id=\$1::bigint AND connection_id=\$2::uuid/);
+      assert.deepEqual(params, ["7", session.connectionId, "pending", null, null, 21]);
+      if (sql.includes("bot_assignee_routes")) {
+        calls.push("assigned");
+        throw error;
+      }
+      calls.push("fallback");
+      return { rows: [{ id: "fixture", instruction: "test" }] };
+    } };
+    const read = queryBotRequests(client, session, botRequestReadSchema.parse({}), null, { assignees: true });
+    const start = ["SAVEPOINT bot_assignee_optional", "assigned"];
+    if (code === "42703" || code === "42P01") {
+      const { items } = await read;
+      assert.deepEqual(items.map(item => item.id), ["fixture"]);
+      assert.ok(items[0].instruction === "test");
+      assert.deepEqual(calls, [...start, "ROLLBACK TO SAVEPOINT bot_assignee_optional",
+        "RELEASE SAVEPOINT bot_assignee_optional", "fallback"]);
+    } else {
+      await assert.rejects(read, e => e === error);
+      assert.deepEqual(calls, start);
+    }
+  }
+});
+
+test("failed schema probes stop the list instead of assuming legacy storage", async () => {
+  const session = { kind: "bot", userId: "7", connectionId: crypto.randomUUID() };
+  for (const probe of ["AS lineage", "AS references_ready"]) {
+    const error = Object.assign(new Error("fixture"), { code: "42501" });
+    const client = { async query(sql) {
+      assert.match(sql, /pg_attribute/);
+      if (sql.includes(probe)) throw error;
+      return { rows: [] };
+    } };
+    await assert.rejects(queryBotRequests(client, session, botRequestReadSchema.parse({}), null), e => e === error);
+  }
 });
 
 test("request pages keep the full instruction and mark a shortened attachment", async () => {
@@ -138,6 +175,20 @@ test("settings choices use the browser owner and subject without reading a sourc
   assert.equal(calls.length, count);
 });
 
+function assertRequestFields(item, { completed = false, conversations = false, sent = false } = {}) {
+  const fields = [
+    "id", "operation", "source_kind", "source_id", "source_href", "source_version", "instruction",
+    "source_snapshot", "source_snapshot_bytes", "source_snapshot_truncated", "project_id", "target_status",
+    "write_request_id", "state", "expires_at",
+  ];
+  if (completed) fields.push("result_id", "result_status");
+  if (conversations) {
+    fields.push("request_mode", "due_at", "conversation_id", "reply_to_request_id");
+    if (!sent) fields.push("reply_to_result_id");
+  }
+  assert.deepEqual(Object.keys(item).sort(), fields.sort());
+}
+
 test("received completed requests expose results, pending keeps its original shape", async () => {
   const session = { kind: "bot", userId: "7", connectionId: crypto.randomUUID() };
   for (const direction of [undefined, "received"]) {
@@ -162,9 +213,10 @@ test("received completed requests expose results, pending keeps its original sha
       const { items } = await queryBotRequests(client, session, { view, direction, limit: 20 }, null);
       assert.equal(items.length, rows.length);
       for (const [i, item] of items.entries()) {
-        for (const key of ["result_id", "result_status"]) {
-          if (view === "completed") assert.equal(item[key], rows[i][key]);
-          else assert.equal(Object.hasOwn(item, key), false);
+        assertRequestFields(item, { completed: view === "completed" });
+        if (view === "completed") {
+          assert.equal(item.result_id, rows[i].result_id);
+          assert.equal(item.result_status, rows[i].result_status);
         }
       }
     }
@@ -173,28 +225,58 @@ test("received completed requests expose results, pending keeps its original sha
 
 test("reply IDs are received-only, with snapshot shrinking and cursor based on the last returned row", async () => {
   const session = { kind: "bot", userId: "7", connectionId: crypto.randomUUID(), scopes: ["bot_requests:create"] };
-  const rows = [1, 2].map(n => ({ id: crypto.randomUUID(), cursor_at: String(n), instruction: "全文",
-    source_snapshot: '"'.repeat(16_384), reply_to_request_id: crypto.randomUUID(), reply_to_result_id: "123" }));
+  const instruction = '"'.repeat(4096);
+  const snapshot = "📄" + '"'.repeat(16_380);
+  const rows = [2, 1].map(n => ({ id: crypto.randomUUID(), cursor_at: `2026-11-07T00:00:00.00000${n}Z`, instruction,
+    source_snapshot: snapshot, reply_to_request_id: crypto.randomUUID(), reply_to_result_id: "123" }));
+  let probes = 0;
   const client = { async query(text, params) {
-    if (text.includes("AS lineage")) return { rows: [{lineage:false}] };
-    if (text.includes("pg_attribute")) return { rows: [{ ready: true }] };
-    if (text.includes("requester_connection_id=")) assert.doesNotMatch(text, /reply_to_result_id/);
-    else assert.match(text, /parent\.state='completed'/);
+    if (text.includes("pg_attribute")) {
+      probes++;
+      return { rows: [{ lineage: false, ready: true, references_ready: true }] };
+    }
+    if (text.includes("requester_connection_id=")) {
+      assert.match(text, /NULL::text AS source_snapshot/);
+      assert.doesNotMatch(text, /reply_to_result_id|live_references/);
+      return { rows: rows.map(row => ({ ...row, source_snapshot: null })) };
+    }
+    assert.match(text, /parent\.state='completed'/);
+    assert.deepEqual(params.slice(3), params[4] ? [rows[0].cursor_at, rows[0].id, 21] : [null, null, 21]);
     return { rows: params[4] ? rows.slice(1) : rows };
   } };
-  const read = (cursor, sent = false) => queryBotRequests(client, session, {
+  const read = (cursor, sent = false, conversations = true) => queryBotRequests(client, session, {
     view: sent ? "completed" : "pending", direction: sent ? "sent" : "received", limit: 20,
-  }, cursor, { conversations: true, delegation: true });
+  }, cursor, { conversations, delegation: true });
   const first = await read(null);
   assert.equal(first.has_more, true);
-  assert.deepEqual(first.last, { id: rows[0].id, at: "1" });
+  assert.deepEqual(first.last, { id: rows[0].id, at: rows[0].cursor_at });
   const second = await read(first.last);
   assert.equal(second.has_more, false);
   for (const [index, page] of [first, second].entries()) {
-    assert.equal(page.items[0].id, rows[index].id);
-    assert.equal(page.items[0].reply_to_result_id, "123");
-    assert.equal(page.items[0].source_snapshot_truncated, true);
-    assert.ok(Buffer.byteLength(JSON.stringify({ content: [{ text: JSON.stringify({ items: page.items, next_cursor: "a".repeat(512) }) }] })) < 65536);
+    assert.equal(page.items.length, 1);
+    const [item] = page.items;
+    assert.equal(item.id, rows[index].id);
+    assertRequestFields(item, { conversations: true });
+    assert.equal(item.reply_to_result_id, "123");
+    assert.ok(item.instruction === instruction);
+    assert.equal(item.source_snapshot_truncated, true);
+    assert.equal(item.source_snapshot_bytes, 16_384);
+    assert.ok(item.source_snapshot && snapshot.startsWith(item.source_snapshot) && item.source_snapshot.length < snapshot.length);
+    const text = JSON.stringify({ items: page.items, next_cursor: page.has_more ? "a".repeat(512) : null });
+    const response = { jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text }] } };
+    assert.ok(Buffer.byteLength(JSON.stringify(response)) <= 64 * 1024);
   }
-  assert.equal(Object.hasOwn((await read(null, true)).items[0], "reply_to_result_id"), false);
+  for (const conversations of [false, true]) {
+    probes = 0;
+    const sent = await read(null, true, conversations);
+    assert.equal(probes, conversations ? 2 : 1);
+    assert.equal(sent.items.length, rows.length);
+    for (const [index, item] of sent.items.entries()) {
+      assertRequestFields(item, { completed: true, conversations, sent: true });
+      if (conversations) assert.equal(item.reply_to_request_id, rows[index].reply_to_request_id);
+      assert.equal(item.source_snapshot, null);
+      assert.equal(item.source_snapshot_bytes, 0);
+      assert.equal(item.source_snapshot_truncated, false);
+    }
+  }
 });
