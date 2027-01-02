@@ -1,5 +1,5 @@
 import { AuthenticationError, AuthenticationServiceUnavailableError } from "./auth.ts";
-import { botWritesEnabled, mcpBotRequestsEnabled, mcpReadsEnabled, mcpDocumentReadsEnabled, mcpBotRequestCreateEnabled, mcpDocumentAppendEnabled } from "./bot-controls.ts";
+import { contextPacksEnabled, botWritesEnabled, mcpBotRequestsEnabled, mcpReadsEnabled, mcpDocumentReadsEnabled, mcpBotRequestCreateEnabled, mcpDocumentAppendEnabled } from "./bot-controls.ts";
 import type { BotScope, Env, VerifiedBotToken } from "./types.ts";
 
 export const BOT_READ_SCOPES = ["tasks:read", "resume:read"] as const;
@@ -9,11 +9,13 @@ export const BOT_REQUEST_CREATE_SCOPE = "bot_requests:create" as const;
 export const BOT_DOCUMENT_READ_SCOPE = "documents:read" as const;
 /** . Append only: sheet rows and draft Document sections. Never granted to existing connections automatically. */
 export const BOT_DOCUMENT_APPEND_SCOPE = "documents:append" as const;
-export const BOT_SCOPES: readonly BotScope[] = [...BOT_READ_SCOPES, ...BOT_WRITE_SCOPES, BOT_REQUEST_SCOPE, BOT_DOCUMENT_READ_SCOPE, BOT_REQUEST_CREATE_SCOPE, BOT_DOCUMENT_APPEND_SCOPE];
+export const BOT_CONTEXT_SCOPE = "context:read" as const;
+export const BOT_SCOPES: readonly BotScope[] = [...BOT_READ_SCOPES, ...BOT_WRITE_SCOPES, BOT_REQUEST_SCOPE, BOT_DOCUMENT_READ_SCOPE, BOT_REQUEST_CREATE_SCOPE, BOT_DOCUMENT_APPEND_SCOPE, BOT_CONTEXT_SCOPE];
 export function availableBotScopes(env: Env): BotScope[] {
   return [
     ...(mcpReadsEnabled(env) ? BOT_READ_SCOPES : []),
     ...(mcpDocumentReadsEnabled(env) ? [BOT_DOCUMENT_READ_SCOPE] : []),
+    ...(contextPacksEnabled(env) ? [BOT_CONTEXT_SCOPE] : []),
     ...(botWritesEnabled(env) ? BOT_WRITE_SCOPES : []),
     ...(mcpBotRequestsEnabled(env) ? [BOT_REQUEST_SCOPE] : []),
     ...(mcpBotRequestCreateEnabled(env) ? [BOT_REQUEST_CREATE_SCOPE] : []),

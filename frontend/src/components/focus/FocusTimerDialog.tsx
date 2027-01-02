@@ -1,5 +1,6 @@
 "use client"
 
+import { FocusCompletion } from "./FocusLines"
 import { LoadingRows } from "@/components/common/LoadingRows"
 import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
@@ -40,6 +41,7 @@ export function FocusTimerDialog({
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [confirming, setConfirming] = useState(false)
   const [completedSeconds, setCompletedSeconds] = useState<number | null>(null)
   const session = focusState?.active_session ?? null
   const channelSlug = channel?.slug
@@ -98,7 +100,7 @@ export function FocusTimerDialog({
   const remainingSeconds = session ? Math.max(0, session.planned_seconds - elapsedSeconds) : 0
 
   useEffect(() => {
-    if (!session || session.status !== "running" || remainingSeconds > 0 || saving) return
+    if (!session || session.channel || session.status !== "running" || remainingSeconds > 0 || saving) return
     void handleComplete()
     // handleComplete intentionally uses the current session snapshot.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -148,13 +150,14 @@ export function FocusTimerDialog({
     }
   }
 
-  async function handleComplete() {
+  async function handleComplete(note?: string) {
     if (!session || saving) return
     setSaving(true)
     setError(null)
     const seconds = elapsedSeconds
     try {
-      await completeFocusSession(session.id)
+      await completeFocusSession(session.id, note)
+      setConfirming(false)
       const next = await reload()
       setFocusState(next)
       setCompletedSeconds(seconds)
@@ -173,11 +176,14 @@ export function FocusTimerDialog({
         <div className="relative flex min-h-[560px] flex-col items-center justify-center px-4 py-8 sm:px-8">
           {loading ? (
             <LoadingRows label="集中タイマーを読み込み中…" rows={1} />
+          ) : confirming && session ? (
+            <FocusCompletion saving={saving} error={error} onCancel={() => setConfirming(false)}
+              onFinish={note => void handleComplete(note)} />
           ) : session ? (
             <ActiveTimer
               clockToggleEnabled={Boolean(channel ?? session.channel)}
               elapsedSeconds={elapsedSeconds}
-              onComplete={handleComplete}
+              onComplete={() => session.channel && remainingSeconds === 0 ? setConfirming(true) : void handleComplete()}
               onPauseToggle={handlePauseToggle}
               onQuickMemo={openQuickMemo}
               remainingSeconds={remainingSeconds}
@@ -205,7 +211,7 @@ export function FocusTimerDialog({
               tasks={tasks}
             />
           )}
-          {error && <p className="relative mt-5 text-sm text-status-failed" role="alert">{error}</p>}
+          {error && !confirming && <p className="relative mt-5 text-sm text-status-failed" role="alert">{error}</p>}
         </div>
       </div>
     </TaskDetailDialog>

@@ -1,3 +1,8 @@
+import { syncNotion } from "../src/notion-sync.ts";
+import { encryptIntegrationToken } from "../src/integration-token-codec.ts";
+import { readDocumentRevisions, restoreDocumentRevision } from "../src/document-revisions.ts";
+import { DocumentConflictError, DocumentNotFoundError, updateDocument } from "../src/documents.ts";
+import { changeProtection } from "../src/content-protection.ts";
 // append_sheet_rows / append_document_section against real roles, RLS and the production SQL.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -21,7 +26,8 @@ const setup = `DO $$ DECLARE r text; BEGIN FOREACH r IN ARRAY ARRAY[${roles.map(
 const chain = ["product-events-lifecycle-production.sql", "create-bot-connections-production.sql", "create-bot-writes-production.sql",
   "audit-lifecycle-production.sql", "bot-refresh-reuse-production.sql", "create-bot-requests-production.sql",
   "add-bot-assignee-routes-production.sql", "add-muse-mcp-production.sql", "create-document-sheets-production.sql",
-  "add-bot-document-append-production.sql"];
+  "add-bot-document-append-production.sql", "add-content-protection-production.sql",
+  "create-document-revisions-production.sql", "create-document-revisions-production.sql"];
 const ALL = ["tasks:read", "documents:read", "documents:draft:create", "bot_requests:read", "documents:append"];
 
 async function fixture(t, scopes = ALL) {
@@ -122,6 +128,8 @@ test("append_document_section: appends a heading after the untouched body; publi
   assert.deepEqual(result, { document_id: doc, version: after.v, appended_bytes: Buffer.byteLength("\n\n## 台本\n\n1. つかみ\n2. 本題"), href: `/documents/${doc}` });
   assert.deepEqual(await f.call("append_document_section", input), result);
   assert.equal((await f.version(doc)).excerpt, after.excerpt);
+  const history = await readDocumentRevisions(f.client, f.userId, doc);
+  assert.deepEqual(history.revisions.map(row => [row.source, row.excerpt_preview]), [["bot", before.excerpt]]);
   await assert.rejects(f.call("append_document_section", { ...input, request_id: crypto.randomUUID() }), code("version_conflict"));
   const published = await f.pageDoc(f.userId, "公開済み", "published");
   await assert.rejects(f.call("append_document_section", { ...input, request_id: crypto.randomUUID(), document_id: published, expected_version: (await f.version(published)).v }), code("status_not_allowed"));
@@ -361,4 +369,151 @@ test("append tools over MCP: listed only with the flag exactly \"true\" and the 
   assert.equal(body.result.isError, undefined, JSON.stringify(body));
   assert.equal(JSON.parse(body.result.content[0].text).appended_rows, 3);
   assert.equal((await f.audits()).length, 1);
+});
+
+test("document revisions enforce owner scope, conflicts and reversible restoration", { skip: !READY }, async t => {
+  const { client: c, userId: owner, pageDoc } = await fixture(t);
+  const id = await pageDoc(owner, "前".repeat(200));
+  const other = await seedUser(c, "reader");
+  const second = await pageDoc();
+  const list = async () => (await readDocumentRevisions(c, owner, id)).revisions;
+  await updateDocument(c, owner, id, { tags: ["例"] });
+  await updateDocument(c, owner, id, { excerpt: "前".repeat(200) });
+  assert.deepEqual(await list(), []);
+  await updateDocument(c, owner, id, { title: "Next" });
+  await updateDocument(c, owner, id, { excerpt: "New" });
+  const [first] = await list();
+  assert.equal((await list()).length, 1);
+  assert.equal(first.source, "manual");
+  assert.equal(first.excerpt_preview.length, 100);
+  assert.ok(!("excerpt" in first));
+  const { current, revision } = await readDocumentRevisions(c, owner, id, first.id);
+  assert.equal(current.title, "Next");
+  assert.equal(current.excerpt, "New");
+  assert.equal(revision.title, "Doc");
+  assert.equal(revision.excerpt, "前".repeat(200));
+  await assert.rejects(readDocumentRevisions(c, other, id), DocumentNotFoundError);
+  for (const [user, doc, rev] of [[other,id,first.id], [owner,second,first.id], [owner,id,"0"]]) {
+    await assert.rejects(readDocumentRevisions(c, user, doc, rev), DocumentNotFoundError);
+    await assert.rejects(restoreDocumentRevision(c, user, doc, rev, current.updated_at), DocumentNotFoundError);
+  }
+  await assert.rejects(restoreDocumentRevision(c, owner, id, first.id, "2020-01-01T00:00:00Z"), DocumentConflictError);
+  assert.equal((await list()).length, 1);
+  const { document } = await restoreDocumentRevision(c, owner, id, first.id, current.updated_at);
+  assert.equal(document.body, revision.excerpt);
+  assert.notEqual(document.updated_at, current.updated_at);
+  const [undo] = await list();
+  assert.equal(undo.source, "restore");
+  const restored = await restoreDocumentRevision(c, owner, id, undo.id, document.updated_at);
+  assert.equal(restored.document.body, current.excerpt);
+  assert.equal(restored.document.title, current.title);
+  await c.query("DELETE FROM documents WHERE id=$1", [id]);
+  assert.equal((await c.query("SELECT 1 FROM document_revisions WHERE document_id=$1", [id])).rowCount, 0);
+});
+
+test("protected pages purge all revisions, and sheets and unlocked edits never create them", { skip: !READY }, async t => {
+  const { client: c, userId: owner, pageDoc, sheetDoc } = await fixture(t);
+  const id = await pageDoc();
+  const { doc: sheet } = await sheetDoc();
+  const access = { secret: crypto.randomUUID(), session: { kind: "browser", authentication: {
+    aal: "aal2", methods: [{ method: "totp", timestamp: Math.floor(Date.now()/1000) }],
+  } } };
+  await updateDocument(c, owner, id, { excerpt: "Updated" });
+  const [rev] = (await readDocumentRevisions(c, owner, id)).revisions;
+  await changeProtection(c, owner, "document", id, { enabled: true }, access);
+  await updateDocument(c, owner, id, { excerpt: "Changed" }, access);
+  await updateDocument(c, owner, sheet, { title: "New sheet" });
+  assert.deepEqual(await readDocumentRevisions(c, owner, sheet), { revisions: [], supported: false });
+  await assert.rejects(readDocumentRevisions(c, owner, id), { status: 409 });
+  for (const doc of [id, sheet]) {
+    await assert.rejects(readDocumentRevisions(c, owner, doc, rev.id), { status: 409 });
+    await assert.rejects(restoreDocumentRevision(c, owner, doc, rev.id, "2025-01-01T00:00:00Z"), { status: 409 });
+    await c.query("SELECT set_config('renote.revision_user_id',$1,false)", [owner]);
+    await assert.rejects(c.query("INSERT INTO document_revisions(document_id,user_id,title,excerpt,source) VALUES($1,$2,'x','y','manual')", [doc,owner]), { code: "42501" });
+  }
+  await c.query("RESET renote.revision_user_id");
+  await changeProtection(c, owner, "document", id, { enabled: false }, access);
+  assert.deepEqual((await readDocumentRevisions(c, owner, id)).revisions, []);
+  assert.equal((await c.query("SELECT 1 FROM document_revisions WHERE document_id=$1", [sheet])).rowCount, 0);
+});
+
+test("revision grants, bot isolation, duplicate suppression and retention hold in PostgreSQL", { skip: !READY }, async t => {
+  const { client: c, userId: owner, pageDoc } = await fixture(t);
+  await c.query(file("verify-document-revisions-production.sql"));
+  const id = await pageDoc();
+  const other = await seedUser(c, "other");
+  const insert = (title, source) => c.query(`INSERT INTO document_revisions(document_id,user_id,title,excerpt,source)
+    VALUES($1,$2,$3,'body',$4)`, [id,owner,title,source]);
+  const count = async () => (await c.query("SELECT 1 FROM document_revisions WHERE document_id=$1", [id])).rowCount;
+  for (const r of ["anon","authenticated","service_role"]) {
+    await c.query("SET ROLE " + r);
+    await assert.rejects(count(), {code:"42501"});
+    await c.query("RESET ROLE");
+  }
+  await c.query("BEGIN");
+  try {
+    await c.query("SET LOCAL ROLE renote_workers_writer");
+    await c.query("SELECT set_config('renote.revision_user_id',$1,true)", [owner]);
+    await insert("first","manual");
+    await insert("second","manual");
+    await insert("first","sync");
+    assert.equal(await count(), 1);
+    await c.query("RESET ROLE");
+    await c.query("UPDATE document_revisions SET created_at=now()-interval '11 minutes' WHERE document_id=$1", [id]);
+    await c.query("SET LOCAL ROLE renote_workers_writer");
+    await insert("second","manual");
+    assert.equal(await count(), 2);
+    for (let i=0; i<51; i++) await insert(String(i),"sync");
+    assert.equal(await count(), 50);
+    const oldest = await c.query("SELECT title FROM document_revisions WHERE document_id=$1 ORDER BY created_at,id LIMIT 1", [id]);
+    assert.equal(oldest.rows[0].title, "1");
+    await c.query("SET LOCAL renote.bot_request_actor='bot'");
+    assert.equal(await count(), 0);
+    await c.query("SET LOCAL renote.bot_request_actor='browser'");
+    await c.query("SET LOCAL ROLE renote_prod_workers_reader");
+    assert.equal(await count(), 50);
+    await c.query("SELECT set_config('renote.revision_user_id',$1,true)", [other]);
+    assert.equal(await count(), 0);
+  } finally { await c.query("ROLLBACK"); }
+  for (const r of ["renote_workers_writer","renote_prod_workers_writer"]) {
+    await c.query("SET ROLE " + r);
+    await assert.rejects(c.query("DELETE FROM document_revisions WHERE false"), {code:"42501"});
+    await assert.rejects(c.query("UPDATE document_revisions SET title='x' WHERE false"), {code:"42501"});
+    await assert.rejects(insert("missing owner","manual"), {code:"42501"});
+    await c.query("RESET ROLE");
+  }
+});
+
+test("Notion saves the previous title and body once, and revision failures roll back content edits", { skip: !READY }, async t => {
+  const { client: c, userId: owner, pageDoc } = await fixture(t);
+  const id = await pageDoc(owner, "Original");
+  const pageId = crypto.randomUUID();
+  const secret = crypto.randomUUID();
+  const cipher = await encryptIntegrationToken("example", secret);
+  await c.query(`INSERT INTO notion_connections(user_id,access_token_ciphertext,database_id,sync_enabled,created_at,updated_at)
+    VALUES ($1,$2,'db',true,now(),now())`, [owner,cipher]);
+  await c.query(`UPDATE documents SET external_source='notion', external_id=$2, updated_at='2024-01-01' WHERE id=$1`, [id,pageId]);
+  const sync = async body => syncNotion(c, owner, { SECRET_KEY_BASE: secret }, {
+    now: new Date("2024-02-01T00:00:00Z"),
+    fetcher: async url => {
+      const path = new URL(url).pathname;
+      if (path === "/v1/databases/db") return Response.json({id:"db"});
+      if (path.endsWith("/query")) return Response.json({results:[{id:pageId,last_edited_time:"2024-03-01T00:00:00Z",properties:{}}]});
+      return Response.json({results:[{type:"paragraph",paragraph:{rich_text:[{plain_text:body}]}}]});
+    },
+  });
+  await sync("Synced");
+  await sync("Synced");
+  const { revisions } = await readDocumentRevisions(c, owner, id);
+  assert.deepEqual(revisions.map(r => [r.source,r.title,r.excerpt_preview]), [["sync","Doc","Original"]]);
+  // Force a real SQL failure just before the snapshot is inserted.
+  await c.query(`ALTER TABLE document_revisions ADD CONSTRAINT revision_test_failure
+    CHECK (document_id <> ${BigInt(id)}) NOT VALID`);
+  try {
+    await assert.rejects(sync("Lost"), {code:"23514"});
+    await assert.rejects(updateDocument(c, owner, id, { excerpt: "Lost" }), {code:"23514"});
+    assert.equal((await c.query("SELECT excerpt FROM documents WHERE id=$1",[id])).rows[0].excerpt,"Synced");
+  } finally {
+    await c.query("ALTER TABLE document_revisions DROP CONSTRAINT revision_test_failure");
+  }
 });

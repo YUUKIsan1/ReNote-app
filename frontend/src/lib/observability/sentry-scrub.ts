@@ -15,10 +15,10 @@ const MAX_TEXT = 300
 
 // 画面の動的部分。一覧にないパスはそのまま送らない（/[unlisted]）。
 const STATIC_PATHS = new Set([
-  "/", "/~offline", "/dashboard", "/inbox", "/journal", "/people", "/login", "/rejoin",
+  "/", "/~offline", "/dashboard", "/inbox", "/journal", "/templates", "/people", "/login", "/rejoin",
   "/privacy", "/terms", "/contact", "/auth/update-password", "/oauth/consent",
   "/documents", "/documents/new", "/documents/import",
-  "/memos", "/memos/new", "/tasks", "/tasks/new", "/projects",
+  "/share", "/memos", "/memos/new", "/tasks", "/tasks/new", "/projects",
   "/posts", "/posts/new", "/posts/drafts", "/posts/manage",
   "/channels", "/channels/new",
   "/calendar", "/calendar/events/new", "/calendar/meet/new", "/calendar/google/callback",
@@ -28,6 +28,19 @@ const STATIC_PATHS = new Set([
 ])
 
 const ROUTE_TEMPLATES: Array<{ pattern: RegExp; template: string }> = [
+  { pattern: /^\/s\/[^/]+$/, template: "/s/[slug]" },
+  { pattern: /^\/api\/v1\/public\/shares\/[^/]+$/, template: "/api/v1/public/shares/[slug]" },
+  { pattern: /^\/api\/v1\/public\/shares\/[^/]+\/comments$/, template: "/api/v1/public/shares/[slug]/comments" },
+  { pattern: /^\/api\/v1\/documents\/[^/]+\/review_share$/, template: "/api/v1/documents/[id]/review_share" },
+  { pattern: /^\/api\/v1\/documents\/[^/]+\/review_comments\/[^/]+$/, template: "/api/v1/documents/[id]/review_comments/[id]" },
+  { pattern: /^\/t\/[^/]+$/, template: "/t/[slug]" },
+  { pattern: /^\/api\/v1\/template-gallery$/, template: "/api/v1/template-gallery" },
+  { pattern: /^\/api\/v1\/project-templates\/[^/]+$/, template: "/api/v1/project-templates/[slug]" },
+  { pattern: /^\/api\/v1\/project-templates$/, template: "/api/v1/project-templates" },
+  { pattern: /^\/api\/v1\/projects\/[^/]+\/template\/preview$/, template: "/api/v1/projects/[id]/template/preview" },
+  { pattern: /^\/api\/v1\/projects\/[^/]+\/template$/, template: "/api/v1/projects/[id]/template" },
+  { pattern: /^\/api\/v1\/public\/templates\/[^/]+\/clone$/, template: "/api/v1/public/templates/[slug]/clone" },
+  { pattern: /^\/api\/v1\/public\/templates\/[^/]+$/, template: "/api/v1/public/templates/[slug]" },
   { pattern: /^\/e\/[^/]+$/, template: "/e/[slug]" },
   { pattern: /^\/api\/v1\/events\/[^/]+$/, template: "/api/v1/events/[slug]" },
   { pattern: /^\/api\/v1\/events\/[^/]+\/registrations$/, template: "/api/v1/events/[slug]/registrations" },
@@ -66,11 +79,15 @@ const ROUTE_TEMPLATES: Array<{ pattern: RegExp; template: string }> = [
   { pattern: /^\/api\/v1\/calendar\/events$/, template: "/api/v1/calendar/events" },
   { pattern: /^\/api\/v1\/calendar$/, template: "/api/v1/calendar" },
   { pattern: /^\/api\/v1\/journal_entries\/[^/]+$/, template: "/api/v1/journal_entries/[id]" },
+  { pattern: /^\/api\/v1\/search$/, template: "/api/v1/search" },
+  { pattern: /^\/api\/v1\/journal_review$/, template: "/api/v1/journal_review" },
   { pattern: /^\/api\/v1\/journal_entries$/, template: "/api/v1/journal_entries" },
   { pattern: /^\/api\/v1\/push_subscriptions\/test$/, template: "/api/v1/push_subscriptions/test" },
   { pattern: /^\/api\/v1\/push_subscriptions\/[^/]+$/, template: "/api/v1/push_subscriptions/[id]" },
   { pattern: /^\/api\/v1\/push_subscriptions$/, template: "/api/v1/push_subscriptions" },
   { pattern: /^\/api\/v1\/channels\/[^/]+\/members\/[^/]+$/, template: "/api/v1/channels/[slug]/members/[id]" },
+  { pattern: /^\/api\/v1\/channels\/[^/]+\/focus_logs$/, template: "/api/v1/channels/[slug]/focus_logs" },
+  { pattern: /^\/api\/v1\/channels\/[^/]+\/focus_logs\/[^/]+$/, template: "/api/v1/channels/[slug]/focus_logs/[id]" },
   { pattern: /^\/api\/v1\/channels\/[^/]+\/members$/, template: "/api/v1/channels/[slug]/members" },
   { pattern: /^\/api\/v1\/channels\/[^/]+\/invite$/, template: "/api/v1/channels/[slug]/invite" },
   { pattern: /^\/api\/v1\/channels\/[^/]+\/memos$/, template: "/api/v1/channels/[slug]/memos" },
@@ -102,6 +119,9 @@ const ROUTE_TEMPLATES: Array<{ pattern: RegExp; template: string }> = [
   { pattern: /^\/api\/v1\/documents\/import$/, template: "/api/v1/documents/import" },
   { pattern: /^\/api\/v1\/documents\/link_index$/, template: "/api/v1/documents/link_index" },
   { pattern: /^\/api\/v1\/documents\/[^/]+\/publish$/, template: "/api/v1/documents/[id]/publish" },
+  { pattern: /^\/api\/v1\/documents\/[^/]+\/revisions$/, template: "/api/v1/documents/[id]/revisions" },
+  { pattern: /^\/api\/v1\/documents\/[^/]+\/revisions\/[^/]+$/, template: "/api/v1/documents/[id]/revisions/[revisionId]" },
+  { pattern: /^\/api\/v1\/documents\/[^/]+\/revisions\/[^/]+\/restore$/, template: "/api/v1/documents/[id]/revisions/[revisionId]/restore" },
   { pattern: /^\/api\/v1\/documents\/[^/]+\/markdown$/, template: "/api/v1/documents/[id]/markdown" },
   { pattern: /^\/api\/v1\/documents\/[^/]+$/, template: "/api/v1/documents/[id]" },
   { pattern: /^\/api\/v1\/documents$/, template: "/api/v1/documents" },
@@ -150,7 +170,7 @@ const ROUTE_TEMPLATES: Array<{ pattern: RegExp; template: string }> = [
 /** 文字列からメール・トークンらしきものを伏せ、長さを切る。 */
 export function redactText(value: string): string {
   const redacted = value
-    .replace(/((?:\/|%2f)(?:e|events)(?:\/|%2f))[a-z0-9]{24}\b/gi, "$1[slug]")
+    .replace(/((?:\/|%2f)(?:e|events|s|shares|t|templates|project-templates)(?:\/|%2f))[a-z0-9]{24}\b/gi, "$1[slug]")
     .replace(BOT_CREDENTIAL, "[bot-credential]")
     .replace(JWT, "[jwt]")
     .replace(BEARER, "$1 [redacted]")

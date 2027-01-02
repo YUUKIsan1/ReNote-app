@@ -12,12 +12,14 @@ export type OutboxEntry = {
   body: string
   idempotencyKey: string
   failedAt?: number
+  previousStatus?: string
+  previousOption?: string | null
 }
 
 export type FlushStore = {
   list(): Promise<OutboxEntry[]>
-  remove(id: number): Promise<void>
-  markFailed(id: number, error: string): Promise<void>
+  remove(id: number, key?: string): Promise<void>
+  markFailed(id: number, error: string, key?: string): Promise<void>
 }
 
 export type FlushSendResult =
@@ -67,10 +69,10 @@ export async function flushOutbox(
       }
       if (result.ok) {
         sent += 1
-        await store.remove(item.id)
+        await store.remove(item.id, item.idempotencyKey)
       } else {
         newlyFailed += 1
-        await store.markFailed(item.id, result.error ?? "send failed")
+        await store.markFailed(item.id, result.error ?? "send failed", item.idempotencyKey)
       }
     } catch {
       return outcome(pending - sent - newlyFailed)

@@ -1,4 +1,4 @@
-import { FileUser, Inbox, Newspaper, Settings, StickyNote, UserRound, Users, type LucideIcon } from "lucide-react"
+import { FileUser, Inbox, LayoutTemplate, Newspaper, Settings, StickyNote, UserRound, Users, type LucideIcon } from "lucide-react"
 
 type DrawerItem =
   | { action: "search" | "logout" }
@@ -14,6 +14,7 @@ export const mobileDrawerSections: { id: string; items: DrawerItem[] }[] = [
       { href: "/posts", icon: Newspaper, label: "投稿タイムライン" },
       { href: "/me/posts", icon: FileUser, label: "自分の投稿" },
       { href: "/memos", icon: StickyNote, label: "メモ" },
+      { href: "/templates", icon: LayoutTemplate, label: "テンプレート" },
       { href: "/people", icon: Users, label: "People" },
     ],
   },

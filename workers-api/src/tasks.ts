@@ -67,11 +67,12 @@ export interface TaskTransitionParams {
 
 export interface TaskSection { heading: string; status: "ok" | "revising"; revision_note: string | null }
 export interface TaskUpdateInput {
+  expected_project_id?: unknown;
   title?: unknown; project_id?: unknown; delegation_type?: unknown; time_budget_minutes?: unknown;
   scheduled_at?: unknown; source_memo_text?: unknown; description?: unknown; objective?: unknown;
   expected_output?: unknown; labels?: unknown; checklist?: unknown; external_url?: unknown;
 }
-export interface TaskCreateInput extends TaskUpdateInput {
+export interface TaskCreateInput extends Omit<TaskUpdateInput, "expected_project_id"> {
   status?: unknown;
   status_option_id?: unknown;
 }
@@ -135,13 +136,15 @@ function taskPayload(row: QueryResultRow) {
   };
 }
 
-async function queryRelatedDocuments(client: PoolClient, taskId: string) {
+async function queryRelatedDocuments(client: PoolClient, taskId: string, userId: string, projectId: string | null) {
+  // Recheck the task's project in case it moved between the detail and document reads.
   const result = await client.query(
-    `SELECT id, title, document_type, generated_at
-     FROM documents
-     WHERE source_task_id = $1::bigint
-     ORDER BY generated_at DESC`,
-    [taskId],
+    `SELECT d.id, d.title, d.document_type, d.generated_at, CURRENT_TIMESTAMP AS _read_at
+     FROM documents d
+     JOIN tasks t ON t.id = d.source_task_id AND d.project_id IS NOT DISTINCT FROM t.project_id
+     WHERE t.id = $1::bigint AND d.user_id = $2::bigint AND t.project_id IS NOT DISTINCT FROM $3::bigint
+     ORDER BY d.generated_at DESC`,
+    [taskId, userId, projectId],
   );
   return result.rows.map((row) => ({
     id: String(row.id),
@@ -183,7 +186,7 @@ export async function queryTaskShow(client: PoolClient, userId: string, taskId: 
   const row = result.rows[0];
   if (!row) throw new TaskNotFoundError(taskId);
 
-  const relatedDocuments = await queryRelatedDocuments(client, taskId);
+  const relatedDocuments = await queryRelatedDocuments(client, taskId, userId, row.project_id);
 
   return {
     task: {
@@ -369,7 +372,7 @@ function normalizedExternalUrl(value: unknown) {
   }
 }
 
-export type CreatedTask = { payload: unknown; events: PendingProductEvent[] };
+export type CreatedTask = { payload: Awaited<ReturnType<typeof queryTaskShow>>; events: PendingProductEvent[] };
 
 async function initialTaskStatus(client: PoolClient, projectId: string | null, input: TaskCreateInput) {
   const status = input.status ?? "pending";
@@ -398,13 +401,8 @@ async function initialTaskStatus(client: PoolClient, projectId: string | null, i
   return { status, optionId: rows[0]?.id ?? null };
 }
 
-/**
- * Runs the whole create (usage-count update, task + status-event inserts,
- * show query) inside the caller's transaction. Callers that own the
- * transaction — including runIdempotentCreate — must not wrap this in
- * another BEGIN/COMMIT.
- */
-export async function createTaskInTransaction(client: PoolClient, userId: string, input: TaskCreateInput): Promise<CreatedTask> {
+// Serialize the monthly usage rollover for both individual and bulk creation.
+export async function prepareTaskUsage(client: PoolClient, userId: string) {
   const userResult = await client.query(
     `SELECT task_usage_count, task_usage_period_start,
        task_usage_period_start = date_trunc('month', CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Tokyo')::date AS period_current
@@ -422,6 +420,16 @@ export async function createTaskInTransaction(client: PoolClient, userId: string
     await client.query(`UPDATE users SET task_usage_period_start = date_trunc('month', CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Tokyo')::date,
       task_usage_count = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $1::bigint`, [userId, usageCount]);
   }
+}
+
+/**
+ * Runs the whole create (usage-count update, task + status-event inserts,
+ * show query) inside the caller's transaction. Callers that own the
+ * transaction — including runIdempotentCreate — must not wrap this in
+ * another BEGIN/COMMIT.
+ */
+export async function createTaskInTransaction(client: PoolClient, userId: string, input: TaskCreateInput): Promise<CreatedTask> {
+  await prepareTaskUsage(client, userId);
   const title = String(input.title ?? "").trim();
   if (!title) throw new TaskValidationError("Title can't be blank", { title: ["can't be blank"] });
   const projectId = input.project_id == null || String(input.project_id).trim() === "" ? null : String(input.project_id).trim();
@@ -483,18 +491,53 @@ export async function createTask(client: PoolClient, userId: string, input: Task
   }
 }
 
+function timelineDeadline(value: unknown) {
+  if (value === "" || value === null) return null;
+  if (typeof value === "string" && /^\d{4}-/.test(value) && !value.startsWith("0000") && Number.isFinite(Date.parse(value))) {
+    const utc = new Date(value).toISOString();
+    if (value === utc || value === utc.replace(".000Z", "Z")) return value;
+  }
+  throw new TaskRequestError("期限に有効なUTC日時を指定してください");
+}
+
 export async function updateTask(client: PoolClient, userId: string, taskId: string, input: TaskUpdateInput) {
   await client.query("BEGIN");
   try {
     if (!/^\d+$/.test(taskId) || BigInt(taskId) <= 0n) throw new TaskNotFoundError(taskId);
-    const visible = await client.query(`SELECT t.id, t.status, t.project_id, t.project_status_option_id FROM tasks t
-      WHERE t.id = $2::bigint AND (t.user_id = $1::bigint OR EXISTS (SELECT 1 FROM projects vis
-        LEFT JOIN project_memberships pm ON pm.project_id = vis.id WHERE vis.id = t.project_id
-        AND (vis.user_id = $1::bigint OR pm.user_id = $1::bigint))) FOR UPDATE`, [userId, taskId]);
-    const task = visible.rows[0];
-    if (!task) throw new TaskNotFoundError(taskId);
-
     const has = (key: keyof TaskUpdateInput) => Object.prototype.hasOwnProperty.call(input, key);
+    const guarded = has("expected_project_id");
+    const expected = input.expected_project_id;
+    if (guarded && (typeof expected !== "string" || !/^[1-9]\d{0,18}$/.test(expected))) {
+      throw new TaskRequestError("expected_project_id must be a positive project ID");
+    }
+    // A timeline edit requires current project access even for the task author.
+    // Ordinary task edits retain the existing author-or-project authorization.
+    const visible = await client.query(`SELECT t.id, t.status, t.project_id, t.project_status_option_id FROM tasks t
+      WHERE t.id = $2::bigint AND ((NOT $3::boolean AND t.user_id = $1::bigint) OR EXISTS (SELECT 1 FROM projects vis
+        LEFT JOIN project_memberships pm ON pm.project_id = vis.id WHERE vis.id = t.project_id
+        AND (vis.user_id = $1::bigint OR pm.user_id = $1::bigint))) FOR UPDATE`, [userId, taskId, guarded]);
+    const task = visible.rows[0];
+    // Compare the locked row before considering any move or deadline change.
+    if (!task || (guarded && String(task.project_id) !== expected)) throw new TaskNotFoundError(taskId);
+
+    if (guarded) {
+      // Timeline edits never load the task detail, its source memo or related documents.
+      if (!has("scheduled_at") || Object.keys(input).some(key => key !== "expected_project_id" && key !== "scheduled_at")) {
+        throw new TaskRequestError("タイムラインでは期限だけを変更できます");
+      }
+      const { rows } = await client.query(`UPDATE tasks SET scheduled_at = $2, updated_at = CURRENT_TIMESTAMP
+        WHERE id = $1::bigint RETURNING id, project_id, scheduled_at AT TIME ZONE 'UTC' AS scheduled_at`,
+        [taskId, timelineDeadline(input.scheduled_at)]);
+      const saved = rows[0];
+      if (!saved) throw new TaskNotFoundError(taskId);
+      const deadline = {
+        id: String(saved.id), project_id: String(saved.project_id),
+        scheduled_at: saved.scheduled_at == null ? null : new Date(saved.scheduled_at).toISOString(),
+      };
+      await client.query("COMMIT");
+      return { task: deadline };
+    }
+
     const assignments: string[] = [];
     const values: unknown[] = [taskId];
     const set = (column: string, value: unknown, cast = "") => {
@@ -531,6 +574,11 @@ export async function updateTask(client: PoolClient, userId: string, taskId: str
       set("time_budget_minutes", value);
     }
     if (has("scheduled_at")) set("scheduled_at", input.scheduled_at == null || String(input.scheduled_at).trim() === "" ? null : input.scheduled_at);
+    if (has("source_memo_text") && input.source_memo_text) {
+      const protectedSource = await client.query(`SELECT 1 FROM tasks t JOIN memos m ON m.id=t.source_memo_id
+        WHERE t.id=$1 AND m.protection_enabled`, [taskId]);
+      if (protectedSource.rows.length) throw new TaskNotFoundError(taskId);
+    }
     for (const [key, column] of [["source_memo_text", "source_memo_text"], ["description", "description"], ["objective", "objective"], ["expected_output", "expected_output"]] as const) {
       if (has(key)) set(column, String(input[key] ?? ""));
     }
@@ -623,7 +671,7 @@ export async function linkTaskDocument(client: PoolClient, userId: string, taskI
     const document = found.rows[0];
     if (!document) throw new DocumentNotFoundError(documentId);
     if (document.source_task_id && document.source_task_id !== taskId) throw new TaskDocumentLinkError("別のタスクに紐づいているドキュメントは付け替えできません");
-    if (task.project_id && document.project_id && document.project_id !== task.project_id) throw new TaskDocumentLinkError("同じプロジェクトのドキュメントだけ紐づけできます");
+    if (document.project_id && document.project_id !== task.project_id) throw new TaskDocumentLinkError("同じプロジェクトのドキュメントだけ紐づけできます");
     await client.query("UPDATE documents SET source_task_id = $2::bigint, project_id = COALESCE(project_id, $3::bigint), updated_at = CURRENT_TIMESTAMP WHERE id = $1::bigint", [documentId, taskId, task.project_id]);
     const payload = await queryTaskShow(client, userId, taskId); await client.query("COMMIT"); return payload;
   } catch (error) { await client.query("ROLLBACK"); throw error; }

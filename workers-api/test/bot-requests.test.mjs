@@ -148,7 +148,14 @@ test("received completed requests expose results, pending keeps its original sha
         { operation: "create_document_draft", result_id: null, result_status: "draft" },
       ];
       const client = { async query(sql, params) {
+        if (sql.includes("AS lineage")) return { rows: [{lineage:false}] };
+        if (sql.includes("FROM pg_attribute")) return { rows: [{ ready:false, references_ready:true }] };
         assert.match(sql, /user_id=\$1::bigint AND connection_id=\$2::uuid/);
+        assert.match(sql, /NOT d.protection_enabled AND d.closed_at IS NULL/);
+        if (view === "completed") {
+          assert.match(sql, /result\.closed_at IS NULL/);
+          assert.match(sql, /result\.project_id IS NOT DISTINCT FROM bot_requests\.project_id/);
+        }
         assert.deepEqual(params.slice(0, 3), ["7", session.connectionId, view]);
         return { rows };
       } };
@@ -169,6 +176,7 @@ test("reply IDs are received-only, with snapshot shrinking and cursor based on t
   const rows = [1, 2].map(n => ({ id: crypto.randomUUID(), cursor_at: String(n), instruction: "全文",
     source_snapshot: '"'.repeat(16_384), reply_to_request_id: crypto.randomUUID(), reply_to_result_id: "123" }));
   const client = { async query(text, params) {
+    if (text.includes("AS lineage")) return { rows: [{lineage:false}] };
     if (text.includes("pg_attribute")) return { rows: [{ ready: true }] };
     if (text.includes("requester_connection_id=")) assert.doesNotMatch(text, /reply_to_result_id/);
     else assert.match(text, /parent\.state='completed'/);

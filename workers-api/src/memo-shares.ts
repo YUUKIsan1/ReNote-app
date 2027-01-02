@@ -10,7 +10,7 @@ export class MemoShareCreateDisabledError extends Error {
 }
 
 async function assertOwnedMemo(client: PoolClient, userId: string, memoId: string) {
-  const result = await client.query(`SELECT id FROM memos WHERE id = $1::bigint AND user_id = $2::bigint AND ${nonCalendarMemoSql("memos")} LIMIT 1`, [memoId, userId]);
+  const result = await client.query(`SELECT id FROM memos WHERE id = $1::bigint AND user_id = $2::bigint AND NOT protection_enabled AND ${nonCalendarMemoSql("memos")} LIMIT 1`, [memoId, userId]);
   if (!result.rows[0]) throw new MemoShareNotFoundError();
 }
 

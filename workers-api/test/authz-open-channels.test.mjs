@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { authzDbUrl, makeAuthzDb, seedUser, seedChannel, seedMemo } from "./helpers/authz-db.mjs";
+import { authzDbUrl, makeAuthzDb, seedUser, seedChannel, seedMemo, seedTask, authzInitOnce } from "./helpers/authz-db.mjs";
 import {
   ChannelNotFoundError, ChannelOwnerRequiredError, ChannelValidationError, createChannel, joinOpenChannel, leaveChannel,
+  queryChannelFocusLogs, hideChannelFocusLog, removeChannelMember, deleteChannel,
   queryChannel, queryChannelMembers, queryChannelMemos, queryChannels, queryOpenChannels, updateChannel,
 } from "../src/channels.ts";
-import { queryFocusSessions } from "../src/focus-sessions.ts";
+import { readFileSync } from "node:fs";
+import { deleteAccount } from "../src/account-writes.ts";
+import { createFocusSession, transitionFocusSession, FocusSessionNotFoundError, queryFocusSessions } from "../src/focus-sessions.ts";
 import { queryMemoShow } from "../src/memos.ts";
 
 const enabled = { skip: !authzDbUrl() };
@@ -114,4 +117,84 @@ test("the open list pages through every channel once", enabled, async (t) => {
   }
   assert.equal(slugs.length, total);
   assert.equal(new Set(slugs).size, total);
+});
+
+test("focus logs require current membership and only the author can hide a finished session", enabled, async (t) => {
+  const { db, owner, guest } = await setup(t);
+  const { slug, id } = (await createChannel(db, owner, { name: "Study" })).data;
+  const activity = (user) => queryFocusSessions(db, user, { channelSlug: slug, includeSummary: false });
+  const logs = async (user) => (await queryChannelFocusLogs(db, user, slug)).data;
+  const start = async () => (await createFocusSession(db, guest, {
+    channel_id: id, planned_seconds: 300, intention: "  Read  ", task_id: task,
+  })).data.id;
+  const task = await seedTask(db, guest, { title: "Private task" });
+  for (const visibility of ["invite_only", "open"]) {
+    await updateChannel(db, owner, slug, { visibility });
+    for (const read of [start, () => activity(guest), () => logs(guest)]) await assert.rejects(read(), ChannelNotFoundError);
+  }
+  await joinOpenChannel(db, guest, slug);
+  const short = await start();
+  assert.equal((await activity(guest)).active_session.intention, "Read");
+  const members = (await activity(owner)).active_members;
+  assert.equal(members[0].intention, "Read");
+  assert.equal(members[0].task, null);
+  assert.doesNotMatch(JSON.stringify(members), /Private task/);
+  await db.query("UPDATE focus_sessions SET started_at=now()-interval '2 minutes' WHERE id=$1", [short]);
+  await transitionFocusSession(db, guest, short, "complete");
+  assert.deepEqual(await logs(owner), []);
+  await assert.rejects(hideChannelFocusLog(db, guest, slug, short), ChannelNotFoundError);
+
+  const full = await start();
+  await db.query("UPDATE focus_sessions SET started_at=now()-interval '6 minutes' WHERE id=$1", [full]);
+  await transitionFocusSession(db, guest, full, "complete", "Done");
+  await transitionFocusSession(db, guest, full, "complete", "Changed");
+  const result = await logs(owner);
+  assert.equal(result.length, 1);
+  assert.equal(result[0].id, full);
+  assert.equal(result[0].completion_note, "Done");
+  assert.equal(result[0].can_delete, false);
+  assert.deepEqual(Object.keys(result[0].user).sort(), ["display_name", "initials"]);
+  assert.equal((await logs(guest))[0].can_delete, true);
+  await assert.rejects(hideChannelFocusLog(db, owner, slug, full), ChannelNotFoundError);
+
+  const active = await start();
+  await leaveChannel(db, guest, slug);
+  assert.deepEqual(await logs(owner), []);
+  assert.deepEqual((await activity(owner)).active_members, []);
+  await assert.rejects(logs(guest), ChannelNotFoundError);
+  await assert.rejects(hideChannelFocusLog(db, guest, slug, full), ChannelNotFoundError);
+  await assert.rejects(transitionFocusSession(db, guest, active, "complete", "No access"), FocusSessionNotFoundError);
+  assert.equal((await transitionFocusSession(db, guest, active, "complete")).data.channel, null);
+  await joinOpenChannel(db, guest, slug);
+  await removeChannelMember(db, owner, slug, guest);
+  assert.deepEqual(await logs(owner), []);
+  await joinOpenChannel(db, guest, slug);
+  const summary = async () => (await queryFocusSessions(db, guest, { includeSummary: true })).summary;
+  const before = await summary();
+  await hideChannelFocusLog(db, guest, slug, full);
+  assert.deepEqual(await logs(owner), []);
+  await assert.rejects(hideChannelFocusLog(db, guest, slug, full), ChannelNotFoundError);
+  assert.deepEqual(await summary(), before);
+  assert.equal((await db.query("SELECT duration_seconds FROM focus_sessions WHERE id=$1", [full])).rows[0].duration_seconds, 300);
+});
+
+test("focus timeline limits newest rows and follows account and channel deletion", enabled, async (t) => {
+  const { db, owner, guest } = await setup(t);
+  await authzInitOnce(db, "public._sharing_lifecycle", readFileSync(new URL("../sql/product-events-lifecycle-production.sql", import.meta.url), "utf8"));
+  const { id, slug } = (await createChannel(db, owner, { name: "Room", visibility: "open" })).data;
+  await joinOpenChannel(db, guest, slug);
+  for (const user of [owner, guest]) {
+    await db.query(`INSERT INTO focus_sessions (user_id,channel_id,status,started_at,ended_at,planned_seconds,duration_seconds,created_at,updated_at)
+      SELECT $1,$2,'completed',now()-interval '1 day',now()-n*interval '1 minute',300,300,now(),now()
+      FROM generate_series(1,51) n`, [user,id]);
+  }
+  const logs = (await queryChannelFocusLogs(db, owner, slug)).data;
+  assert.equal(logs.length, 50);
+  assert.ok(logs[0].ended_at > logs[49].ended_at);
+  const user = (await db.query("SELECT supabase_id,email FROM users WHERE id=$1", [guest])).rows[0];
+  await deleteAccount(db, user.supabase_id, user.email);
+  assert.equal((await db.query("SELECT id FROM focus_sessions WHERE user_id=$1", [guest])).rowCount, 0);
+  await deleteChannel(db, owner, slug);
+  await assert.rejects(queryChannelFocusLogs(db, owner, slug), ChannelNotFoundError);
+  assert.equal((await db.query("SELECT id FROM focus_sessions WHERE channel_id=$1", [id])).rowCount, 0);
 });

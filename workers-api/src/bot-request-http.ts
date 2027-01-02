@@ -1,5 +1,7 @@
 import { ZodError, z } from "zod";
 import { AuthenticationError, AuthenticationServiceUnavailableError, authenticate } from "./auth.ts";
+import { contextPackSchema, queryBrowserContextPack } from "./bot-context-pack.ts";
+import { contextPacksEnabled } from "./bot-controls.ts";
 import { botManagementReady } from "./bot-management.ts";
 import {
   BotRequestError,
@@ -21,6 +23,7 @@ import { withBotManagementDb } from "./bot-management-db.ts";
 import type { Env } from "./types.ts";
 import { botDeadlinePolicy, botDeadlineWindow } from "./bot-request-deadlines.ts";
 import { BotInboxUnavailableError, BotReviewError, INBOX_LIMIT, botInboxEnabled, inboxPageSchema, readBrowserBotInbox, reviewBrowserBotRequest, type InboxItem, type ReviewResult } from "./bot-inbox.ts";
+import { inspectReferenceLines, REFERENCE_EDIT_MESSAGE } from "../../shared/bot-references.ts";
 import { botDeadlineErrorMessage } from "../../shared/bot-deadline.ts";
 
 export const BOT_REQUEST_PATH = /^\/api\/v1\/bot\/(?:requests(?:\/preview|\/assignees|\/[0-9a-f-]{36}\/(?:cancel|wake|review))?|inbox)$/;
@@ -35,6 +38,8 @@ const fail = (status: number, code: string, message: string) => json({ error: { 
 function requestError(error: BotRequestError): Response {
   const messages: Record<BotRequestError["code"], [number, string]> = {
     target_unavailable: [404, "対象を確認できません。"],
+    reference_ambiguous: [422, REFERENCE_EDIT_MESSAGE],
+    reference_unavailable: [422, "利用できない資料があります。選び直してください。"],
     version_conflict: [409, "対象が更新されました。確認し直してください。"],
     request_id_conflict: [409, "同じ操作IDで内容が違います。"],
     pending_request_exists: [409, "この接続には未処理の依頼があります。"],
@@ -64,6 +69,7 @@ function publicRequest(row: {
   result_available?: boolean; result_title?: string | null; result_text?: string | null; result_text_truncated?: boolean;
   instruction?: string; result_id?: string | null; result_status?: string | null; wake_state?: string | null;
 }) {
+  const prompt = row.instruction == null ? undefined : inspectReferenceLines(row.instruction);
   const resultHref = row.state === "completed" && row.result_id && (!Object.hasOwn(row,"result_available") || row.result_available)
     ? row.operation === "create_document_draft" ? `/documents/${row.result_id}` : `/tasks/${row.source_id}`
     : null;
@@ -77,11 +83,17 @@ function publicRequest(row: {
     target_status: row.target_status,
     created_at: new Date(row.created_at).toISOString(),
     expires_at: new Date(row.expires_at).toISOString(),
-    instruction: row.instruction,
+    instruction: prompt?.text,
+    ...(prompt?.needsEdit ? { reference_needs_edit: true } : {}),
     result_href: resultHref,
     wake_state: row.wake_state ?? null,
     ...(row.request_mode ? { request_mode: row.request_mode, due_at: row.due_at ? new Date(row.due_at).toISOString() : null, conversation_id: row.conversation_id, reply_to_request_id: row.reply_to_request_id ?? null } : {}),
-    ...(Object.hasOwn(row,"result_text") ? { result_available: row.result_available === true, result_title: row.result_title ?? null, result_text: row.result_text ?? null, result_text_truncated: row.result_text_truncated === true } : {}),
+    ...(Object.hasOwn(row,"result_text") ? {
+      result_available: Boolean(resultHref),
+      result_title: resultHref ? row.result_title ?? null : null,
+      result_text: resultHref ? row.result_text ?? null : null,
+      result_text_truncated: Boolean(resultHref && row.result_text_truncated),
+    } : row.state === "completed" && !resultHref ? { result_available: false } : {}),
     ...(typeof row.created_by_bot === "boolean" ? { created_by_bot: row.created_by_bot } : {}),
     ...(row.connection_disconnected === true ? { connection_disconnected: true } : {}),
     ...(typeof row.connection_id === "string" ? { connection_id: row.connection_id } : {}),
@@ -131,7 +143,8 @@ function allowedOrigin(request: Request, env: Env): boolean {
 
 export async function handleBotRequests(request: Request, env: Env, fetchImpl: typeof fetch = fetch, db: typeof withBotManagementDb = withBotManagementDb, ctx?: WakeContext): Promise<Response> {
   try {
-    if (!botRequestsUiEnabled(env)) return fail(404, "not_found", "見つかりません。");
+    const context = new URL(request.url).pathname === "/api/v1/bot/context-pack";
+    if (!botRequestsUiEnabled(env) || (context && !contextPacksEnabled(env))) return fail(404, "not_found", "見つかりません。");
     if (!botManagementReady(env)) return fail(503, "bot_disabled", "Bot接続は準備中です。");
     const session = await authenticate(request, env);
     if (!(await env.BOT_OAUTH_RATE!.limit({ key: `browser:${session.subject}` })).success) return fail(429, "rate_limited", "時間をおいて再試行してください。");
@@ -160,7 +173,11 @@ export async function handleBotRequests(request: Request, env: Env, fetchImpl: t
         return fail(400, "invalid_request", "リクエストが無効です。");
       }
       const page = await db(env, client => listBrowserBotRequests(client, session, source?.success ? source.data : undefined, conversations));
-      return json({ requests: page.requests.map(publicRequest), truncated: page.truncated });
+      return json({
+        requests: page.requests.map(publicRequest), truncated: page.truncated,
+        ...(source?.success && source.data.source_kind === "task"
+          ? { latest_draft_href: page.latest_draft_id ? `/documents/${page.latest_draft_id}` : null } : {}),
+      });
     }
     if (request.method === "GET" && url.pathname === "/api/v1/bot/requests/preview") {
       const parsed = previewQuery.safeParse({ source_kind: url.searchParams.get("source_kind"), source_id: url.searchParams.get("source_id") });
@@ -213,7 +230,14 @@ export async function handleBotRequests(request: Request, env: Env, fetchImpl: t
       return fail(400, "invalid_request", "リクエストが無効です。");
     }
     const body = await readJsonBody(request, 8192);
-    if (body instanceof Response) return body;
+    if (body instanceof Response) {
+      if (context) body.headers.set("cache-control", "no-store");
+      return body;
+    }
+    if (context) {
+      const input = contextPackSchema.parse(body);
+      return json(await db(env, client => queryBrowserContextPack(client, session, input, env.MCP_STYLE_NOTE_ENABLED === "true", env, request.signal)));
+    }
     const cancel = url.pathname.match(/^\/api\/v1\/bot\/requests\/([0-9a-f-]{36})\/cancel$/);
     if (cancel) {
       if (!uuid.safeParse(cancel[1]).success || body && typeof body === "object" && !Array.isArray(body) && Object.keys(body).length !== 0) return fail(400, "invalid_request", "リクエストが無効です。");

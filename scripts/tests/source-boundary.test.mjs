@@ -9,6 +9,7 @@ const cwd = fileURLToPath(new URL("../../", import.meta.url));
 test("source tree excludes local secrets and deployment configuration", () => {
   const files = execFileSync("git", ["ls-files", "-z"], { cwd, encoding: "utf8" }).split("\0").filter(Boolean);
   assert.ok(files.includes("workers-api/sql/schema/baseline.sql"));
+  assert.ok(!files.some(file => /(^|\/)\.steering(\/|$)/i.test(file)), "Keep private design notes out of the public source tree");
   for (const file of files) {
     assert.equal(lstatSync(join(cwd, file)).isFile(), true, file);
     assert.doesNotMatch(file, /(^|\/)(\.env(\..+)?|\.dev\.vars.*|\.wrangler|\.vercel|wrangler\.jsonc|.*\.(pem|p12|key))$/i);

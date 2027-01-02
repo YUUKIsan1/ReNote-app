@@ -418,3 +418,17 @@ html[data-splash-skip="1"] .app-splash {
     to { opacity: 1; transform: none; }
   }
 }
+
+/* Hide portals and native top-layer content as well as the mounted shell. */
+body:has([data-lock-covered]) *:not([data-lock-screen], [data-lock-screen] *),
+html[data-lock-away] body:has([data-lock-surface]) * {
+  visibility: hidden !important;
+}
+
+body:has([data-lock-covered]) dialog:not([data-lock-screen])::backdrop {
+  visibility: hidden;
+}
+
+dialog[data-lock-screen]::backdrop {
+  background: var(--color-primary);
+}

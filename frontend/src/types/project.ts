@@ -29,9 +29,15 @@ export interface ProjectListItem extends Project {
 }
 export type ProjectInboxSectionKey = "needs_judgment" | "in_motion" | "archived"
 export interface ProjectBoardSettings { lane_labels?: Partial<Record<ProjectInboxSectionKey, string>> }
-export interface ProjectDetail extends Project { task_counts_by_status: Record<TaskStatus, number>; status_options: ProjectStatusOption[] }
+export interface ProjectDetail extends Project {
+  task_counts_by_status: Record<TaskStatus, number>
+  status_options: ProjectStatusOption[]
+  /** Missing on older Workers. A null count means no document access. */
+  document_count?: number | null
+  nearest_scheduled_at?: string | null
+}
 export interface ProjectTasks { project: Pick<Project, "id" | "name">; status_options?: ProjectStatusOption[]; tasks: Task[]; next_cursor?: string | null }
-export type ProjectTaskFilters = Pick<TaskFilters, "status" | "delegation_type"> & { status_option_id?: string; limit?: number; cursor?: string; view?: "story" }
+export type ProjectTaskFilters = Pick<TaskFilters, "status" | "delegation_type"> & { status_option_id?: string; limit?: number; cursor?: string; view?: "story"; scope?: "active" | "next" | "references" }
 export interface ProjectInboxSection { key: ProjectInboxSectionKey; label: string; tasks: Task[] }
 export interface ProjectTaskProgress {
   remaining: number
@@ -57,3 +63,8 @@ export interface ProjectInbox {
   progress?: ProjectProgress
 }
 export interface GlobalWorkInbox { section: { key: "needs_judgment"; label: string }; tasks: Task[] }
+
+/** Minimal, body-free timeline response. */
+export type ProjectTimelineProject = Pick<ProjectListItem, "id" | "name" | "role" | "completed_at" | "total_task_count" | "completed_task_count">
+export type ProjectTimelineTask = Pick<Task, "id" | "title" | "status" | "status_option" | "scheduled_at" | "approved_at"> & { project_id: string }
+export interface ProjectTimeline { projects: ProjectTimelineProject[]; tasks: ProjectTimelineTask[]; truncated: boolean }

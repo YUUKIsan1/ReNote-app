@@ -1,5 +1,8 @@
 "use client"
 
+import { useReducer } from "react"
+import { ContentProtection, useProtectionExpiry } from "@/components/security/ContentProtection"
+
 import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { DocumentSheetClient } from "@/components/sheets/DocumentSheetClient"
@@ -10,9 +13,11 @@ import { fetchDocument, updateDocument } from "@/lib/api/documents"
 import { ApiException } from "@/lib/api/client"
 import { DocumentDraftRecovery, type DocumentDraftFields } from "./DocumentDraftRecovery"
 import { DocumentOwner } from "./DocumentOwner"
+import { DocumentUnavailable, matchesDocumentContext } from "./DocumentContext"
 import type { OwnedDraft } from "@/lib/documents/unsaved-draft"
 import { fetchProjects } from "@/lib/api/projects"
 import { DOCUMENT_TYPE_OPTIONS } from "@/components/documents/documentMeta"
+import { QueuedOfflineError } from "@/lib/pwa/outbox"
 import { useIsOffline } from "@/lib/pwa/online-status"
 import { OFFLINE_ACTION_REASON } from "@/lib/pwa/outbox-status"
 import { DocumentBodyEditor, type DocumentBodyMode } from "@/components/documents/DocumentBodyEditor"
@@ -29,13 +34,17 @@ type EditDocumentProps = {
   documentId: string
   projectContextId?: string
   /** Set inside DocumentPopup: saving and cancelling return to the detail instead of navigating. */
-  popup?: { onCancel: () => void; onSaved: (document: DocumentDetail) => void }
+  popup?: { onCancel: () => void; onClose: () => void; onSaved: (document: DocumentDetail) => void }
 }
 export function EditDocumentClient({ owner: knownOwner, ...props }: EditDocumentProps & { owner?: string }) {
-  if (knownOwner) return <EditDocumentForm key={`${knownOwner}:${props.documentId}`} {...props} owner={knownOwner} />
-  return <DocumentOwner>{owner => <EditDocumentForm key={`${owner}:${props.documentId}`} {...props} owner={owner} />}</DocumentOwner>
+  const [revision, refresh] = useReducer(n => n + 1, 0)
+  const key = `${props.documentId}:${props.projectContextId ?? ""}:${revision}`
+  if (knownOwner) return <EditDocumentForm key={`${knownOwner}:${key}`} refresh={refresh} {...props} owner={knownOwner} />
+  return <DocumentOwner>{owner => <EditDocumentForm key={`${owner}:${key}`} refresh={refresh} {...props} owner={owner} />}</DocumentOwner>
 }
-function EditDocumentForm({ documentId, projectContextId, owner, popup }: EditDocumentProps & { owner: string }) {
+function EditDocumentForm({ documentId, projectContextId, owner, popup, refresh }: EditDocumentProps & { owner: string; refresh: () => void }) {
+  const [protection, setProtection] = useState<Pick<DocumentDetail, "protection_enabled" | "locked" | "unlocked_until" | "title">>()
+  useProtectionExpiry(protection?.unlocked_until, refresh)
   const router = useRouter()
   const [isSheet, setIsSheet] = useState(false)
   const [title, setTitle] = useState("")
@@ -47,6 +56,7 @@ function EditDocumentForm({ documentId, projectContextId, owner, popup }: EditDo
   const [slideUrl, setSlideUrl] = useState("")
   const [shipOn, setShipOn] = useState("")
   const [loading, setLoading] = useState(true)
+  const [unavailable, setUnavailable] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [dirty, setDirty] = useState(false)
@@ -63,10 +73,11 @@ function EditDocumentForm({ documentId, projectContextId, owner, popup }: EditDo
   const saveInFlight = useRef(false)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const isOffline = useIsOffline()
+  const [queued, setQueued] = useState(false)
   const [bodyMode, setBodyMode] = useState<DocumentBodyMode>("write")
 
   const draftKey = `renote:doc-draft:${documentId}`
-  const { markSaved, draftSaveError } = useUnsavedChangesGuard(dirty, draftKey, {
+  const { markSaved, draftSaveError } = useUnsavedChangesGuard(dirty, protection?.protection_enabled ? undefined : draftKey, {
     title,
     documentType,
     projectId,
@@ -82,12 +93,12 @@ function EditDocumentForm({ documentId, projectContextId, owner, popup }: EditDo
     if (!dirty) return true
     return confirm({
       title: "編集を終了しますか？",
-      description: draftSaveError
+      description: protection?.protection_enabled || draftSaveError
         ? "保存していない変更は失われます。端末にも書きかけを残せていません。"
         : "変更はまだ保存されていません。書きかけはこの端末に残り、次に編集を開いたときに復元できます。",
       confirmLabel: "保存せずに終了",
     })
-  }, [confirm, dirty, draftSaveError])
+  }, [confirm, dirty, draftSaveError, protection?.protection_enabled])
   useTaskDetailCloseGuard(confirmLeave, submitting)
   const popupHeading = useRef<HTMLHeadingElement>(null)
   useEffect(() => { if (!loading) popupHeading.current?.focus() }, [loading])
@@ -95,14 +106,23 @@ function EditDocumentForm({ documentId, projectContextId, owner, popup }: EditDo
   useEffect(() => {
     let active = true
 
-    Promise.all([
-      fetchDocument(documentId, owner),
-      readUnsavedDraftRecord<DocumentDraftFields>(draftKey, owner),
-    ])
-      .then(([document, draft]) => {
+    fetchDocument(documentId, owner)
+      .then(async document => {
+        if (!active) return
+        if (!matchesDocumentContext(document, documentId, projectContextId)) {
+          setUnavailable(true)
+          return
+        }
+        if (document.protection_enabled) {
+          clearUnsavedDraft(draftKey)
+          setProtection({ protection_enabled: true, locked: document.locked, unlocked_until: document.unlocked_until, title: document.title })
+          if (document.locked) return
+        }
+        const draft = document.protection_enabled ? null : await readUnsavedDraftRecord<DocumentDraftFields>(draftKey, owner)
         if (!active) return
         setIsSheet(document.content_format === "sheet")
         if (document.content_format === "sheet") { setError(null); return }
+        setQueued(Boolean(document.offline_pending))
         setTitle(document.title)
         setDocumentType(document.document_type)
         setProjectId(document.project?.id ?? "")
@@ -117,6 +137,10 @@ function EditDocumentForm({ documentId, projectContextId, owner, popup }: EditDo
       })
       .catch(() => {
         if (!active) return
+        if (projectContextId !== undefined) {
+          setUnavailable(true)
+          return
+        }
         setError("ドキュメントを取得できませんでした")
       })
       .finally(() => {
@@ -126,7 +150,7 @@ function EditDocumentForm({ documentId, projectContextId, owner, popup }: EditDo
     return () => {
       active = false
     }
-  }, [documentId, draftKey, owner])
+  }, [documentId, draftKey, owner, projectContextId])
 
   useEffect(() => {
     let active = true
@@ -171,7 +195,9 @@ function EditDocumentForm({ documentId, projectContextId, owner, popup }: EditDo
     try {
       const latest = await fetchDocument(documentId, owner)
       if (!alive.current) return
-      if (latest.id !== documentId || latest.content_format === "sheet" || typeof latest.updated_at !== "string" || !latest.updated_at) throw new Error("invalid_document_version")
+      if (!matchesDocumentContext(latest, documentId, projectContextId)) throw new Error("invalid_document_context")
+      if (latest.locked || Boolean(latest.protection_enabled) !== Boolean(protection?.protection_enabled)) { refresh(); return }
+      if (latest.content_format === "sheet" || typeof latest.updated_at !== "string" || !latest.updated_at) throw new Error("invalid_document_version")
       setLatestForReview(latest)
     } catch {
       if (alive.current) setReviewError("最新の内容を取得できませんでした。入力を残したまま再試行できます。")
@@ -193,9 +219,12 @@ function EditDocumentForm({ documentId, projectContextId, owner, popup }: EditDo
     setDirty(true)
   }
 
+  const canQueue = !!baseUpdatedAt && !protection?.protection_enabled && !isSheet
+  const offlineBlocked = isOffline && !canQueue
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (saveInFlight.current || conflict) return
+    if (saveInFlight.current || conflict || offlineBlocked) return
     const trimmedTitle = title.trim()
 
     if (!trimmedTitle) {
@@ -216,16 +245,22 @@ function EditDocumentForm({ documentId, projectContextId, owner, popup }: EditDo
         project_id: projectId,
         ship_on: shipOn.trim() ? shipOn.trim() : null,
         ...(baseUpdatedAt ? { expected_updated_at: baseUpdatedAt } : {}),
-      }, owner)
+      }, owner, canQueue)
       markSaved()
       clearUnsavedDraft(draftKey)
       if (popup) {
         popup.onSaved(document)
         return
       }
-      const contextQuery = projectContextId ? `?project_id=${encodeURIComponent(projectContextId)}` : ""
+      const contextQuery = projectContextId && document.project?.id === projectContextId ? `?project_id=${encodeURIComponent(projectContextId)}` : ""
       router.push(`/documents/${document.id}${contextQuery}`)
     } catch (updateError) {
+      if (updateError instanceof QueuedOfflineError) {
+        markSaved()
+        clearUnsavedDraft(draftKey)
+        setQueued(true)
+        return
+      }
       const stale = updateError instanceof ApiException && updateError.status === 409 && updateError.error?.code === "document_conflict"
       setConflict(stale)
       setLatestForReview(null)
@@ -241,12 +276,16 @@ function EditDocumentForm({ documentId, projectContextId, owner, popup }: EditDo
     return <PageLoading label="ドキュメントを読み込み中…" />
   }
 
+  if (unavailable) return <DocumentUnavailable projectId={projectContextId} onClose={popup?.onClose} />
+  if (protection?.locked) return <ContentProtection kind="document" id={documentId} owner={owner} enabled lockedTitle={protection.title} refresh={refresh} />
   if (isSheet) return <DocumentSheetClient documentId={documentId} projectId={projectContextId} />
 
   const Root = popup ? "div" : "main"
   return (
     <Root className={popup ? undefined : "mx-auto w-full max-w-5xl px-5 py-5 md:px-8"}>
       {popup && <h2 className="sr-only" ref={popupHeading} tabIndex={-1}>ドキュメントを編集</h2>}
+      {protection?.protection_enabled && <p className="my-3 text-sm text-brand">保護中の本文は端末に下書きを残しません。オフラインでは保存できません。認証期限が切れる前に保存してください。</p>}
+      {queued && !dirty && <p role="status" className="my-3 text-sm text-status-pending">この端末に保存しました。送信待ちです。</p>}
       {recoverable && <DocumentDraftRecovery savedAt={recoverable.savedAt} newer={Boolean(serverUpdatedAt && recoverable.value.baseUpdatedAt !== serverUpdatedAt)} onRestore={restoreDraft} onDiscard={() => { clearUnsavedDraft(draftKey); setRecoverable(null) }} />}
       {draftSaveError && <p role="alert" className="my-4 text-sm text-status-failed">端末に書きかけを保存できません。画面を閉じる前に保存してください。</p>}
       {conflict && <p role="alert" className="my-4 rounded-lg border border-status-failed/30 bg-status-failed/10 p-4 text-sm text-status-failed">{error}</p>}
@@ -327,14 +366,14 @@ function EditDocumentForm({ documentId, projectContextId, owner, popup }: EditDo
             <button
               aria-busy={submitting}
               className="action-primary"
-              disabled={submitting || isOffline || conflict}
-              title={isOffline ? OFFLINE_ACTION_REASON : undefined}
+              disabled={submitting || offlineBlocked || conflict}
+              title={offlineBlocked ? OFFLINE_ACTION_REASON : undefined}
               type="submit"
             >
               <ActionLabel busy={submitting} pendingText="保存中…" icon={<Check className="h-4 w-4" />}>保存</ActionLabel>
             </button>
-            {isOffline ? (
-              <p className="w-full text-xs text-text-muted md:w-auto" role="status">{OFFLINE_ACTION_REASON}</p>
+            {offlineBlocked ? (
+              <p className="w-full text-xs text-text-muted md:w-auto" role="status">{protection?.protection_enabled ? "保護中のドキュメントはオフラインでは保存できません" : OFFLINE_ACTION_REASON}</p>
             ) : null}
           </div>
         </div>
@@ -385,7 +424,7 @@ function EditDocumentForm({ documentId, projectContextId, owner, popup }: EditDo
 
         <DocumentEditToolbar
           inDialog={Boolean(popup)}
-          saveDisabled={isOffline || conflict}
+          saveDisabled={offlineBlocked || conflict}
           formattingDisabled={bodyMode === "preview"}
           onChange={(v) => { setExcerpt(v); setDirty(true) }}
           submitting={submitting}

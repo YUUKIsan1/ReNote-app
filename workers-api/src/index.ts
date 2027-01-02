@@ -1,3 +1,9 @@
+import { ReviewShareError } from "./document-review-shares.ts";
+import { TemplateError, type TemplateAction } from "./project-templates.ts";
+import { parseSearch } from "./search.ts";
+import { reviewRange } from "./journal-review.ts";
+import { ProtectionError, requireProtectionAccess } from "./content-protection.ts";
+import { ContentKeyError } from "./content-protection-codec.ts";
 import { RegistrationError, type RegistrationAction } from "./calendar-registrations.ts";
 import { CalendarMemoError, type CalendarMemoTarget } from "./calendar-memos.ts";
 import { CalendarSharingError, type CalendarShareRequest } from "./calendar-sharing.ts";
@@ -11,6 +17,7 @@ import { corsHeaders, withCors } from "./cors.ts";
 import { errorResponse, json, readJsonBody, readTextBody } from "./http.ts";
 import { OVERNIGHT_CRON, scheduleOvernightWake } from "./bot-overnight-wake.ts";
 import { scheduleJournalReminders } from "./journal-reminders.ts";
+import { consumeContextBatch, scheduleContextIndex } from "./context-index.ts";
 import { scheduleNotionSync } from "./notion-sync-cron.ts";
 import { scheduleEventReminders } from "./event-reminders.ts";
 import { scheduleProductEventsRetention } from "./product-events-retention.ts";
@@ -56,7 +63,7 @@ import {
   NotionPushConflictError,
   ProjectStatusOptionNotFoundError, ProjectStatusOptionOrderError, ProjectStatusOptionValidationError,
   TaskDocumentLinkError, TaskNotWaitingApprovalError, TaskRequestError, TaskRevisionNoteRequiredError, TaskSectionRevisionRequiredError, TaskStatusInvalidError, TaskStatusOptionInvalidError, TaskValidationError,
-  AccountWithdrawnError, RejoinRequiredError, UserNotProvisionedError, withAnonymousProjectReader, withProjectReader, withProjectWriter,
+  AccountWithdrawnError, RejoinRequiredError, UserNotProvisionedError, withAnonymousReviewWriter, withAnonymousProjectReader, withProjectReader, withProjectWriter,
 } from "./projects.ts";
 import type { AuthenticatedSession, Env } from "./types.ts";
 import { GoogleCalendarExternalError, GoogleCalendarIntegrationError, startGoogleCalendarOAuth } from "./google-calendar-oauth.ts";
@@ -139,7 +146,20 @@ function inviteToken(raw: string): string {
   catch { return raw; }
 }
 
+const PRIVATE_CONTENT = { "cache-control": "private, no-store" };
+
+function contentDetail(payload: unknown) {
+  const data = payload as { document?: { locked?: boolean }; memo?: { locked?: boolean }; locked?: boolean };
+  if (data?.locked || data?.document?.locked || data?.memo?.locked) {
+    return json({ ...data, error: { code: "protection_locked", message: "認証アプリで再認証してください。" } }, 403, PRIVATE_CONTENT);
+  }
+  return json(payload, 200, PRIVATE_CONTENT);
+}
+
 function migratedReadError(error: unknown): Response | null {
+  if (error instanceof ReviewShareError) return errorResponse(error.code,error.message,error.status);
+  if (error instanceof ProtectionError) return errorResponse(error.code, error.message, error.status);
+  if (error instanceof ContentKeyError) return errorResponse("protection_unavailable", error.message, 503);
   if (error instanceof AuthenticationServiceUnavailableError) return errorResponse("service_unavailable", error.message, 503);
   if (error instanceof AuthenticationError) return errorResponse("unauthorized", UNAUTHORIZED_MESSAGE, 401);
   if (error instanceof UserNotProvisionedError || error instanceof AccountWithdrawnError) return errorResponse("unauthorized", UNAUTHORIZED_MESSAGE, 401);
@@ -211,9 +231,9 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
   const { pathname } = new URL(request.url);
 
   if (pathname === "/api/v1/bot/style-settings" && request.method !== "OPTIONS") return handleBotStyleSettings(request, env);
-  if (BOT_REQUEST_PATH.test(pathname) && request.method !== "OPTIONS") return handleBotRequests(request, env, undefined, undefined, ctx);
+  if ((pathname === "/api/v1/bot/context-pack" || BOT_REQUEST_PATH.test(pathname)) && request.method !== "OPTIONS") return handleBotRequests(request, env, undefined, undefined, ctx);
   if (BOT_MANAGEMENT_PATH.test(pathname) && request.method !== "OPTIONS") return handleBotManagement(request, env);
-  if (pathname === "/mcp") return handleBotMcp(request, env);
+  if (pathname === "/mcp") return handleBotMcp(request, env, undefined, ctx);
 
   if (request.method === "OPTIONS") {
     const headers = corsHeaders(request, env);
@@ -242,6 +262,107 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
       })));
     } catch (error) {
       if (error instanceof DatabaseUnavailableError) return errorResponse("service_unavailable", "Database service is unavailable", 503);
+      throw error;
+    }
+  }
+
+  const publicReview = pathname.match(/^\/api\/v1\/public\/shares\/([^/]+)$/);
+  const publicReviewComment = pathname.match(/^\/api\/v1\/public\/shares\/([^/]+)\/comments$/);
+  const reviewOwner = pathname.match(/^\/api\/v1\/documents\/(\d+)\/review_share$/);
+  const reviewCommentOwner = pathname.match(/^\/api\/v1\/documents\/(\d+)\/review_comments\/(\d+)$/);
+  if (publicReview || publicReviewComment || reviewOwner || reviewCommentOwner) {
+    const headers = { "Cache-Control":"private, no-store", "X-Robots-Tag":"noindex" };
+    const privateResponse = (response: Response) => { for (const [key,value] of Object.entries(headers)) response.headers.set(key,value); return response; };
+    try {
+      if (publicReview && request.method==="GET") {
+        const read = (reader: ProjectReader) => reader.publicReviewShare(publicReview[1]!);
+        return json(readerFactory ? await read(await readerFactory(env,ANONYMOUS_SESSION)) : await withAnonymousProjectReader(env,read),200,headers);
+      }
+      if (publicReviewComment && request.method==="POST") {
+        const slug = publicReviewComment[1]!;
+        if (!/^[A-Za-z0-9]{24}$/.test(slug)) throw new ReviewShareError();
+        const subject = request.headers.has("authorization") ? (await authenticate(request,env)).subject : null;
+        for (const key of [`review-comment:${slug}:${request.headers.get("cf-connecting-ip") ?? "unknown"}`,`review-comment:${slug}`]) {
+          const limited = await limitRequest(env.RATE_LIMIT_EVENTS,key,"review-comment");
+          if (limited) return privateResponse(limited);
+        }
+        const input = await readJsonBody(request,16_384);
+        if (input instanceof Response) return privateResponse(input);
+        const write = (writer: ProjectReader) => writer.postReviewComment(slug,input,subject);
+        return json(readerFactory ? await write(await readerFactory(env,ANONYMOUS_SESSION)) : await withAnonymousReviewWriter(env,write),201,headers);
+      }
+      const owner = reviewOwner ?? reviewCommentOwner;
+      if (owner && (reviewOwner ? ["GET","POST","PATCH","DELETE"] : ["PATCH","DELETE"]).includes(request.method)) {
+        const session = await authenticate(request,env);
+        const revokeShare = Boolean(reviewOwner && request.method === "DELETE");
+        const input = revokeShare || ["POST","PATCH"].includes(request.method)
+          ? await readJsonBody(request,4096,revokeShare) : undefined;
+        if (input instanceof Response) return privateResponse(input);
+        const run = (reader: ProjectReader) => reader.reviewShare({id:owner[1]!,method:request.method,commentId:reviewCommentOwner?.[2],input});
+        const data = readerFactory ? await run(await readerFactory(env,session)) : request.method==="GET"
+          ? await withProjectReader(env,session,run) : await withProjectWriter(env,session,run);
+        return json(data,200,headers);
+      }
+      throw new ReviewShareError();
+    } catch (error) {
+      const mapped = migratedReadError(error);
+      if (mapped) return privateResponse(mapped);
+      throw error;
+    }
+  }
+
+  const published = pathname.match(/^\/api\/v1\/public\/templates\/([^/]+)$/);
+  const cloneTemplate = pathname.match(/^\/api\/v1\/public\/templates\/([^/]+)\/clone$/);
+  const template = pathname.match(/^\/api\/v1\/projects\/(\d+)\/template$/);
+  const preview = pathname.match(/^\/api\/v1\/projects\/(\d+)\/template\/preview$/);
+  const gallery = pathname === "/api/v1/template-gallery";
+  const orphans = pathname === "/api/v1/project-templates";
+  const orphan = pathname.match(/^\/api\/v1\/project-templates\/([^/]+)$/);
+  if (gallery || published || cloneTemplate || template || preview || orphans || orphan) {
+    const headers = { "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex" };
+    try {
+      const method = request.method;
+      if (published && method === "GET") {
+        const read = (reader: ProjectReader) => reader.projectTemplate({ kind: "public", slug: published[1]! });
+        const data = readerFactory ? await read(await readerFactory(env, ANONYMOUS_SESSION))
+          : await withAnonymousProjectReader(env, read);
+        return json(data, 200, headers);
+      }
+      const session = await authenticate(request, env);
+      if (gallery && method === "GET") {
+        const read = (reader: ProjectReader) => reader.projectTemplate({ kind: "gallery", query: new URL(request.url).searchParams });
+        const page = readerFactory ? await read(await readerFactory(env, session)) : await withProjectReader(env, session, read);
+        return json(page, 200, headers);
+      }
+      let action: TemplateAction;
+      if (cloneTemplate && method === "POST") {
+        const key = request.headers.get("Idempotency-Key") ?? "";
+        if (key.length > IDEMPOTENCY_KEY_MAX_LENGTH) return errorResponse("bad_request", "Idempotency-Key is too long", 400);
+        action = { kind: "clone", slug: cloneTemplate[1]!, key };
+      } else if (orphans && method === "GET") {
+        action = { kind: "orphans" };
+      } else {
+        const input = ["PATCH","PUT","POST"].includes(method) ? await readJsonBody(request, JSON_BODY_MAX_BYTES) : undefined;
+        if (input instanceof Response) return input;
+        if (template && ["GET","PATCH","PUT","DELETE"].includes(method)) {
+          action = { kind: "manage", projectId: template[1]!, method, input };
+        } else if (preview && method === "POST") {
+          action = { kind: "manage", projectId: preview[1]!, method, input };
+        } else if (orphan && ["PATCH","DELETE"].includes(method)) {
+          action = { kind: "orphan", slug: orphan[1]!, method, input };
+        } else throw new TemplateError();
+      }
+      const result = readerFactory ? await (await readerFactory(env, session)).projectTemplate(action)
+        : await withProjectWriter(env, session, writer => writer.projectTemplate(action));
+      return result instanceof Response ? result : json(result, 200, headers);
+    } catch (error) {
+      if (error instanceof TemplateError) {
+        const code = error.status === 404 ? "not_found" : error.status === 429 ? "rate_limited"
+          : error.status === 409 ? "preview_changed" : "validation_failed";
+        return json({ error: { code, message: error.message } }, error.status, headers);
+      }
+      const mapped = migratedReadError(error);
+      if (mapped) return mapped;
       throw error;
     }
   }
@@ -662,8 +783,12 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
       const session = await authenticate(request, env);
       const write = async (callback: (writer: ProjectReader) => Promise<unknown>) => readerFactory
         ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback);
+      const body = focusTransition[2] === "complete" ? await readJsonBody(request, JSON_BODY_MAX_BYTES, true) : {};
+      if (body instanceof Response) return body;
+      if (!body || typeof body !== "object" || Array.isArray(body)) return errorResponse("bad_request", "Invalid JSON object", 400);
       return json(await write((writer) => writer.transitionFocusSession(
         focusTransition[1]!, focusTransition[2]! as "pause" | "resume" | "complete",
+        (body as Record<string, unknown>).completion_note,
       )));
     } catch (error) { const mapped = migratedReadError(error); if (mapped) return mapped; throw error; }
   }
@@ -816,6 +941,27 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
     }
   }
 
+  if (pathname === "/api/v1/search" && request.method === "GET") {
+    try {
+      const session = await authenticate(request, env);
+      const params = parseSearch(new URL(request.url).searchParams);
+      if (!params) return errorResponse("invalid_parameter", "Invalid search parameters", 400);
+      const read = (reader: ProjectReader) => reader.search(params);
+      const data = readerFactory ? await read(await readerFactory(env, session)) : await withProjectReader(env, session, read);
+      return json(data, 200, { "cache-control": "private, no-store" });
+    } catch (error) { const mapped = migratedReadError(error); if (mapped) return mapped; throw error; }
+  }
+
+  if (pathname === "/api/v1/journal_review" && request.method === "GET") {
+    try {
+      const session = await authenticate(request, env);
+      const range = reviewRange(new URL(request.url).searchParams);
+      const read = (reader: ProjectReader) => reader.journalReview(range);
+      const data = readerFactory ? await read(await readerFactory(env, session)) : await withProjectReader(env, session, read);
+      return json(data, 200, { "cache-control": "private, no-store" });
+    } catch (error) { const mapped = migratedReadError(error); if (mapped) return mapped; throw error; }
+  }
+
   const journalEntry = pathname.match(/^\/api\/v1\/journal_entries(?:\/(\d+))?$/);
   if (journalEntry && ["GET", "POST", "PATCH", "DELETE"].includes(request.method)) {
     try {
@@ -838,7 +984,14 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
       body = await readJsonBody(request, JSON_BODY_MAX_BYTES); if (body instanceof Response) return body;
       const input = body && typeof body === "object" ? (body as { journal_entry?: unknown }).journal_entry : undefined;
       if (!input || typeof input !== "object" || Array.isArray(input)) return errorResponse("bad_request", "param is missing or the value is empty: journal_entry", 400);
-      if (request.method === "POST" && !journalEntry[1]) return json(await run((writer) => writer.createJournalEntry(input as Record<string, unknown>)), 201);
+      if (request.method === "POST" && !journalEntry[1]) {
+        const key = request.headers.get("Idempotency-Key");
+        if (key && key.length > IDEMPOTENCY_KEY_MAX_LENGTH) return errorResponse("bad_request", "Idempotency-Key is too long", 400);
+        if (key) return await run((writer) => writer.createJournalEntryIdempotent(
+          key, { method: "POST", path: pathname, fingerprint: requestFingerprint(input) }, input as Record<string, unknown>,
+        )) as Response;
+        return json(await run((writer) => writer.createJournalEntry(input as Record<string, unknown>)), 201);
+      }
       if (request.method === "PATCH" && journalEntry[1]) return json(await run((writer) => writer.updateJournalEntry(journalEntry[1]!, input as Record<string, unknown>)));
       return errorResponse("not_found", "Not Found", 404);
     } catch (error) { const mapped = migratedReadError(error); if (mapped) return mapped; throw error; }
@@ -1012,6 +1165,26 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
     } catch (error) { const mapped = migratedReadError(error); if (mapped) return mapped; throw error; }
   }
 
+  const focusLogs = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/focus_logs$/);
+  if (request.method === "GET" && focusLogs) {
+    try {
+      const session = await authenticate(request, env);
+      const read = (reader: ProjectReader) => reader.listChannelFocusLogs(inviteToken(focusLogs[1]!));
+      return json(readerFactory ? await read(await readerFactory(env, session)) : await withProjectReader(env, session, read), 200, PRIVATE_CONTENT);
+    } catch (error) { const mapped = migratedReadError(error); if (mapped) return mapped; throw error; }
+  }
+
+  const focusLog = pathname.match(/^\/api\/v1\/channels\/([^/]+)\/focus_logs\/(\d+)$/);
+  if (request.method === "DELETE" && focusLog) {
+    try {
+      const session = await authenticate(request, env);
+      const hide = (writer: ProjectReader) => writer.hideChannelFocusLog(inviteToken(focusLog[1]!), focusLog[2]!);
+      if (readerFactory) await hide(await readerFactory(env, session));
+      else await withProjectWriter(env, session, hide);
+      return new Response(null, { status: 204 });
+    } catch (error) { const mapped = migratedReadError(error); if (mapped) return mapped; throw error; }
+  }
+
   const channelRead = pathname.match(/^\/api\/v1\/channels(?:\/([^/]+)(?:\/(memos))?)?$/);
   if (request.method === "GET" && channelRead) {
     try {
@@ -1034,18 +1207,62 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
     }
   }
 
+  const documentProtection = pathname.match(/^\/api\/v1\/documents\/(\d+)\/protection$/);
+  const memoProtection = pathname.match(/^\/api\/v1\/memos\/(\d+)\/protection$/);
+  const protectionId = documentProtection?.[1] ?? memoProtection?.[1];
+  const protectionList = request.method === "GET" && pathname === "/api/v1/content-protection";
+  if (protectionList || (request.method === "POST" && protectionId)) {
+    try {
+      const session = await authenticate(request, env);
+      if (protectionList) {
+        const list = (reader: ProjectReader) => reader.protectedContent();
+        return json(await (readerFactory ? list(await readerFactory(env, session)) : withProjectReader(env, session, list)), 200, PRIVATE_CONTENT);
+      }
+      requireProtectionAccess({ session });
+      const input = await readJsonBody(request, 4096);
+      if (input instanceof Response) return input;
+      if (!input || typeof input !== "object") return errorResponse("bad_request", "保護状態を指定してください。", 400);
+      const change = (writer: ProjectReader) => writer.protect(documentProtection ? "document" : "memo", protectionId!, input);
+      return json(await (readerFactory ? change(await readerFactory(env, session)) : withProjectWriter(env, session, change, ctx)), 200, PRIVATE_CONTENT);
+    } catch (error) {
+      const mapped = migratedReadError(error);
+      if (mapped) return mapped;
+      throw error;
+    }
+  }
+
   const memoRead = pathname.match(/^\/api\/v1\/memos(?:\/(\d+))?$/);
-  if (request.method === "GET" && memoRead) {
+  const memoSearch = request.method === "POST" && pathname === "/api/v1/memos/search";
+  if ((request.method === "GET" && memoRead) || memoSearch) {
     try {
       const session = await authenticate(request, env);
       const url = new URL(request.url);
       const run = async (callback: (reader: ProjectReader) => Promise<unknown>) => readerFactory
         ? callback(await readerFactory(env, session))
         : withProjectReader(env, session, callback);
-      if (memoRead[1]) return json(await run((reader) => reader.getMemo(memoRead[1]!)));
+      if (memoRead?.[1]) return contentDetail(await run((reader) => reader.getMemo(memoRead[1]!)));
+      let rawCursor = url.searchParams.get("cursor");
+      let q = textParam(url.searchParams.get("q"));
+      if (memoSearch) {
+        const body = await readJsonBody(request, 32_768);
+        if (body instanceof Response) return body;
+        if (url.search || !body || typeof body !== "object" || !("q" in body) ||
+            typeof body.q !== "string" || !body.q.trim() || body.q.length > 4096 || body.q.includes("\0") ||
+            ("cursor" in body && typeof body.cursor !== "string")) {
+          return errorResponse("bad_request", "Invalid search", 400);
+        }
+        q = body.q.trim();
+        rawCursor = "cursor" in body && typeof body.cursor === "string" ? body.cursor : null;
+      }
+      const cursor = rawCursor && rawCursor.length <= 256 ? decodeCursor(rawCursor) : undefined;
+      if (rawCursor !== null && (!cursor || BigInt(cursor.id) > 9223372036854775807n)) {
+        return errorResponse("bad_request", "Invalid cursor", 400);
+      }
       return json(await run((reader) => reader.listMemos({
-        q: textParam(url.searchParams.get("q")), limit: integer(url.searchParams.get("limit"), 50),
-      })));
+        ...(cursor && { cursor }),
+        ...((memoSearch || url.searchParams.get("scope") === "quick") && { quick: true }),
+        q, limit: memoSearch ? 50 : integer(url.searchParams.get("limit"), 50, url.searchParams.has("limit") ? 50 : undefined),
+      })), 200, PRIVATE_CONTENT);
     } catch (error) {
       const mapped = migratedReadError(error);
       if (mapped) return mapped;
@@ -1114,7 +1331,7 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
     try {
       const session = await authenticate(request, env);
       const write = async (callback: (writer: ProjectReader) => Promise<unknown>) => readerFactory
-        ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback);
+        ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback, ctx);
       return json(await write((writer) => writer.delegateMemo(memoDelegate[1]!)), 201);
     } catch (error) { const mapped = migratedReadError(error); if (mapped) return mapped; throw error; }
   }
@@ -1124,7 +1341,7 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
     try {
       const session = await authenticate(request, env);
       const write = async (callback: (writer: ProjectReader) => Promise<unknown>) => readerFactory
-        ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback);
+        ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback, ctx);
       if (request.method === "DELETE" && memoWrite[1]) {
         await write((writer) => writer.deleteMemo(memoWrite[1]!));
         return new Response(null, { status: 204 });
@@ -1148,7 +1365,7 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
         }
         return json(await write((writer) => writer.createMemo(input)), 201);
       }
-      if (request.method === "PATCH" && memoWrite[1]) return json(await write((writer) => writer.updateMemo(memoWrite[1]!, input)));
+      if (request.method === "PATCH" && memoWrite[1]) return json(await write((writer) => writer.updateMemo(memoWrite[1]!, input)), 200, PRIVATE_CONTENT);
       return errorResponse("not_found", "Not Found", 404);
     } catch (error) { const mapped = migratedReadError(error); if (mapped) return mapped; throw error; }
   }
@@ -1244,6 +1461,20 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
     }
   }
 
+  if (request.method === "GET" && pathname === "/api/v1/projects/timeline") {
+    try {
+      const session = await authenticate(request, env);
+      const result = readerFactory
+        ? await (await readerFactory(env, session)).timeline()
+        : await withProjectReader(env, session, reader => reader.timeline());
+      return json(result);
+    } catch (error) {
+      const mapped = migratedReadError(error);
+      if (mapped) return mapped;
+      throw error;
+    }
+  }
+
   if (((request.method === "GET" && !/^\/api\/v1\/projects\/\d+\/status_options$/.test(pathname)) || (request.method === "POST" && pathname === "/api/v1/projects")
     || ((request.method === "PATCH" || request.method === "DELETE") && /^\/api\/v1\/projects\/\d+$/.test(pathname))) && pathname.startsWith("/api/v1/projects")) {
     const match = pathname.match(/^\/api\/v1\/projects(?:\/(\d+)(\/(?:tasks|inbox))?)?$/);
@@ -1285,7 +1516,10 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
       const cursorValue = url.searchParams.get("cursor") || undefined;
       const cursor = cursorValue ? decodeCursor(cursorValue) : undefined;
       if (cursorValue && !cursor) return errorResponse("bad_request", "Invalid cursor", 400);
+      const scope = url.searchParams.get("scope");
+      if (scope === "next" && cursor) return errorResponse("bad_request", "Invalid cursor", 400);
       return json(await run((reader) => reader.tasks(match[1]!, {
+        ...((scope === "next" || scope === "active" || scope === "references") && { scope }),
         status: textParam(url.searchParams.get("status")),
         statusOptionId: textParam(url.searchParams.get("status_option_id")),
         delegationType: textParam(url.searchParams.get("delegation_type")),
@@ -1379,10 +1613,40 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
       if (limited) return limited;
       const body = await readJsonBody(request, DOCUMENT_IMPORT_BODY_MAX_BYTES); if (body instanceof Response) return body;
       const write = async (callback: (writer: ProjectReader) => Promise<unknown>) => readerFactory
-        ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback);
+        ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback, ctx);
       return json(await write((writer) => writer.importDocuments(body)));
     } catch (error) {
       const mapped = migratedReadError(error); if (mapped) return mapped; throw error;
+    }
+  }
+
+  const revisionList = pathname.match(/^\/api\/v1\/documents\/(\d+)\/revisions$/);
+  const revisionDetail = pathname.match(/^\/api\/v1\/documents\/(\d+)\/revisions\/(\d+)$/);
+  const revisionRestore = pathname.match(/^\/api\/v1\/documents\/(\d+)\/revisions\/(\d+)\/restore$/);
+  const revision = revisionList ?? revisionDetail ?? revisionRestore;
+  if (revision) {
+    const privateError = (response: Response) => {
+      response.headers.set("cache-control", "private, no-store");
+      return response;
+    };
+    try {
+      const session = await authenticate(request, env);
+      if (request.method !== (revisionRestore ? "POST" : "GET")) return privateError(errorResponse("not_found", "Not Found", 404));
+      if (revisionRestore) {
+        const body = await readJsonBody(request, 1024);
+        if (body instanceof Response) return privateError(body);
+        const expected = (body as { expected_updated_at?: unknown } | null)?.expected_updated_at;
+        const write = (writer: ProjectReader) => writer.restoreDocumentRevision(revisionRestore[1]!, revisionRestore[2]!, expected);
+        const data = readerFactory ? await write(await readerFactory(env, session)) : await withProjectWriter(env, session, write, ctx);
+        return json(data, 200, PRIVATE_CONTENT);
+      }
+      const read = (reader: ProjectReader) => reader.getDocumentRevisions(revision[1]!, revision[2]);
+      const data = readerFactory ? await read(await readerFactory(env, session)) : await withProjectReader(env, session, read);
+      return json(data, 200, PRIVATE_CONTENT);
+    } catch (error) {
+      const mapped = migratedReadError(error);
+      if (mapped) return privateError(mapped);
+      throw error;
     }
   }
 
@@ -1412,9 +1676,9 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
         return json(await run(reader=>reader.getDocumentSheetCapabilities()),200,{"cache-control":"private, no-store"});
       }
       if (request.method === "POST") {
+        const write = async (callback: (writer: ProjectReader) => Promise<unknown>) => readerFactory
+          ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback, ctx);
         if (match[1] && match[2] === "/publish") {
-          const write = async (callback: (writer: ProjectReader) => Promise<unknown>) => readerFactory
-            ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback);
           return json(await write((writer) => writer.publishDocument(match[1]!)));
         }
         let body: unknown;
@@ -1422,8 +1686,6 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
         if (!body || typeof body !== "object" || !("document" in body) || !(body as { document?: unknown }).document || typeof (body as { document?: unknown }).document !== "object") {
           return errorResponse("bad_request", "param is missing or the value is empty: document", 400);
         }
-        const write = async (callback: (writer: ProjectReader) => Promise<unknown>) => readerFactory
-          ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback);
         const input=(body as {document:Record<string,unknown>}).document;
         if (input.content_format === 'sheet' || Object.hasOwn(input,'sheet')) {
           if (env.DOCUMENT_SHEETS_ENABLED !== 'true') throw new SheetUnavailableError();
@@ -1439,13 +1701,13 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
           return errorResponse("bad_request", "param is missing or the value is empty: document", 400);
         }
         const write = async (callback: (writer: ProjectReader) => Promise<unknown>) => readerFactory
-          ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback);
+          ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback, ctx);
         const input=(body as {document:Record<string,unknown>}).document;
         if (Object.hasOwn(input,'sheet')) {
           if (env.DOCUMENT_SHEETS_ENABLED !== 'true') throw new SheetUnavailableError();
           return json(await write(writer=>writer.updateDocumentSheet(match[1]!,input)),200,{"cache-control":"private, no-store"});
         }
-        return json(await write((writer) => writer.updateDocument(match[1]!, (body as { document: object }).document)));
+        return json(await write((writer) => writer.updateDocument(match[1]!, (body as { document: object }).document)), 200, PRIVATE_CONTENT);
       }
 
       if (request.method === "DELETE" && match[1]) {
@@ -1456,7 +1718,7 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
       }
 
       if (match[1] && match[2] === "/markdown") {
-        return json(await run((reader) => reader.getDocumentMarkdown(match[1]!)), 200, { "cache-control": "private, no-store" });
+        return contentDetail(await run((reader) => reader.getDocumentMarkdown(match[1]!)));
       }
 
       if (match[1]) {
@@ -1465,7 +1727,7 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
           if (env.DOCUMENT_SHEETS_ENABLED !== 'true') throw new SheetUnavailableError();
           return json(await run(reader=>reader.getDocumentSheet(match[1]!)),200,{"cache-control":"private, no-store"});
         }
-        return json(await run((reader) => reader.getDocument(match[1]!)));
+        return contentDetail(await run((reader) => reader.getDocument(match[1]!)));
       }
 
       const projectId = textParam(url.searchParams.get("project_id"));
@@ -1519,7 +1781,7 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
           return errorResponse("bad_request", "param is missing or the value is empty: task", 400);
         }
         const write = async (callback: (writer: ProjectReader) => Promise<unknown>) => readerFactory
-          ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback);
+          ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback, ctx);
         const idempotencyKey = request.headers.get("Idempotency-Key");
         if (idempotencyKey && idempotencyKey.length > IDEMPOTENCY_KEY_MAX_LENGTH) {
           return errorResponse("bad_request", "Idempotency-Key is too long", 400);
@@ -1540,7 +1802,7 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
           return errorResponse("bad_request", "param is missing or the value is empty: task", 400);
         }
         const write = async (callback: (writer: ProjectReader) => Promise<unknown>) => readerFactory
-          ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback);
+          ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback, ctx);
         return json(await write((writer) => writer.updateTask(match[1]!, (body as { task: object }).task)));
       }
       if (request.method === "DELETE" && match[1] && !match[2]) {
@@ -1601,20 +1863,20 @@ async function route(request: Request, env: Env, readerFactory?: ReaderFactory, 
       if (request.method === "POST" && match[1] && match[2] === "/create_document") {
         let body: unknown; body = await readJsonBody(request, JSON_BODY_MAX_BYTES); if (body instanceof Response) return body;
         const input = body && typeof body === "object" ? (body as { document?: unknown }).document : null;
-        const write = async (callback: (writer: ProjectReader) => Promise<unknown>) => readerFactory ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback);
+        const write = async (callback: (writer: ProjectReader) => Promise<unknown>) => readerFactory ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback, ctx);
         return json(await write((writer) => writer.createTaskDocument(match[1]!, input && typeof input === "object" ? input as Record<string, unknown> : {})), 201);
       }
       if (request.method === "POST" && match[1] && match[2] === "/link_document") {
         let body: unknown; body = await readJsonBody(request, JSON_BODY_MAX_BYTES); if (body instanceof Response) return body;
         const documentId = body && typeof body === "object" ? String((body as { document_id?: unknown }).document_id ?? "") : "";
         if (!/^\d+$/.test(documentId)) return errorResponse("bad_request", "param is missing or the value is empty: document_id", 400);
-        const write = async (callback: (writer: ProjectReader) => Promise<unknown>) => readerFactory ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback);
+        const write = async (callback: (writer: ProjectReader) => Promise<unknown>) => readerFactory ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback, ctx);
         return json(await write((writer) => writer.linkTaskDocument(match[1]!, documentId)));
       }
       if (request.method === "DELETE" && match[1] && match[2] === "/unlink_document") {
         const documentId = url.searchParams.get("document_id") ?? "";
         if (!/^\d+$/.test(documentId)) return errorResponse("bad_request", "param is missing or the value is empty: document_id", 400);
-        const write = async (callback: (writer: ProjectReader) => Promise<unknown>) => readerFactory ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback);
+        const write = async (callback: (writer: ProjectReader) => Promise<unknown>) => readerFactory ? callback(await readerFactory(env, session)) : withProjectWriter(env, session, callback, ctx);
         return json(await write((writer) => writer.unlinkTaskDocument(match[1]!, documentId)));
       }
       if (request.method !== "GET") return errorResponse("not_found", "Not Found", 404);
@@ -1777,6 +2039,11 @@ async function handleRequest(request: Request, env: Env, readerFactory?: ReaderF
   } catch {
     response = withCors(errorResponse("internal_error", "Internal Server Error", 500), request, env, performance.now() - startedAt);
   }
+  // Include gate errors and unsupported methods in the private sharing boundary.
+  if (/^\/api\/v1\/(?:public\/shares(?:\/|$)|documents\/\d+\/review_(?:share|comments)(?:\/|$))/.test(new URL(request.url).pathname)) {
+    response.headers.set("Cache-Control","private, no-store");
+    response.headers.set("X-Robots-Tag","noindex");
+  }
   // 401/403/429 と ID のたどりを数える（KV 未設定なら何もしない。応答には影響させない）。
   recordSecurityObservation(request, response.status, env, ctx);
   return response;
@@ -1791,7 +2058,12 @@ export function createWorker(readerFactory?: ReaderFactory, accountDelete?: Acco
     async fetch(request: Request, env: Env, ctx?: WaitUntilContext): Promise<Response> {
       return handleRequest(request, env, readerFactory, accountDelete, accountRejoin, ctx);
     },
+    queue: consumeContextBatch,
     scheduled(controller: { scheduledTime: number; cron: string }, env: Env, ctx: { waitUntil(promise: Promise<unknown>): void }): void {
+      if (controller.cron === "*/2 * * * *") {
+        scheduleContextIndex(env,ctx);
+        return;
+      }
       if (controller.cron === OVERNIGHT_CRON) {
         scheduleOvernightWake(controller.scheduledTime, env, ctx);
         return;

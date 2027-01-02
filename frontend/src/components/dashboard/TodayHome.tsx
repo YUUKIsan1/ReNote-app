@@ -355,7 +355,7 @@ export function TodayHome() {
     setCompletingId(taskId)
     setActionError(null)
     try {
-      await transitionTask(taskId, "approved")
+      await transitionTask(taskId, "approved", undefined, undefined, tasks.find(task => task.id === taskId))
       setTasks((current) => current.filter((task) => task.id !== taskId))
     } catch (completeError: unknown) {
       setActionError(

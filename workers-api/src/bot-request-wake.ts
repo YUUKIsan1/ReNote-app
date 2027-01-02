@@ -1,3 +1,5 @@
+import { botVisibility } from "./bot-visibility.ts";
+import { inspectReferenceLines } from "../../shared/bot-references.ts";
 import type { PoolClient } from "pg";
 import type { withBotManagementDb } from "./bot-management-db.ts";
 import { AuthenticationError } from "./auth.ts";
@@ -42,17 +44,18 @@ async function claimBotRequestWake(client: Client, session: AuthenticatedSession
       EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('public.bot_requests')
         AND attname='request_mode' AND NOT attisdropped) AS has_mode`);
     if (!storage.rows[0]?.present) return "unconfigured";
+    const visible = await botVisibility(client);
     const request = await client.query(
       `SELECT r.connection_id::text, r.state, ${storage.rows[0].has_mode ? "r.request_mode" : "NULL::text AS request_mode"},
-         (c.revoked_at IS NULL AND c.expires_at>clock_timestamp()) AS connection_open
+         r.instruction, (c.revoked_at IS NULL AND c.expires_at>clock_timestamp()) AS connection_open
        FROM bot_requests r JOIN bot_connections c ON c.id=r.connection_id
-       WHERE r.id=$1::uuid AND r.user_id=$2::bigint AND r.supabase_subject=$3::uuid`,
+       WHERE r.id=$1::uuid AND r.user_id=$2::bigint AND r.supabase_subject=$3::uuid ${visible.request('r')}`,
       [requestId, userId, session.subject],
     );
     const row = request.rows[0];
     if (!row || row.request_mode === "overnight" || !pilotWake(env, session.subject, row.connection_id)) return "unconfigured";
     if (!row.connection_open) return "stopped";
-    if (row.state !== "pending") return "skipped";
+    if (row.state !== "pending" || inspectReferenceLines(row.instruction ?? "").needsEdit) return "skipped";
     const readWake = () => client.query(
       `SELECT state, updated_at <= clock_timestamp() - ${WAKE_STALE_AFTER_SQL} AS stale
        FROM bot_request_wakeups WHERE request_id=$1::uuid AND user_id=$2::bigint`,

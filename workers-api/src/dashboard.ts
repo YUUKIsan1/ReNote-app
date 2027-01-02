@@ -5,6 +5,7 @@ const EMPTY_STATS = { approved: 0, total: 0, savedMinutes: 0, focusMinutes: 0, i
 
 export const OPERATOR_ANNOUNCEMENTS = [
   { id: "beta-feedback", title: "ReNote β版を公開中です", body: "気になった点や機能のアイデアは、問い合わせからお寄せください。", href: "/settings/feedback" },
+  { id: "update-20270101-project-timeline", title: "アップデート情報", body: "・プロジェクトとタスクのタイムラインで締切の重なりを確認できます。スマホではプロジェクトごとにタスクを開けます。\n・ドキュメントとメモの本文を暗号化し、認証アプリでロックを解除できます。端末ごとのアプリロックも選べます。\n・ドキュメントを一覧から開き、変更履歴で差分の確認や復元ができます。限定共有リンクでは、気になる箇所にコメントできます。\n・プロジェクトをテンプレートにしてリンクで共有・複製できます。無料ギャラリーには全体公開を選んだものだけが並びます。\n・全体検索に予定とジャーナルを追加しました。種類での絞り込みや検索履歴を使えます。週・月のふりかえりから下書きも作れます。\n・対応端末の共有メニューからメモやタスクを保存できます。オフラインでの閲覧と再接続時の同期に対応し、CSVの取り込み口も追加しました。\n・チャンネルでメンバーを探しやすくなり、集中タイマーにひとことを添えて完了記録を残せます。\n・タスクからBotの下書きを直接開けます。Botの接続一覧には最初に接続中のものだけを表示します。\n・ログイン前に日本語と英語のデモを試せます。スマホでの読み込みを改善し、投稿を非表示にした画面のメニューも整理しました。", published_at: "2027-01-01T22:00:00+09:00", href: "/projects" },
   { id: "update-20261220-calendar-sharing-memos", title: "アップデート情報", body: "「予定ラベル」から招待リンクを送り、相手1人と予定を共有できるようになりました。共有したラベルでは、お互いに予定のタイトルと説明を確認できます。予定ラベルや個々の予定にメモを残せます。予定の参加者も、その予定のメモを読んだり書いたりできます。", published_at: "2026-12-20T19:15:00+09:00", href: "/calendar" },
   { id: "update-20261210-mobile-calendar-history", title: "アップデート情報", body: "スマートフォンのカレンダーは、週の日付と、選んだ日の予定・ジャーナルを分けて見られるようになりました。予定には「予定」「Google カレンダー」「Taskの期限」「祝日」の区別が付きます。その日に出すDocumentがあるときは「制作物へ進む」から開け、「ジャーナルを開く」からその日のジャーナルへ進めます。TaskとDocumentの「履歴一覧」では、その項目の依頼履歴だけを表示します。「依頼する」に戻すと、隠していた本文が戻ります。Homeのお知らせは、右下のマスコットに隠れないように余白を取りました。Taskの一覧と詳細から、関連Documentの件数表示を外しました。新しいDocumentでは、見出しだけの間は見出しの種類を選び直せます。", published_at: "2026-12-10T08:00:00+09:00", href: "/calendar" },
   { id: "update-20261208-bot-request-composer", title: "アップデート情報", body: "「Ai Botに依頼」で、指示に出力形式とトーンを足せるようになりました。「資料を追加・連携する」から複数の資料を選べ、タイトルとリンクを指示に加えます。資料の本文は渡しません。指示は1,000文字までで、超えた入力は切り捨てずに送信を止めます。対応するブラウザでは音声で指示を入力でき、履歴を開く、閉じる、送るときに止まります。担当は依頼画面の右上から選べます。", published_at: "2026-12-08T10:00:00+09:00", href: "/tasks" },
@@ -149,7 +150,7 @@ export async function queryDashboard(
      FROM tasks WHERE user_id = $1::bigint ORDER BY created_at DESC LIMIT 12`, [userId],
   );
   const memoResult = await client.query(
-    `SELECT m.id, m.memo_text, m.status, m.created_at, p.name AS project_name, m.ai_suggestion
+    `SELECT m.id, m.memo_text, m.protection_enabled, m.protection_label, m.status, m.created_at, p.name AS project_name, m.ai_suggestion
      FROM memos m LEFT JOIN projects p ON p.id = m.project_id WHERE m.user_id = $1::bigint ORDER BY m.created_at DESC LIMIT 5`, [userId],
   );
   const notificationResult = await client.query(
@@ -171,7 +172,7 @@ export async function queryDashboard(
     [userId, range.day.toISOString(), range.week.toISOString(), range.month.toISOString(), now.toISOString()],
   );
   payload.tasks = taskResult.rows.map((row) => ({ id: String(row.id), title: row.title, status: row.status, delegation_type: row.delegation_type, time_budget_minutes: row.time_budget_minutes, scheduled_at: iso(row.scheduled_at), created_at: iso(row.created_at), approved_at: iso(row.approved_at), source_memo: row.source_memo_text, objective: row.objective, expected_output: row.expected_output, ai_plan: row.ai_plan, checklist: row.checklist }));
-  payload.memos = memoResult.rows.map((row) => ({ id: String(row.id), memo_text: row.memo_text, status: row.status, created_at: iso(row.created_at), project_name: row.project_name, ai_suggestion: presentJson(row.ai_suggestion) }));
+  payload.memos = memoResult.rows.map((row) => ({ id: String(row.id), memo_text: row.protection_enabled ? row.protection_label : row.memo_text, ...(row.protection_enabled ? { protection_enabled: true, locked: true } : {}), status: row.status, created_at: iso(row.created_at), project_name: row.project_name, ai_suggestion: presentJson(row.ai_suggestion) }));
   payload.notifications = notificationResult.rows.map((row) => ({ id: String(row.id), kind: row.kind, title: row.title, body: row.body, created_at: iso(row.created_at), is_read: row.is_read, cta: presentJson(row.cta) }));
   for (const row of achievementResult.rows) payload.achievement[row.period as "day" | "week" | "month"] = stats(row);
   payload.insight = insight(achievementResult.rows[0]);

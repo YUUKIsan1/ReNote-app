@@ -87,3 +87,15 @@ describe("shell navigation hard timeout", () => {
     assert.match(sw, /handler: new ShellNavigationFirst\(/)
   })
 })
+
+
+it("only the exact share shell is cached and legacy navigation preload is disabled", () => {
+  for (const path of ["/share?text=fixture", "/share/?url=https%3A%2F%2Fexample.com"]) {
+    assert.equal(route(req(path, "document")), "shell-nav")
+    assert.equal(route(req(path, "", true)), "shell-nav")
+  }
+  assert.equal(route(req("/share/child?text=fixture", "document")), "private-nav")
+  const sw = readFileSync(new URL("../../app/sw.ts", import.meta.url), "utf8")
+  assert.match(sw, /navigationPreload: false/)
+  assert.match(sw, /registration\.navigationPreload\?\.disable\(\)/)
+})

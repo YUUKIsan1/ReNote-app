@@ -97,7 +97,7 @@ const nextConfig: NextConfig = {
         ],
       },
       { source: "/(.*)", headers: securityHeaders },
-      ...["/oauth/bot/:path*", "/settings/bots", "/calendar/google/callback", "/e/:path*"].map(source => ({
+      ...["/share", "/share/receive", "/login", "/oauth/bot/:path*", "/settings/bots", "/calendar/google/callback", "/e/:path*", "/s/:path*"].map(source => ({
         source, headers: [{ key: "Cache-Control", value: "private, no-store, max-age=0" }, { key: "Referrer-Policy", value: "no-referrer" }],
       })),
     ];

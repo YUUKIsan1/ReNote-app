@@ -1,5 +1,6 @@
 "use client"
 
+import { isPostsEnabled } from "@/lib/launch-flags"
 import Link from "next/link"
 import { useEffect, useState } from "react"
 import { ArrowRight, ChevronDown } from "lucide-react"
@@ -45,9 +46,13 @@ export function ProjectProgressSummary({
   const productionMetrics: ProgressMetric[] = [
     { label: "下書き", value: production.drafts },
     { label: "レビュー待ち", value: production.review_waiting },
-    { label: "公開可", value: production.ready_to_publish },
-    { label: "公開済み", value: production.published },
   ]
+  if (isPostsEnabled()) {
+    productionMetrics.push(
+      { label: "公開可", value: production.ready_to_publish },
+      { label: "公開済み", value: production.published },
+    )
+  }
 
   function toggleCollapsed() {
     const next = !collapsed
@@ -128,7 +133,7 @@ function ProgressGroup({
           </Link>
         )}
       </div>
-      <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-4 sm:grid-cols-4">
+      <dl className={`mt-3 grid grid-cols-2 gap-x-4 gap-y-4 ${metrics.length > 2 ? "sm:grid-cols-4" : ""}`}>
         {metrics.map((metric) => (
           <div key={metric.label}>
             <dt className="text-xs text-text-muted">{metric.label}</dt>

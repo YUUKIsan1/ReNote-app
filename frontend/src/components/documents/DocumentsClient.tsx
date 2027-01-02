@@ -1,10 +1,13 @@
 "use client"
 
+import { ProtectionBadge } from "@/components/security/ProtectionBadge"
+
 import { ActionLabel, RetryLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { Table2 } from "lucide-react"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { Archive, ArrowRight, BookOpen, Clock, Presentation, Search, Sparkles } from "lucide-react"
+import { SheetCreateLink } from "@/components/sheets/SheetCreateLink"
 import { DocumentCreateLink } from "@/components/documents/DocumentCreateLink"
 import { fetchDocumentPage } from "@/lib/api/documents"
 import { useDocumentListRevision } from "@/lib/documents/events"
@@ -121,6 +124,9 @@ export function DocumentsClient({ embedded = false, projectId = "" }: { embedded
             >
               Obsidian から取り込む
             </Link>
+            <SheetCreateLink projectId={projectId} openImport className="action-secondary min-h-11 w-full sm:w-auto">
+              CSV・スプシから取り込む
+            </SheetCreateLink>
             <DocumentCreateLink projectId={projectId} />
           </div>
         </div>
@@ -250,7 +256,7 @@ function DocumentArticleCard({ document, projectId }: { document: DocumentItem; 
           <Icon className="h-5 w-5" />
         </div>
         <p className="relative mt-3 line-clamp-2 max-w-full text-center text-xs leading-5 text-text-muted">
-          {document.excerpt || "本文はまだありません"}
+          {document.protection_enabled ? <ProtectionBadge /> : document.excerpt || "本文はまだありません"}
         </p>
       </div>
 
@@ -258,6 +264,7 @@ function DocumentArticleCard({ document, projectId }: { document: DocumentItem; 
         <div className="flex min-w-0 items-center gap-2">
           <h2 className="min-w-0 truncate text-sm font-semibold leading-5 text-text-primary group-hover:text-brand">
             {document.title}
+            {document.offline_pending && <span className="ml-1 text-xs text-status-pending">送信待ち</span>}
           </h2>
           <span className={`hidden shrink-0 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold sm:inline-flex ${meta.className}`}>
             {meta.label}

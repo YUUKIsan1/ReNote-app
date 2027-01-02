@@ -22,6 +22,16 @@ export interface Env {
   MCP_BOT_REQUEST_CREATE_ENABLED?: string;
   /** "true" only, on top of the write plane. Never adds documents:append to existing connections. */
   MCP_DOCUMENT_APPEND_ENABLED?: string;
+  MCP_CONTEXT_PACK_ENABLED?: string;
+  CONTEXT_SEMANTIC_ENABLED?: string;
+  AI?: { run(model: string, input: {text: string[]}): Promise<unknown> };
+  VECTORIZE?: {
+    upsert(rows: {id:string; namespace:string; values:number[]}[]): Promise<unknown>;
+    deleteByIds(ids:string[]): Promise<unknown>;
+    getByIds(ids:string[]): Promise<unknown>;
+    query(vector:number[], options:{namespace:string; topK:number; returnValues:false; returnMetadata:"none"}): Promise<unknown>;
+  };
+  CONTEXT_QUEUE?: { send(body: {revision:string; lease:string; lockRetry?:number}, options?:{delaySeconds:number}): Promise<unknown> };
   MCP_STYLE_NOTE_ENABLED?: string;
   BOT_REQUEST_MUSE_ENABLED?: string;
   /** Opt-in fixed-field diagnostics; enabled only by generated isolated STG config. */
@@ -77,6 +87,7 @@ export interface Env {
   /** Obsidian 取り込み（1リクエスト50件）専用の予算。 */
   RATE_LIMIT_IMPORT?: RateLimitBinding;
   SECRET_KEY_BASE?: string;
+  CONTENT_PROTECTION_KEY?: string;
   GOOGLE_CALENDAR_CLIENT_ID?: string;
   GOOGLE_CALENDAR_CLIENT_SECRET?: string;
   GOOGLE_CALENDAR_OAUTH_REDIRECT_URI?: string;
@@ -115,7 +126,7 @@ export interface AuthenticatedSession {
   };
 }
 
-export type BotScope = "tasks:read" | "resume:read" | "documents:draft:create" | "tasks:status:update" | "bot_requests:read" | "documents:read" | "bot_requests:create" | "documents:append";
+export type BotScope = "tasks:read" | "resume:read" | "documents:draft:create" | "tasks:status:update" | "bot_requests:read" | "documents:read" | "bot_requests:create" | "documents:append" | "context:read";
 export interface VerifiedBotToken {
   subject: string;
   connectionId: string;
@@ -133,4 +144,7 @@ export interface BotSession {
   subject: string;
   connectionId: string;
   scopes: BotScope[];
+  expiresAt?: number;
+  /** Transaction-local schema hint, never a substitute for a visibility check. */
+  contextVisibility?: boolean;
 }

@@ -256,6 +256,11 @@ CREATE TABLE public.focus_sessions (
     task_id bigint,
     updated_at timestamp(6) without time zone NOT NULL,
     user_id bigint NOT NULL,
+    intention text,
+    completion_note text,
+    channel_log_hidden boolean DEFAULT false NOT NULL,
+    CONSTRAINT focus_sessions_intention_check CHECK (char_length(btrim(intention)) BETWEEN 1 AND 60),
+    CONSTRAINT focus_sessions_completion_note_check CHECK (char_length(btrim(completion_note)) BETWEEN 1 AND 60),
     CONSTRAINT focus_sessions_duration_check CHECK (((duration_seconds >= 0) AND (paused_seconds >= 0))),
     CONSTRAINT focus_sessions_planned_seconds_check CHECK (((planned_seconds >= 300) AND (planned_seconds <= 7200))),
     CONSTRAINT focus_sessions_status_check CHECK ((status = ANY (ARRAY['running'::text, 'paused'::text, 'completed'::text])))
@@ -1590,3 +1595,29 @@ CREATE INDEX calendar_event_registrations_user_idx ON public.calendar_event_regi
 ALTER TABLE public.channels
     ADD COLUMN visibility text NOT NULL DEFAULT 'invite_only',
     ADD CONSTRAINT channels_visibility_check CHECK (visibility IN ('invite_only', 'open'));
+
+ALTER TABLE public.documents
+  ADD COLUMN protection_enabled boolean NOT NULL DEFAULT false,
+  ADD COLUMN excerpt_ciphertext text,
+  ADD COLUMN protection_key_version smallint,
+  ADD COLUMN protected_at timestamptz;
+ALTER TABLE public.memos
+  ADD COLUMN protection_enabled boolean NOT NULL DEFAULT false,
+  ADD COLUMN protection_label text,
+  ADD COLUMN memo_text_ciphertext text,
+  ADD COLUMN protection_key_version smallint,
+  ADD COLUMN protected_at timestamptz;
+
+ALTER TABLE public.tasks
+  ADD COLUMN source_memo_text_redacted boolean NOT NULL DEFAULT false;
+
+ALTER TABLE public.documents ADD CONSTRAINT documents_protection_check CHECK (
+      (NOT protection_enabled AND excerpt_ciphertext IS NULL AND protection_key_version IS NULL AND protected_at IS NULL)
+      OR (protection_enabled AND excerpt='' AND coalesce(excerpt_ciphertext,'')<>'' AND protection_key_version IS NOT NULL
+        AND protected_at IS NOT NULL AND content_format='page' AND publication_status='draft'));
+ALTER TABLE public.memos ADD CONSTRAINT memos_protection_check CHECK (
+      (NOT protection_enabled AND memo_text_ciphertext IS NULL AND protection_label IS NULL AND protection_key_version IS NULL AND protected_at IS NULL)
+      OR (protection_enabled AND memo_text='' AND ai_suggestion='{}'::jsonb AND coalesce(memo_text_ciphertext,'')<>''
+        AND protection_key_version IS NOT NULL AND protected_at IS NOT NULL
+        AND char_length(btrim(coalesce(protection_label,''))) BETWEEN 1 AND 60
+        AND calendar_list_id IS NULL AND calendar_event_id IS NULL));

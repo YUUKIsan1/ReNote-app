@@ -11,7 +11,8 @@ const WORKERS = "https://workers.example.com"
 
 const USER_PATHS = [
   { screen: "Notifications", path: "/api/v1/notifications", expect: WORKERS },
-  { screen: "Memos list", path: "/api/v1/memos?q=note", expect: WORKERS },
+  { screen: "Memos list", path: "/api/v1/memos?scope=quick&limit=50", expect: WORKERS },
+  { screen: "Memo search", path: "/api/v1/memos/search", init: { method: "POST" }, expect: WORKERS },
   { screen: "Memo detail", path: "/api/v1/memos/9", expect: WORKERS },
   { screen: "Memo comments", path: "/api/v1/memos/9/comments", expect: WORKERS },
   { screen: "Calendar", path: "/api/v1/calendar?start_at=2026-09-21T00%3A00%3A00Z&end_at=2026-09-28T00%3A00%3A00Z", expect: WORKERS },
@@ -105,7 +106,9 @@ test("user-path helpers still issue the contracted routes", () => {
   assert.match(documents, /`\/api\/v1\/documents\/\$\{encodeURIComponent\(id\)\}\/markdown`/)
   assert.match(me, /"\/api\/v1\/me\?lite=1"/)
   assert.match(me, /"\/api\/v1\/me\?profile=1"/)
-  assert.match(memos, /`\/api\/v1\/memos\$\{query/)
+  assert.match(memos, /`\/api\/v1\/memos\?\$\{params\}/)
+  assert.match(memos, /"\/api\/v1\/memos\/search"[\s\S]*method: "POST"/)
+  assert.doesNotMatch(memos, /params\.set\("q"/)
   assert.match(memos, /`\/api\/v1\/memos\/\$\{id\}`/)
   assert.match(memoComments, /`\/api\/v1\/memos\/\$\{memoId\}\/comments`/)
   assert.match(calendar, /`\/api\/v1\/calendar\?\$\{query/)

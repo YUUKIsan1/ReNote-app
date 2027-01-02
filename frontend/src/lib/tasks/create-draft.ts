@@ -1,3 +1,4 @@
+const TASK_DRAFT_EPOCH_KEY = "renote.task.create-draft.epoch"
 const DEFAULT_TIME_BUDGET_MINUTES = 30
 export const TASK_CREATE_DRAFT_KEY = "renote.task.create-draft"
 export const TASK_CREATE_DRAFT_CHANGED_EVENT = "renote-task-create-draft-changed"
@@ -73,16 +74,112 @@ function parseDraftView(value: unknown): TaskCreateDraftView {
   return "inbox"
 }
 
-export function readTaskCreateDraft(storage: DraftStorage): TaskCreateDraft | null {
+function draftStorage(): DraftStorage | null {
+  try {
+    return window.sessionStorage
+  } catch {
+    return null
+  }
+}
+
+// Only the logout marker is shared across tabs. No identity or task data
+// goes into localStorage. An empty marker means no logout has been recorded.
+export function taskDraftEpoch(): string | null {
+  try {
+    return typeof window === "undefined" ? "" : window.localStorage.getItem(TASK_DRAFT_EPOCH_KEY) ?? ""
+  } catch {
+    return null
+  }
+}
+
+// Reserve space before persisting a draft. If a later logout cannot
+// rotate the marker, deleting it still invalidates every saved copy.
+export function ensureTaskDraftEpoch(storage = draftStorage()): string | null {
+  const epoch = taskDraftEpoch()
+  if (epoch !== "" || typeof window === "undefined") return epoch
+  try {
+    // Preserve an already owned draft on first use, even if it belongs
+    // to another project. Never migrate it across a logout.
+    const existing = storage && parseCurrentDraft(storage.getItem(TASK_CREATE_DRAFT_KEY))
+    const initial = crypto.randomUUID()
+    if (taskDraftEpoch() !== "") return null
+    window.localStorage.setItem(TASK_DRAFT_EPOCH_KEY, initial)
+    if (existing && storage) storage.setItem(TASK_CREATE_DRAFT_KEY, JSON.stringify({ ...existing, epoch: initial }))
+    return initial
+  } catch {
+    return null
+  }
+}
+
+export function invalidateTaskCreateDrafts(): void {
+  try {
+    window.localStorage.setItem(TASK_DRAFT_EPOCH_KEY, crypto.randomUUID())
+  } catch {
+    try { window.localStorage.removeItem(TASK_DRAFT_EPOCH_KEY) } catch { /* Storage is disabled. */ }
+  }
+  reconcileTaskCreateDraft(null)
+}
+
+type StoredDraft = Partial<TaskCreateDraft> & {
+  ownerId?: unknown
+  revision?: unknown
+  epoch?: unknown
+  endAt?: unknown
+  objective?: unknown
+  expectedOutput?: unknown
+}
+
+function parseCurrentDraft(raw: string | null): StoredDraft | null {
+  if (!raw) return null
+  try {
+    const value = JSON.parse(raw) as StoredDraft
+    if (typeof value?.ownerId === "string" && value.ownerId && (value.epoch ?? "") === taskDraftEpoch()) {
+      return value
+    }
+  } catch {
+    // Invalid or unowned drafts cannot be restored.
+  }
+  return null
+}
+
+export type TaskDraftVersion = { key: string; clear: () => void }
+
+function draftVersion(storage: DraftStorage, raw: string, value: StoredDraft): TaskDraftVersion | undefined {
+  if (typeof value.revision !== "string" || !value.revision) return
+  return {
+    key: JSON.stringify([value.ownerId, value.epoch, value.projectId, value.revision]),
+    clear() {
+      try {
+        if (storage.getItem(TASK_CREATE_DRAFT_KEY) === raw) removeDraft(storage)
+      } catch {
+        // A completed save must not be retried just because storage is unavailable.
+      }
+    },
+  }
+}
+
+export function readTaskCreateDraft(ownerId: string | null, storage = draftStorage()): TaskCreateDraft | null {
+  return readTaskDraftSnapshot(ownerId, storage)?.draft ?? null
+}
+
+// An empty form has no sessionStorage entry. Retain just its identity in
+// this tab while an earlier task may still need a retry or discard.
+let emptyForm: { ownerId: string; epoch: string; projectId: string; version: TaskDraftVersion } | undefined
+
+export function clearEmptyTaskDraft(key?: string) {
+  if (key && emptyForm?.version.key === key) notifyDraftChanged()
+}
+
+export function readTaskDraftSnapshot(ownerId: string | null, storage = draftStorage()) {
+  if (!ownerId || !storage) return null
   try {
     const raw = storage.getItem(TASK_CREATE_DRAFT_KEY)
-    if (!raw) return null
-    const value = JSON.parse(raw) as Partial<TaskCreateDraft> & {
-      endAt?: unknown
-      objective?: unknown
-      expectedOutput?: unknown
+    if (!raw) {
+      if (emptyForm?.ownerId !== ownerId || emptyForm.epoch !== taskDraftEpoch()) return null
+      return { draft: emptyTaskCreateDraft(emptyForm.projectId), version: emptyForm.version }
     }
-    if (!value || typeof value !== "object") return null
+    const value = parseCurrentDraft(raw)
+    if (value?.ownerId !== ownerId) return null
     const draft: TaskCreateDraft = {
       ...emptyTaskCreateDraft(
         typeof value.projectId === "string" ? value.projectId : "",
@@ -116,39 +213,113 @@ export function readTaskCreateDraft(storage: DraftStorage): TaskCreateDraft | nu
       externalUrl: typeof value.externalUrl === "string" ? value.externalUrl : "",
       labelDraft: typeof value.labelDraft === "string" ? value.labelDraft : "",
     }
-    return isTaskCreateDraftDirty(draft) ? draft : null
+    if (!isTaskCreateDraftDirty(draft)) return null
+    return { draft, version: draftVersion(storage, raw, value) }
   } catch {
     return null
   }
 }
 
 function notifyDraftChanged() {
+  emptyForm = undefined
   if (typeof window !== "undefined") {
     window.dispatchEvent(new Event(TASK_CREATE_DRAFT_CHANGED_EVENT))
   }
 }
 
-export function writeTaskCreateDraft(draft: TaskCreateDraft, storage: DraftStorage): void {
+// The completion callback belongs to this exact write. A late save can
+// finish after navigation, even after a new draft with identical text.
+export function writeTaskCreateDraft(
+  draft: TaskCreateDraft,
+  ownerId: string | null,
+  storage = draftStorage(),
+  expectedEpoch?: string | null,
+  retainEmptyVersion = false,
+): TaskDraftVersion | undefined {
+  if (!ownerId || !storage) return
+  const epoch = expectedEpoch === undefined ? ensureTaskDraftEpoch(storage) : expectedEpoch
+  if (epoch === null) return
+  if (epoch !== taskDraftEpoch()) {
+    pruneExpiredTaskCreateDraft(storage)
+    return
+  }
   try {
     if (!isTaskCreateDraftDirty(draft)) {
-      storage.removeItem(TASK_CREATE_DRAFT_KEY)
-      notifyDraftChanged()
-      return
+      if (readTaskCreateDraft(ownerId, storage)?.projectId === draft.projectId) removeDraft(storage)
+      if (!retainEmptyVersion || storage.getItem(TASK_CREATE_DRAFT_KEY)) return
+      const key = crypto.randomUUID()
+      const version = { key, clear: () => clearEmptyTaskDraft(key) }
+      emptyForm = { ownerId, epoch, projectId: draft.projectId, version }
+      return version
     }
-    storage.setItem(TASK_CREATE_DRAFT_KEY, JSON.stringify(draft))
+    const value = { ...draft, ownerId, epoch, revision: crypto.randomUUID() }
+    const saved = JSON.stringify(value)
+    storage.setItem(TASK_CREATE_DRAFT_KEY, saved)
     notifyDraftChanged()
+    return draftVersion(storage, saved, value)
   } catch {
     // Keep the in-progress form even if sessionStorage is unavailable.
   }
 }
 
-export function clearTaskCreateDraft(storage: DraftStorage): void {
+function removeDraft(storage: DraftStorage): void {
   try {
     storage.removeItem(TASK_CREATE_DRAFT_KEY)
-    notifyDraftChanged()
   } catch {
-    notifyDraftChanged()
+    // Storage restrictions must not block sign-out.
   }
+  notifyDraftChanged()
+}
+
+export function clearTaskCreateDraft(ownerId: string | null, storage = draftStorage()): void {
+  if (storage && readTaskCreateDraft(ownerId, storage)) removeDraft(storage)
+}
+
+// Run before auth is available, including on /login after a redirect.
+function pruneExpiredTaskCreateDraft(storage = draftStorage()): boolean {
+  if (!storage) return false
+  try {
+    const raw = storage.getItem(TASK_CREATE_DRAFT_KEY)
+    if (parseCurrentDraft(raw)) return true
+    if (!raw && emptyForm && emptyForm.epoch === taskDraftEpoch()) return true
+    if (raw || emptyForm) removeDraft(storage)
+  } catch {
+    // Storage access is optional on public pages.
+  }
+  return false
+}
+
+export function watchTaskDraftExpiry(onRecheck?: () => void) {
+  let epoch = taskDraftEpoch()
+  function check(restored = false) {
+    const next = taskDraftEpoch()
+    pruneExpiredTaskCreateDraft()
+    if (next === epoch && !restored) return
+    epoch = next
+    onRecheck?.()
+  }
+  function shown(event: PageTransitionEvent) {
+    check(event.persisted)
+  }
+  function changed(event: StorageEvent) {
+    if (event.key === TASK_DRAFT_EPOCH_KEY || event.key === null) check()
+  }
+  const hasDraft = pruneExpiredTaskCreateDraft()
+  window.addEventListener("storage", changed)
+  window.addEventListener("pageshow", shown)
+  return {
+    hasDraft,
+    stop() {
+      window.removeEventListener("storage", changed)
+      window.removeEventListener("pageshow", shown)
+    },
+  }
+}
+
+// Only run on a confirmed account or explicit sign-out. Never adopt an
+// unowned draft from a previous version, even for the same project.
+export function reconcileTaskCreateDraft(ownerId: string | null, storage = draftStorage()): void {
+  if (storage && !readTaskCreateDraft(ownerId, storage)) removeDraft(storage)
 }
 
 export function shouldShowTaskCreateDock(pathname: string, draft: TaskCreateDraft | null): boolean {

@@ -50,6 +50,7 @@ export interface TaskStatusEvent {
 }
 
 export interface Task {
+  offline_pending?: boolean
   id: string
   title: string
   status: TaskStatus

@@ -12,6 +12,7 @@ test("every PR keeps harness and security, including SQL upgrade, RLS, secret an
   const main = workflow("harness-check");
   assert.deepEqual(main.on, { pull_request: null });
   assert.deepEqual(Object.keys(main.jobs).sort(), ["harness", "security"]);
+  assert.ok(main.jobs.harness.steps.some(step => step.run === "pnpm -C frontend test:landing"));
   const checks = main.jobs.security.steps.map(s => s.run).join("\n");
   assert.ok(main.jobs.security.steps.some(step => step.run === "bin/check-security-db"));
   for (const command of ["bin/check-security-db-upgrade", "security-db-upgrade.test.mjs",

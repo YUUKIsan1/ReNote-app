@@ -19,6 +19,8 @@ import {
   seedUser,
 } from "./helpers/authz-db.mjs";
 
+import { changeProtection } from "../src/content-protection.ts";
+import { queryDashboard } from "../src/dashboard.ts";
 import { delegateMemo, queryMemos, queryMemoShow, updateMemo, deleteMemo } from "../src/memos.ts";
 import { queryMemoShares, deleteMemoShare } from "../src/memo-shares.ts";
 import { addMemoChannels, listMemoComments } from "../src/memo-collaboration.ts";
@@ -184,7 +186,36 @@ test("task: owner and project member can read; outsider gets not-found", { skip:
   const taskId = await seedTask(client, owner, { projectId });
   assert.equal((await queryTaskShow(client, owner, taskId)).task.id, taskId);
   assert.equal((await queryTaskShow(client, member, taskId)).task.id, taskId);
+  const draft = await seedDocument(client, owner, { projectId, title: "非公開の下書き" });
+  await client.query("UPDATE documents SET source_task_id=$1 WHERE id=$2", [taskId, draft]);
+  assert.deepEqual((await queryTaskShow(client, owner, taskId)).task.related_documents.map(d => d.id), [draft]);
+  assert.deepEqual((await queryTaskShow(client, member, taskId)).task.related_documents, []);
   await assert.rejects(queryTaskShow(client, outsider, taskId), notFound);
+});
+
+test("task related documents follow both current projects, including two unassigned rows", { skip: !DB_READY }, async t => {
+  const { client, owner } = await seededDb(t);
+  const original = await seedProject(client, owner, "Original");
+  const destination = await seedProject(client, owner, "Destination");
+  const task = await seedTask(client, owner, { projectId: original });
+  const draft = await seedDocument(client, owner);
+  const related = async () => (await queryTaskShow(client, owner, task)).task.related_documents.map(d => d.id);
+  const moveDraft = project => client.query("UPDATE documents SET project_id=$1 WHERE id=$2", [project,draft]);
+  const moveTask = project => client.query("UPDATE tasks SET project_id=$1 WHERE id=$2", [project,task]);
+  await linkTaskDocument(client, owner, task, draft);
+  assert.deepEqual(await related(), [draft]);
+  await moveDraft(destination);
+  assert.deepEqual(await related(), []);
+  await moveTask(destination);
+  assert.deepEqual(await related(), [draft]);
+  await moveTask(original);
+  assert.deepEqual(await related(), []);
+  await moveTask(null);
+  assert.deepEqual(await related(), []);
+  await moveDraft(null);
+  assert.deepEqual(await related(), [draft]);
+  await moveTask(original);
+  assert.deepEqual(await related(), []);
 });
 
 test("task: outsider cannot update, transition, or delete", { skip: !DB_READY }, async (t) => {
@@ -489,6 +520,70 @@ test("task list: project member sees tasks, outsider gets not-found", { skip: !D
   await assert.rejects(queryTasks(client, outsider, { projectId }), notFound);
 });
 
+test("memo protection hides the delegation-time title after edits and restores only cleared snapshots", { skip: !DB_READY }, async t => {
+  const { client, owner, member } = await seededDb(t);
+  const projectId = await seedProject(client, owner, "P", { memberIds: [member] });
+  const access = { secret: crypto.randomUUID(), session: { kind: "browser", authentication: {
+    aal: "aal2", methods: [{ method: "totp", timestamp: Math.floor(Date.now() / 1000) }],
+  } } };
+  const original = "委託時の本文🌙" + "あ".repeat(40);
+  const label = "観察ノート";
+  const id = await seedMemo(client, owner, { projectId, text: original });
+  const { task } = await delegateMemo(client, owner, id);
+  assert.equal(task.title, [...original].slice(0, 36).join(""));
+  const { task: renamed } = await delegateMemo(client, owner, id);
+  await updateTask(client, owner, renamed.id, { title: "手動で変更した名前" });
+  const empty = await seedTask(client, owner, { projectId, title: "本文なし" });
+  // A task can also carry the original automatic title after its own snapshot is cleared.
+  const { task: suggestionOnly } = await delegateMemo(client, owner, id);
+  await updateTask(client, owner, suggestionOnly.id, { source_memo_text: "" });
+  await client.query("UPDATE tasks SET source_memo_id=$1 WHERE id=$2", [id, empty]);
+  const snapshot = async taskId =>
+    (await client.query("SELECT title, source_memo_text FROM tasks WHERE id=$1", [taskId])).rows[0];
+
+  await updateMemo(client, owner, id, { memo_text: "委託後の本文" });
+  assert.equal((await snapshot(task.id)).source_memo_text, original);
+  await changeProtection(client, owner, "memo", id, { enabled: true, protection_label: label }, access);
+  assert.deepEqual(await snapshot(task.id), { title: label, source_memo_text: "" });
+  assert.deepEqual(await snapshot(suggestionOnly.id), { title: label, source_memo_text: "" });
+  assert.deepEqual(await snapshot(renamed.id), { title: "手動で変更した名前", source_memo_text: "" });
+  for (const viewer of [owner, member]) {
+    const list = await queryTasks(client, viewer, { projectId });
+    assert.equal(list.tasks.find(row => row.id === task.id)?.title, label);
+    assert.doesNotMatch(JSON.stringify(list), /委託時の本文|委託後の本文/);
+    assert.doesNotMatch(JSON.stringify(await queryDashboard(client, viewer)), /委託時の本文|委託後の本文/);
+    assert.equal((await queryTasks(client, viewer, { projectId, q: "委託時の本文" })).tasks.length, 0);
+  }
+
+  await updateMemo(client, owner, id, { memo_text: "保護中の更新" }, access);
+  await changeProtection(client, owner, "memo", id, { enabled: false }, access);
+  assert.equal((await snapshot(task.id)).source_memo_text, "保護中の更新");
+  assert.equal((await snapshot(renamed.id)).title, "手動で変更した名前");
+  assert.equal((await snapshot(empty)).source_memo_text, "");
+  assert.equal((await snapshot(suggestionOnly.id)).source_memo_text, "");
+  const pending = await client.query("SELECT id FROM tasks WHERE source_memo_id=$1 AND source_memo_text_redacted", [id]);
+  assert.equal(pending.rowCount, 0);
+
+  await changeProtection(client, owner, "memo", id, { enabled: true, protection_label: label }, access);
+  await deleteMemo(client, owner, id, access);
+  const detached = await client.query("SELECT source_memo_id, source_memo_text_redacted FROM tasks WHERE id=$1", [task.id]);
+  assert.deepEqual(detached.rows[0], { source_memo_id: null, source_memo_text_redacted: false });
+});
+
+test("memo protection recognizes snapshot titles without a saved suggestion", { skip: !DB_READY }, async t => {
+  const { client, owner } = await seededDb(t);
+  const id = await seedMemo(client, owner, { text: "書き換え後" });
+  const title = "委託時の見出し";
+  const taskId = await seedTask(client, owner, { title });
+  await client.query("UPDATE tasks SET source_memo_id=$1, source_memo_text=$2 WHERE id=$3", [id, title, taskId]);
+  await changeProtection(client, owner, "memo", id, { enabled: true, protection_label: "保護ラベル" }, {
+    secret: crypto.randomUUID(), session: { kind: "browser", authentication: {
+      aal: "aal2", methods: [{ method: "totp", timestamp: Math.floor(Date.now() / 1000) }],
+    } },
+  });
+  assert.equal((await queryTaskShow(client, owner, taskId)).task.title, "保護ラベル");
+});
+
 // A shared task exposes its source memo's body only to users who can read the
 // memo itself (). Everyone else gets the delegation-time snapshot stored
 // on the task — not later edits the owner makes to their private memo.
@@ -736,4 +831,99 @@ test("google calendar connection: caller sees only their own connection state", 
   );
   assert.equal((await queryGoogleCalendarConnection(client, owner)).google_calendar_connection.connected, true);
   assert.equal((await queryGoogleCalendarConnection(client, outsider)).google_calendar_connection.connected, false);
+});
+
+test("project timeline: owner and member see only accessible Projects and minimal Task fields", { skip: !DB_READY }, async t => {
+  const {client,owner,member,outsider}=await seededDb(t);
+  const own=await seedProject(client,owner,"Timeline owner");
+  const shared=await seedProject(client,member,"Timeline shared",{memberIds:[owner]});
+  const hidden=await seedProject(client,outsider,"Timeline hidden");
+  const ownTask=await seedTask(client,member,{projectId:own,title:"Shared author Task"});
+  const sharedTask=await seedTask(client,member,{projectId:shared,title:"Member Task"});
+  const hiddenTask=await seedTask(client,owner,{projectId:hidden,title:"Hidden Project Task"});
+  const standalone=await seedTask(client,owner);
+  await client.query("UPDATE tasks SET scheduled_at = '2026-12-28T03:45:00.123Z', description = 'body-marker', source_memo_text = 'memo-marker' WHERE id = $1",[ownTask]);
+  const payload=await new PostgresProjectReader(client,owner).timeline();
+  assert.deepEqual(new Set(payload.projects.map(p=>p.id)),new Set([own,shared]));
+  assert.equal(payload.projects.find(p=>p.id===own).role,"owner");
+  assert.equal(payload.projects.find(p=>p.id===shared).role,"editor");
+  assert.deepEqual(new Set(payload.tasks.map(task=>task.id)),new Set([ownTask,sharedTask]));
+  assert.ok(!payload.tasks.some(task=>[hiddenTask,standalone].includes(task.id)));
+  assert.equal(payload.tasks.find(task=>task.id===ownTask).scheduled_at,"2026-12-28T03:45:00.123Z");
+  assert.deepEqual(Object.keys(payload.tasks[0]).sort(),["id","project_id","title","status","status_option","scheduled_at","approved_at"].sort());
+  assert.deepEqual(Object.keys(payload.projects[0]).sort(),["id","name","role","completed_at","total_task_count","completed_task_count"].sort());
+  assert.doesNotMatch(JSON.stringify(payload),/body-marker|memo-marker|source_memo|description/);
+  const memberView=await new PostgresProjectReader(client,member).timeline();
+  assert.ok(memberView.projects.some(p=>p.id===shared));
+  assert.ok(!memberView.projects.some(p=>p.id===own));
+  const outsiderView=await new PostgresProjectReader(client,outsider).timeline();
+  assert.ok(!outsiderView.projects.some(p=>[own,shared].includes(p.id)));
+  await updateTask(client,owner,sharedTask,{scheduled_at:"2026-12-29T03:45:00Z"});
+  assert.equal((await new PostgresProjectReader(client,owner).timeline()).tasks.find(task=>task.id===sharedTask).scheduled_at,"2026-12-29T03:45:00.000Z");
+  await assert.rejects(updateTask(client,outsider,sharedTask,{scheduled_at:"2026-12-30T03:45:00Z"}),notFound);
+});
+
+test("project timeline: a stale deadline edit cannot update or move a task in another accessible project", { skip: !DB_READY }, async t => {
+  const { client, owner, member, outsider } = await seededDb(t);
+  const from = await seedProject(client, owner, "Original", { memberIds: [member] });
+  const to = await seedProject(client, owner, "Destination", { memberIds: [member] });
+  const id = await seedTask(client, owner, { projectId: from });
+  const original = "2026-12-27T10:23:55.456Z";
+  const destination = "2026-12-31T03:45:00.789Z";
+  await updateTask(client, member, id, { expected_project_id: from, scheduled_at: original });
+  const readTask = async () => (await new PostgresProjectReader(client, member).timeline()).tasks.find(task => task.id === id);
+  assert.equal((await readTask()).scheduled_at, original);
+  await updateTask(client, owner, id, { project_id: to, scheduled_at: destination });
+  for (const scheduled_at of ["2026-12-28T10:23:55.456Z", ""]) {
+    await assert.rejects(updateTask(client, member, id, { expected_project_id: from, scheduled_at }), notFound);
+  }
+  await assert.rejects(updateTask(client, outsider, id, { expected_project_id: to, scheduled_at: "" }), notFound);
+  const moved = await readTask();
+  assert.equal(moved.project_id, to);
+  assert.equal(moved.scheduled_at, destination);
+  await updateTask(client, owner, id, { expected_project_id: to, scheduled_at: "" });
+  assert.equal((await readTask()).scheduled_at, null);
+});
+
+test("project timeline: a removed member cannot edit a deadline even as the task author", { skip: !DB_READY }, async t => {
+  const { client, owner, member } = await seededDb(t);
+  const project = await seedProject(client, owner, "Shared", { memberIds: [member] });
+  const id = await seedTask(client, member, { projectId: project });
+  await client.query("DELETE FROM project_memberships WHERE project_id=$1 AND user_id=$2", [project, member]);
+  await assert.rejects(updateTask(client, member, id, { expected_project_id: project, scheduled_at: "2027-01-01T00:00:00Z" }), notFound);
+  assert.equal((await client.query("SELECT scheduled_at FROM tasks WHERE id=$1", [id])).rows[0].scheduled_at, null);
+  assert.equal((await new PostgresProjectReader(client, member).timeline()).tasks.length, 0);
+});
+
+test("document metadata, export and project counts follow both sides of a task link", {skip: !DB_READY}, async t => {
+  const {client, owner} = await seededDb(t);
+  const first = await seedProject(client, owner, "First");
+  const second = await seedProject(client, owner, "Second");
+  const task = await seedTask(client, owner, {projectId:first});
+  const draft = await seedDocument(client, owner, {projectId:first});
+  await client.query("UPDATE documents SET source_task_id=$1 WHERE id=$2", [task,draft]);
+  const reader = new PostgresProjectReader(client, owner);
+  const check = async (project, visible) => {
+    const listing = await reader.listDocuments({paginate:false});
+    const detail = await reader.getDocument(draft);
+    for (const doc of [listing.documents.find(d => d.id === draft), detail.document]) {
+      if (visible) assert.equal(doc.source_task.title, "改名後のタスク");
+      else assert.equal(doc.source_task, null);
+    }
+    const {markdown} = await reader.getDocumentMarkdown(draft);
+    assert.equal(markdown.includes("改名後のタスク"), visible);
+    assert.equal(markdown.includes("source_task_id: null"), !visible);
+    if (project) assert.equal((await reader.inbox(project)).progress.production.review_waiting, visible ? 1 : 0);
+  };
+  await client.query("UPDATE documents SET project_id=$1 WHERE id=$2", [second,draft]);
+  await client.query("UPDATE tasks SET title='改名後のタスク',status='waiting_approval' WHERE id=$1", [task]);
+  await check(second, false);
+  await client.query("UPDATE tasks SET project_id=$1 WHERE id=$2", [second,task]);
+  await check(second, true);
+  await client.query("UPDATE tasks SET project_id=NULL WHERE id=$1", [task]);
+  await check(second, false);
+  await client.query("UPDATE documents SET project_id=NULL WHERE id=$1", [draft]);
+  await check(null, true);
+  await client.query("UPDATE tasks SET project_id=$1 WHERE id=$2", [first,task]);
+  await check(null, false);
 });

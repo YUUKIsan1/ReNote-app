@@ -253,13 +253,3 @@ export function MarkdownBodyField({
     </div>
   )
 }
-
-export function MemoryMarkdownPreview({
-  density = "compact",
-  markdown,
-}: {
-  density?: "compact" | "comfortable"
-  markdown: string
-}) {
-  return <MarkdownContent density={density} markdown={markdown} />
-}

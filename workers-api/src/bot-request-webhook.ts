@@ -7,6 +7,10 @@ export type WebhookLookup = (hostname: string) => Promise<string[]>;
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
+export function validPilotId(value: string): boolean {
+  return uuid.test(value.toLowerCase());
+}
+
 function ipv4Number(host: string): number | null {
   if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) return null;
   const parts = host.split(".").map(part => Number(part));
@@ -125,7 +129,7 @@ export function pilotWake(env: Env, subject: string, connectionId: string): bool
   if (env.BOT_REQUESTS_WEBHOOK_ENABLED !== "true" || !allowedWebhookTarget(env) || !env.BOT_REQUESTS_WEBHOOK_KEY) return false;
   const owner = env.BOT_REQUESTS_PILOT_SUBJECT?.toLowerCase();
   const connection = env.BOT_REQUESTS_PILOT_CONNECTION_ID?.toLowerCase();
-  return Boolean(owner && connection && uuid.test(owner) && uuid.test(connection) && owner === subject.toLowerCase() && connection === connectionId.toLowerCase());
+  return Boolean(owner && connection && validPilotId(owner) && validPilotId(connection) && owner === subject.toLowerCase() && connection === connectionId.toLowerCase());
 }
 
 async function discard(response: Response) {

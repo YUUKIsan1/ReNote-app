@@ -4,12 +4,15 @@ import Link from "next/link"
 import { useEffect, useRef, useState } from "react"
 import { ArrowRight, LogOut, UserRound } from "lucide-react"
 import { fetchMeProfile } from "@/lib/api/me"
+import { useGuestGate } from "@/lib/auth/guest-gate"
+import { DetachedTemplates } from "@/components/settings/DetachedTemplates"
 import { QuickMemoShortcutSettings } from "@/components/settings/QuickMemoShortcutSettings"
 import { AccountWithdrawalSection } from "@/components/settings/AccountWithdrawalSection"
 import { UpdatePasswordForm } from "@/components/auth/UpdatePasswordForm"
 import type { MeUser } from "@/types/me"
 
 export function AccountSettingsPanel() {
+  const { sessionUserId } = useGuestGate()
   const [account, setAccount] = useState<MeUser | null>(null)
   const [loading, setLoading] = useState(true)
   const initialSectionIdRef = useRef<string | null>(null)
@@ -99,6 +102,7 @@ export function AccountSettingsPanel() {
           </div>
         </section>
       )}
+      {sessionUserId && <DetachedTemplates key={sessionUserId} owner={sessionUserId} />}
       {account && <AccountWithdrawalSection />}
     </div>
   )

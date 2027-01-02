@@ -6,7 +6,7 @@ export function documentCreateHref(projectId?: string | null, returnToProject = 
 }
 
 
-export function sheetCreateHref(projectId?: string | null, returnToProject = false) {
+export function sheetCreateHref(projectId?: string | null, returnToProject = false, openImport = false) {
   const href = documentCreateHref(projectId, returnToProject)
-  return `${href}${href.includes("?") ? "&" : "?"}format=sheet`
+  return `${href}${href.includes("?") ? "&" : "?"}format=sheet${openImport ? "&import=1" : ""}`
 }

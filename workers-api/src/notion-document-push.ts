@@ -1,3 +1,4 @@
+import { ProtectionError } from "./content-protection.ts";
 import type { PoolClient } from "pg";
 import type { Env } from "./types.ts";
 import { decryptIntegrationToken } from "./integration-token-codec.ts";
@@ -83,10 +84,11 @@ export async function pushNotionDocument(client: Client, userId: string, documen
   const fetcher = options.fetcher ?? fetch;
   const selected = await client.query(`SELECT nc.access_token_ciphertext, nc.database_id, nc.sync_enabled,
     d.id::text AS document_id, d.title, d.excerpt, d.external_source, d.external_id,
-    d.generated_at, d.updated_at
+    d.generated_at, d.updated_at, d.protection_enabled
     FROM notion_connections nc LEFT JOIN documents d ON d.user_id = nc.user_id AND d.id = $2::bigint
     WHERE nc.user_id = $1::bigint LIMIT 1`, [userId, documentId]);
   const row = selected.rows[0] as Row | undefined;
+  if (row?.protection_enabled) throw new ProtectionError(409, "保護中のドキュメントはNotionへ送信できません。");
   if (!row?.access_token_ciphertext) throw new NotionConnectionValidationError("Notion が未接続です");
   if (!row.document_id) throw new DocumentNotFoundError(`Couldn't find Document with 'id'=${documentId}`);
   if (!row.database_id) throw new NotionConnectionValidationError("Database ID を設定してください");

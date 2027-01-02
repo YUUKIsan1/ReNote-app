@@ -1,4 +1,7 @@
-import { apiFetch, apiFetchForOwner } from "@/lib/api/client"
+import { isPostsEnabled } from "@/lib/launch-flags"
+import { isQueueableSendFailure, QueuedOfflineError } from "@/lib/pwa/outbox"
+import { queuePatch } from "@/lib/pwa/offline-views"
+import { apiFetch, apiFetchForOwner, readFreshBrowserSessionUserId } from "@/lib/api/client"
 import { notifyDocumentsChanged } from "@/lib/documents/events"
 import type { DocumentLinkEntry } from "@/lib/markdown/wiki-link-resolver"
 import type { ImportItem, ImportSkip } from "@/lib/documents/obsidian-import"
@@ -16,7 +19,8 @@ function documentQuery(filters: DocumentFilters = {}) {
 
   if (filters.q?.trim()) params.set("q", filters.q.trim())
   if (filters.type) params.set("type", filters.type)
-  if (filters.document_kind) params.set("document_kind", filters.document_kind)
+  const kind = filters.document_kind ?? (isPostsEnabled() ? undefined : "knowledge")
+  if (kind) params.set("document_kind", kind)
   if (filters.project_id) params.set("project_id", filters.project_id)
   if (filters.closed) params.set("closed", filters.closed)
   if (filters.ship_on) params.set("ship_on", filters.ship_on)
@@ -62,14 +66,22 @@ export async function createDocument(input: CreateDocumentInput, expectedUserId?
   return data.document
 }
 
-export async function updateDocument(id: string, input: UpdateDocumentInput, expectedUserId?: string): Promise<DocumentDetail> {
+export async function updateDocument(id: string, input: UpdateDocumentInput, expectedUserId?: string, allowOffline = false): Promise<DocumentDetail> {
   const path = `/api/v1/documents/${encodeURIComponent(id)}`
-  const data = expectedUserId !== undefined
-    ? await apiFetchForOwner<{ document: DocumentDetail }>(path, expectedUserId, { method: "PATCH", body: JSON.stringify({ document: input }) })
-    : await apiFetch<{ document: DocumentDetail }>(path, { method: "PATCH", body: JSON.stringify({ document: input }) })
-
-  notifyDocumentsChanged()
-  return data.document
+  const body = JSON.stringify({ document: input })
+  try {
+    const data = expectedUserId !== undefined
+      ? await apiFetchForOwner<{ document: DocumentDetail }>(path, expectedUserId, { method: "PATCH", body })
+      : await apiFetch<{ document: DocumentDetail }>(path, { method: "PATCH", body })
+    notifyDocumentsChanged()
+    return data.document
+  } catch (error) {
+    if (!allowOffline || !expectedUserId || !input.expected_updated_at || !isQueueableSendFailure(error)
+        || await readFreshBrowserSessionUserId() !== expectedUserId) throw error
+    await queuePatch(expectedUserId, { method: "PATCH", body, path, idempotencyKey: crypto.randomUUID() })
+    window.dispatchEvent(new Event("renote-outbox-changed"))
+    throw new QueuedOfflineError()
+  }
 }
 
 export async function publishDocument(id: string): Promise<{ document: DocumentDetail; public_url: string }> {
@@ -118,4 +130,37 @@ export async function fetchImportQuota(expectedUserId: string): Promise<{
   images: { used_bytes: number | null; limit_bytes: number | null }
 }> {
   return apiFetchForOwner(`/api/v1/documents/import/quota`, expectedUserId, { cache: "no-store" })
+}
+
+export type RevisionSummary = {
+  id: string
+  source: "manual" | "bot" | "sync" | "restore"
+  created_at: string
+  title: string
+  excerpt_preview: string
+}
+
+export type RevisionComparison = {
+  revision: Omit<RevisionSummary, "excerpt_preview"> & { excerpt: string }
+  current: { title: string; excerpt: string; updated_at: string }
+}
+
+export function fetchDocumentRevisions(id: string, owner: string, signal: AbortSignal) {
+  return apiFetchForOwner<{ revisions: RevisionSummary[] }>(
+    `/api/v1/documents/${id}/revisions`, owner, { cache: "no-store", signal },
+  )
+}
+
+export function fetchDocumentRevision(id: string, revisionId: string, owner: string, signal: AbortSignal) {
+  return apiFetchForOwner<RevisionComparison>(
+    `/api/v1/documents/${id}/revisions/${revisionId}`, owner, { cache: "no-store", signal },
+  )
+}
+
+export async function restoreDocumentRevision(id: string, revisionId: string, owner: string, updatedAt: string) {
+  await apiFetchForOwner<{ document: DocumentDetail }>(
+    `/api/v1/documents/${id}/revisions/${revisionId}/restore`, owner,
+    { method: "POST", cache: "no-store", body: JSON.stringify({ expected_updated_at: updatedAt }) },
+  )
+  notifyDocumentsChanged()
 }

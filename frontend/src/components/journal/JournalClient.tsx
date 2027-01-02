@@ -22,10 +22,10 @@ import {
   updateJournalEntry,
   type JournalEntry,
 } from "@/lib/api/journal-entries"
-import { ApiException, userFacingApiError } from "@/lib/api/client"
-import { createSupabaseBrowserClient } from "@/lib/supabase/client"
+import { ApiException, readFreshBrowserSessionUserId, userFacingApiError } from "@/lib/api/client"
 import { useConfirmDialog } from "@/components/common/ConfirmDialogProvider"
 import { GlassHighlight, SelectionLens } from "@/components/glass/Glass"
+import { tokyoDateKey } from "@/lib/me/overview"
 import { JournalWeeklyReview } from "@/components/journal/JournalWeeklyReview"
 import { useJournalReminder } from "@/components/journal/JournalReminderProvider"
 
@@ -81,16 +81,23 @@ function formatElapsedTime(totalSeconds: number) {
 
 const JOURNAL_VIEWS = [
   { id: "write", label: "書く", icon: NotebookPen },
-  { id: "review", label: "週次レビュー", icon: CalendarRange },
+  { id: "review", label: "ふりかえり", icon: CalendarRange },
 ] as const
 
 export function JournalClient({ initialDate }: { initialDate?: string }) {
   const confirm = useConfirmDialog()
   const panelId = useId()
+  const [reviewToday] = useState(() => initialJournalDate(tokyoDateKey(new Date())))
   const [today] = useState(() => startOfDay(new Date()))
   const [view, setView] = useState<"write" | "review">("write")
   const journalReminder = useJournalReminder()
   const [selectedDate, setSelectedDate] = useState(() => initialJournalDate(initialDate))
+  const [syncRevision, resync] = useState(0)
+  useEffect(() => {
+    const sync = () => resync(n => n + 1)
+    window.addEventListener("renote-outbox-flushed", sync)
+    return () => window.removeEventListener("renote-outbox-flushed", sync)
+  }, [])
   const [entries, setEntries] = useState<JournalEntry[]>([])
   const [drafts, setDrafts] = useState<Record<string, { title: string; body: string }>>({})
   const [loading, setLoading] = useState(true)
@@ -134,11 +141,7 @@ export function JournalClient({ initialDate }: { initialDate?: string }) {
       setLoading(true)
       setError(null)
       try {
-        const supabase = createSupabaseBrowserClient()
-        const {
-          data: { session },
-        } = await supabase.auth.getSession()
-        if (!session) {
+        if (!(await readFreshBrowserSessionUserId())) {
           if (!cancelled) {
             setError("ログイン状態を確認できませんでした。再読み込みしてください。")
             setEntries([])
@@ -162,7 +165,7 @@ export function JournalClient({ initialDate }: { initialDate?: string }) {
     return () => {
       cancelled = true
     }
-  }, [dayKey])
+  }, [dayKey, syncRevision])
 
   async function handleSave() {
     const trimmed = body.trim()
@@ -437,6 +440,7 @@ export function JournalClient({ initialDate }: { initialDate?: string }) {
                           <time className="text-xs tabular-nums text-text-muted" dateTime={entry.created_at}>
                             {formatTime(entry.created_at)}
                           </time>
+                          {entry.offline_pending && <span className="text-xs text-status-pending">送信待ち</span>}
                           {entry.title ? (
                             <p className="text-sm font-semibold text-text-primary">{entry.title}</p>
                           ) : null}
@@ -447,7 +451,7 @@ export function JournalClient({ initialDate }: { initialDate?: string }) {
                       </div>
                       <div className="flex shrink-0 items-center gap-1">
                         <button
-                          aria-label="編集"
+                          aria-label="編集" hidden={entry.offline_pending}
                           className="action-icon"
                           onClick={() => beginEdit(entry)}
                           type="button"
@@ -456,7 +460,7 @@ export function JournalClient({ initialDate }: { initialDate?: string }) {
                         </button>
                         <button
                           aria-busy={isDeleting}
-                          aria-label="削除"
+                          aria-label="削除" hidden={entry.offline_pending}
                           className="action-icon-danger"
                           disabled={isDeleting}
                           onClick={() => void handleDelete(entry.id)}
@@ -529,7 +533,15 @@ export function JournalClient({ initialDate }: { initialDate?: string }) {
             onToggleReminder={() => void journalReminder.toggle()}
             reminder={journalReminder.preference}
             reminderMessage={journalReminder.message}
-            today={today}
+            today={reviewToday}
+            confirmLeave={() => {
+              if (!editChanged && !Object.values(drafts).some(d => d.title || d.body)) return Promise.resolve(true)
+              return confirm({
+                title: "書きかけの記録があります",
+                description: "ドキュメントの編集画面に移動すると、未保存の記録は失われます。",
+                confirmLabel: "破棄して移動",
+              })
+            }}
           />
         )}
       </div>

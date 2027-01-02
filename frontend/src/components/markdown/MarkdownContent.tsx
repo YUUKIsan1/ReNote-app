@@ -11,7 +11,7 @@ import { remarkObsidianSyntax, type ObsidianSyntaxOptions } from "@/lib/markdown
 
 /**
  * Markdown 描画の共通部品（/ 親 ）。
- * 編集プレビュー・Document 詳細・公開 Post・SectionApproval で同じ要素定義を使う。
+ * 編集プレビュー・Document 詳細・公開 Post で同じ要素定義を使う。
  */
 export function MarkdownContent({
   className,

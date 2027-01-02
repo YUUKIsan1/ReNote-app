@@ -4,7 +4,7 @@ export const DEFAULT_DAILY_GOAL_MINUTES = 75
 
 export const FOCUS_MINUTE_STEP = 5
 export const BREAK_MINUTE_STEP = 1
-export const DAILY_GOAL_MINUTE_STEP = 25
+export const DAILY_GOAL_MINUTE_STEP = 5
 
 export const FOCUS_MINUTE_RANGE = { min: 5, max: 120 }
 export const BREAK_MINUTE_RANGE = { min: 1, max: 30 }
@@ -46,7 +46,7 @@ export function plannedSeconds(focusMinutes: number): number {
 
 export function setCount(dailyGoalMinutes: number, focusMinutes: number): number {
   const focus = Math.max(1, focusMinutes)
-  return Math.max(1, Math.round(dailyGoalMinutes / focus))
+  return Math.max(1, Math.ceil(dailyGoalMinutes / focus))
 }
 
 export function dailyFocusProgress(input: {
@@ -100,4 +100,20 @@ export const FOCUS_SETUP_STORAGE_PREFIX = "renote.channel-focus-setup."
 
 export function focusSetupStorageKey(slug: string): string {
   return `${FOCUS_SETUP_STORAGE_PREFIX}${slug}`
+}
+
+export function readFocusSetup(slug: string) {
+  try {
+    return normalizeFocusSetup(JSON.parse(window.sessionStorage.getItem(focusSetupStorageKey(slug)) ?? "null"))
+  } catch {
+    return normalizeFocusSetup()
+  }
+}
+
+export function saveFocusSetup(slug: string, setup: ChannelFocusSetup) {
+  try {
+    window.sessionStorage.setItem(focusSetupStorageKey(slug), JSON.stringify(setup))
+  } catch {
+    // A timer can still run when storage is unavailable.
+  }
 }

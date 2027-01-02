@@ -37,6 +37,7 @@ import {
   House,
   Inbox,
   LayoutDashboard,
+  LayoutTemplate,
   Link2,
   LogOut,
   Menu,
@@ -176,6 +177,7 @@ function HomeNavLinks() {
           icon={NotebookPen}
           label="ジャーナル"
         />
+        <SidebarLink active={pathname === "/templates"} href="/templates" icon={LayoutTemplate} label="テンプレート" />
       </div>
     </section>
   );
@@ -273,6 +275,7 @@ function ProjectsPanel() {
               icon={FolderKanban}
               label="すべてのプロジェクト"
             />
+            <SidebarLink active={pathname === "/templates"} href="/templates" icon={LayoutTemplate} label="テンプレート" />
           </div>
         </section>
 

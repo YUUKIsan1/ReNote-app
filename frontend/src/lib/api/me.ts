@@ -1,22 +1,17 @@
-import type { HeaderProfile, MeData, MeRange, MeUser } from "@/types/me"
+import type { HeaderProfile, MeUser } from "@/types/me"
 import { apiFetch } from "@/lib/api/client"
 
 let headerProfileRequest: Promise<HeaderProfile> | null = null
 let headerProfileGeneration = 0
 let meProfileRequest: Promise<MeUser> | null = null
 
-export async function fetchMe(range: MeRange): Promise<MeData> {
-  return apiFetch<MeData>(`/api/v1/me?range=${range}`, {
-    cache: "no-store",
-  })
+function fetchProfile<T>(path: string): Promise<T> {
+  return apiFetch<{ user: T }>(path, { cache: "no-store" }).then((data) => data.user)
 }
 
 export async function fetchMeProfile(): Promise<MeUser> {
   if (!meProfileRequest) {
-    meProfileRequest = apiFetch<{ user: MeUser }>("/api/v1/me?profile=1", {
-      cache: "no-store",
-    })
-      .then((data) => data.user)
+    meProfileRequest = fetchProfile<MeUser>("/api/v1/me?profile=1")
       .finally(() => {
         meProfileRequest = null
       })
@@ -33,10 +28,7 @@ export async function fetchHeaderProfile(options: { refresh?: boolean } = {}): P
 
   if (!headerProfileRequest) {
     const generation = headerProfileGeneration
-    headerProfileRequest = apiFetch<{ user: HeaderProfile }>("/api/v1/me?lite=1", {
-      cache: "no-store",
-    })
-      .then((data) => data.user)
+    headerProfileRequest = fetchProfile<HeaderProfile>("/api/v1/me?lite=1")
       .finally(() => {
         if (generation === headerProfileGeneration) {
           headerProfileRequest = null

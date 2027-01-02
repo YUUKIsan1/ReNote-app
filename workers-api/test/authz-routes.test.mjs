@@ -20,6 +20,18 @@ import test from "node:test";
 const CLASSES = new Set(["internal", "public", "authenticated", "owner", "member", "boundary"]);
 
 const ROUTE_CLASSES = new Map([
+  ["/api/v1/public/shares/:param", "public"],
+  ["/api/v1/public/shares/:param/comments", "public"],
+  ["/api/v1/documents/:id/review_share", "owner"],
+  ["/api/v1/documents/:id/review_comments/:id", "owner"],
+
+  ["/api/v1/template-gallery", "authenticated"],
+  ["/api/v1/public/templates/:param", "public"],
+  ["/api/v1/public/templates/:param/clone", "authenticated"],
+  ["/api/v1/projects/:id/template", "owner"],
+  ["/api/v1/projects/:id/template/preview", "owner"],
+  ["/api/v1/project-templates", "owner"],
+  ["/api/v1/project-templates/:param", "owner"],
   ["/api/v1/events/:param", "public"],
   ["/api/v1/events/:param/registrations", "authenticated"],
   ["/api/v1/calendar/events/:id/registration", "owner"],
@@ -31,6 +43,7 @@ const ROUTE_CLASSES = new Map([
   ["/api/v1/calendar/lists/:id/invite", "owner"],
   ["/mcp", "authenticated"],
   ["/api/v1/bot/(management)", "owner"],
+  ["/api/v1/bot/context-pack", "owner"],
   ["/api/v1/bot/style-settings", "owner"],
   ["/up", "internal"],
   ["/api/v1/health", "internal"],
@@ -70,6 +83,8 @@ const ROUTE_CLASSES = new Map([
   ["/api/v1/notifications", "owner"],
   ["/api/v1/notifications/mark_all_read", "owner"],
   ["/api/v1/notifications/:id", "owner"],
+  ["/api/v1/search", "member"],
+  ["/api/v1/journal_review", "owner"],
   ["/api/v1/journal_entries(?:/:id)?", "owner"],
   ["/api/v1/journal_reminder_preference", "owner"],
   ["/api/v1/push_subscriptions", "owner"],
@@ -87,17 +102,25 @@ const ROUTE_CLASSES = new Map([
   ["/api/v1/memos/:id/delegate", "owner"],
   ["/api/v1/memos/:id/shares(?:/:id)?", "owner"],
 
+  ["/api/v1/projects/timeline", "member"],
   ["/api/v1/projects", "member"],
   ["/api/v1/projects(?:/:id(/(?:tasks|inbox))?)?", "member"],
   ["/api/v1/projects/:id/board_order", "member"],
   ["/api/v1/projects/:id/status_options(?:/(reorder|\\d+))?", "member"],
   ["/api/v1/tasks", "member"],
   ["/api/v1/tasks(?:/:id(/(?:transition|approve|partial_approve|revise|create_document|link_document|unlink_document))?)?", "member"],
+  ["/api/v1/content-protection", "owner"],
+  ["/api/v1/documents/:id/revisions", "owner"],
+  ["/api/v1/documents/:id/revisions/:id", "owner"],
+  ["/api/v1/documents/:id/revisions/:id/restore", "owner"],
+  ["/api/v1/documents/:id/protection", "owner"],
+  ["/api/v1/memos/:id/protection", "owner"],
   ["/api/v1/documents", "owner"],
   ["/api/v1/documents/link_index", "owner"],
   ["/api/v1/documents/import", "owner"],
   ["/api/v1/documents/import/quota", "owner"],
   ["/api/v1/documents(?:/:id(/(?:publish|markdown))?)?", "owner"],
+  ["/api/v1/memos/search", "owner"],
   ["/api/v1/memos(?:/:id)?", "member"],
   ["/api/v1/memos/:id/channels(?:/:id)?", "owner"],
   ["/api/v1/memos/:id/comments", "member"],
@@ -106,6 +129,8 @@ const ROUTE_CLASSES = new Map([
   // GET members is member-scoped; POST/DELETE member management is channel-owner only.
   ["/api/v1/channels/:param/members(?:/:id)?", "member"],
   ["/api/v1/channels/:param/invite", "owner"],
+  ["/api/v1/channels/:param/focus_logs", "member"],
+  ["/api/v1/channels/:param/focus_logs/:id", "member"],
   ["/api/v1/channels/:param/membership", "member"],
   // Introductions of channels whose owner opened them; joining one grants membership.
   ["/api/v1/open-channels", "authenticated"],
@@ -159,6 +184,18 @@ test("every classification uses a known class", () => {
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 const ROUTE_CONTRACTS = new Map([
+  ["/api/v1/public/shares/:param", ["authz-document-review-shares.test.mjs: review HTTP routes authenticate owner operations and bound public comments without leaking slugs"]],
+  ["/api/v1/public/shares/:param/comments", ["authz-document-review-shares.test.mjs: review HTTP routes authenticate owner operations and bound public comments without leaking slugs"]],
+  ["/api/v1/documents/:id/review_share", ["authz-document-review-shares.test.mjs: review HTTP routes authenticate owner operations and bound public comments without leaking slugs"]],
+  ["/api/v1/documents/:id/review_comments/:id", ["authz-document-review-shares.test.mjs: review HTTP routes authenticate owner operations and bound public comments without leaking slugs"]],
+
+  ["/api/v1/template-gallery", ["authz-project-templates.test.mjs: project templates enforce ownership, anonymous projection and atomic cloning"]],
+  ["/api/v1/public/templates/:param", ["authz-project-templates.test.mjs: project templates enforce ownership, anonymous projection and atomic cloning"]],
+  ["/api/v1/public/templates/:param/clone", ["authz-project-templates.test.mjs: project templates enforce ownership, anonymous projection and atomic cloning"]],
+  ["/api/v1/projects/:id/template", ["authz-project-templates.test.mjs: project templates enforce ownership, anonymous projection and atomic cloning"]],
+  ["/api/v1/projects/:id/template/preview", ["authz-project-templates.test.mjs: project templates enforce ownership, anonymous projection and atomic cloning"]],
+  ["/api/v1/project-templates", ["authz-project-templates.test.mjs: project templates enforce ownership, anonymous projection and atomic cloning"]],
+  ["/api/v1/project-templates/:param", ["authz-project-templates.test.mjs: project templates enforce ownership, anonymous projection and atomic cloning"]],
   ["/api/v1/events/:param", ["authz-event-registrations.test.mjs: publication is creator-only and disabled links stop working without losing seats"]],
   ["/api/v1/events/:param/registrations", ["authz-event-registrations.test.mjs: concurrent last seat, idempotence, cancellation, reactivation, cutoff and withdrawal"]],
   ["/api/v1/calendar/events/:id/registration", ["authz-event-registrations.test.mjs: publication is creator-only and disabled links stop working without losing seats"]],
@@ -190,6 +227,10 @@ const ROUTE_CONTRACTS = new Map([
     "authz-calendar-sharing.test.mjs: calendar invite management, simultaneous joins, revocation and repeat joins",
     "authz-http.test.mjs: calendar sharing: real writer preserves hidden labels and the capacity response",
   ]],
+  ["/api/v1/bot/context-pack", [
+    "bot-context-pack.test.mjs: context API enforces browser authentication, origin and strict input",
+    "authz-bot-style.test.mjs: context packs exclude protected, foreign and out-of-scope data under a live grant",
+  ]],
   ["/api/v1/bot/style-settings", [
     "bot-style-http.test.mjs: style routes default hidden and require browser JWT, never cookies/delegated MCP token",
     "bot-style-http.test.mjs: style mutations require Origin, JSON, bounded body and no URL query before touching DB",
@@ -200,6 +241,8 @@ const ROUTE_CONTRACTS = new Map([
     "authz-bot-management.test.mjs: Bot management SQL lists and revokes only the browser owner and rejects account replacement",
   ]],
   ["/mcp", [
+    "bot-mcp.test.mjs: context packs require new consent and request grants before any data SQL",
+    "authz-bot-style.test.mjs: context packs exclude protected, foreign and out-of-scope data under a live grant",
     "bot-mcp.test.mjs: MCP read tools use DTOs and reject missing scopes and extra arguments before data SQL",
     "bot-auth.test.mjs: browser JWT and Bot credential cannot cross the two ingress boundaries",
     "bot-auth.test.mjs: missing or failed verifier stays closed without Supabase/provision fallback",
@@ -337,6 +380,12 @@ const ROUTE_CONTRACTS = new Map([
     "authz-contract.test.mjs: notification: outsider cannot mark read or delete; list scoped",
     "worker.test.mjs: notification writes reject invalid input and map missing records",
   ]],
+  ["/api/v1/search", [
+    "authz-search.test.mjs: search respects ownership, membership and content protection",
+  ]],
+  ["/api/v1/journal_review", [
+    "authz-journal-review.test.mjs: journal review scopes Tokyo aggregates and document metadata to the owner",
+  ]],
   ["/api/v1/journal_entries(?:/:id)?", [
     "authz-contract.test.mjs: journal entry: owner reads/edits/deletes, outsider gets not-found",
     "authz-contract.test.mjs: journal list: scoped to caller",
@@ -401,6 +450,10 @@ const ROUTE_CONTRACTS = new Map([
     "memo-shares.test.mjs: memo share routes hide missing or foreign records behind 404",
   ]],
 
+  ["/api/v1/projects/timeline", [
+    "authz-contract.test.mjs: project timeline: owner and member see only accessible Projects and minimal Task fields",
+    "worker.test.mjs: project timeline authenticates and dispatches only its dedicated GET route",
+  ]],
   ["/api/v1/projects", [
     "authz-contract.test.mjs: project list/show: owner and member see the project, outsider gets nothing",
     "worker.test.mjs: project routes authenticate and preserve the Rails envelopes",
@@ -441,6 +494,12 @@ const ROUTE_CONTRACTS = new Map([
     "worker.test.mjs: task revision maps the Rails blank-note contract",
     "worker.test.mjs: Task document routes dispatch create, link, and unlink writes",
   ]],
+  ["/api/v1/content-protection", ["authz-bot-requests.test.mjs: content protection keeps only titles visible without fresh TOTP"]],
+  ["/api/v1/documents/:id/revisions", ["authz-bot-document-append.test.mjs: document revisions enforce owner scope, conflicts and reversible restoration"]],
+  ["/api/v1/documents/:id/revisions/:id", ["authz-bot-document-append.test.mjs: document revisions enforce owner scope, conflicts and reversible restoration"]],
+  ["/api/v1/documents/:id/revisions/:id/restore", ["authz-bot-document-append.test.mjs: document revisions enforce owner scope, conflicts and reversible restoration"]],
+  ["/api/v1/documents/:id/protection", ["authz-bot-requests.test.mjs: content protection keeps only titles visible without fresh TOTP"]],
+  ["/api/v1/memos/:id/protection", ["authz-bot-requests.test.mjs: content protection keeps only titles visible without fresh TOTP"]],
   ["/api/v1/documents", [
     "authz-contract.test.mjs: document list: owner-only even for project members",
     "documents.test.mjs: document list binds owner visibility and does not use memberships",
@@ -465,6 +524,10 @@ const ROUTE_CONTRACTS = new Map([
     "documents.test.mjs: document markdown is owner-scoped and includes knowledge frontmatter",
     "document-writes.test.mjs: document publishing cannot expose another user's draft",
     "authz-http.test.mjs: router: outsider and nonexistent id return the same 404 response",
+  ]],
+  ["/api/v1/memos/search", [
+    "worker.test.mjs: memo search authenticates before reading private terms and returns owner-scoped pages",
+    "authz-http.test.mjs: memo search only returns the caller's stored memos even when shared",
   ]],
   ["/api/v1/memos(?:/:id)?", [
     "authz-contract.test.mjs: memo: owner/sharee/channel-member can read; outsider gets not-found",
@@ -494,6 +557,12 @@ const ROUTE_CONTRACTS = new Map([
     "authz-contract.test.mjs: channel member removal: only channel owner",
     "channels.test.mjs: channel member removal rejects the owner and scopes missing users to the channel",
     "authz-http.test.mjs: router: channel member sees the channel but gets 403 on owner-only member add",
+  ]],
+  ["/api/v1/channels/:param/focus_logs", [
+    "authz-open-channels.test.mjs: focus logs require current membership and only the author can hide a finished session",
+  ]],
+  ["/api/v1/channels/:param/focus_logs/:id", [
+    "authz-open-channels.test.mjs: focus logs require current membership and only the author can hide a finished session",
   ]],
   ["/api/v1/channels/:param/membership", [
     "authz-open-channels.test.mjs: members can leave and rejoin while open; closing keeps members and stops new joins",

@@ -4,12 +4,13 @@ export const BOT_SCOPE_LABELS: Record<string, string> = {
   "documents:draft:create": "ドキュメントの下書きを作成する",
   "tasks:status:update": "作業を未着手・進行中の間で変更する",
   "bot_requests:read": "この接続宛ての依頼を読む",
+  "context:read": "依頼やタスクに関連する資料の抜粋を読む（文脈パック）",
   "documents:read": "自分のドキュメントの本文を読む",
   "bot_requests:create": "Muse担当への依頼を保存し、自分が依頼した結果を確認する",
   "documents:append": "ドキュメントとシートに追記（上書き・削除はしない）",
 }
 export const BOT_READ_SCOPES = ["tasks:read", "resume:read"]
-export const BOT_DOCUMENT_READ_SCOPES = ["documents:read"]
+export const BOT_DOCUMENT_READ_SCOPES = ["documents:read", "context:read"]
 export const BOT_WRITE_SCOPES = ["documents:draft:create", "tasks:status:update", "documents:append"]
 export const BOT_REQUEST_SCOPES = ["bot_requests:read", "bot_requests:create"]
 export const BOT_CONNECTION_LIFETIME_DAYS = [1, 7, 30, 90] as const

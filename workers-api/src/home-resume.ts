@@ -85,7 +85,7 @@ async function validateVisited(client: PoolClient, userId: string, visited: Visi
   }
   if (byKind.memo.length) {
     const result = await client.query(
-      `SELECT m.id, m.project_id, m.memo_text AS title, m.updated_at
+      `SELECT m.id, m.project_id, coalesce(m.protection_label,m.memo_text) AS title, m.updated_at
        FROM memos m WHERE m.id = ANY($1::bigint[]) AND ${memoReadableSql("m", "$2")}`,
       [byKind.memo, userId],
     );

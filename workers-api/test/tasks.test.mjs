@@ -71,6 +71,11 @@ test("task show is visible to the owner or project member and includes detail fi
   assert.equal(payload.task.description, "detail");
   assert.equal(payload.task.output_markdown, "成果物");
   assert.equal(payload.task.related_documents[0].id, "20");
+  assert.match(calls[1].text, /user_id = \$2::bigint/);
+  assert.match(calls[1].text, /d\.project_id IS NOT DISTINCT FROM t\.project_id/);
+  assert.match(calls[1].text, /t\.project_id IS NOT DISTINCT FROM \$3::bigint/);
+  assert.match(calls[1].text, /CURRENT_TIMESTAMP/);
+  assert.deepEqual(calls[1].values, ["10", "7", 1]);
   assert.equal("memories" in payload.task, false);
   assert.equal("status_events" in payload.task, false);
 });
@@ -248,8 +253,8 @@ test("task linked document creation rejects an invalid type atomically", async (
   assert.equal(client.calls.some(({ text }) => text.includes("INSERT INTO documents")), false);
 });
 
-test("task document link rejects a document in another project without updating it", async () => {
-  const client = clientWith([[], [taskRow({ project_id: "1" })], [{ id: "20", project_id: "2", source_task_id: null }]]);
+for (const projectId of ["1", null]) test(`task in project ${projectId} rejects linking a document from another project`, async () => {
+  const client = clientWith([[], [taskRow({ project_id: projectId })], [{ id: "20", project_id: "2", source_task_id: null }]]);
   await assert.rejects(
     () => new PostgresProjectReader(client, "7").linkTaskDocument("10", "20"),
     /同じプロジェクトのドキュメントだけ紐づけできます/,

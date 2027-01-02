@@ -1,10 +1,14 @@
 "use client"
 
+import { startOfWeek } from "@/lib/calendar/mobile-agenda"
+import { useMobileCalendarViewport } from "@/lib/calendar/use-mobile-viewport"
+import { useCalendarSession } from "@/lib/calendar/use-calendar-session"
+import { LoadingRows } from "@/components/common/LoadingRows"
 import { RetryLabel } from "@/components/common/ActionFeedback"
 import { LabelMemos } from "./CalendarMemos"
 import Link from "next/link"
 import { CreateFab } from "@/components/dashboard/CreateFab"
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import {
   ArrowLeft,
   CalendarDays,
@@ -20,7 +24,10 @@ import {
   respondToCalendarEvent,
   updateCalendarEvent,
 } from "@/lib/api/calendar"
-import { fetchGoogleCalendarConnectionShared, fetchGoogleCalendarEvents } from "@/lib/api/google-calendar"
+import { GoogleConnectionContext } from "@/lib/google-calendar/connection-context"
+import { shareInflight, type InflightBox } from "@/lib/google-calendar/share-inflight"
+import type { GoogleCalendarConnection } from "@/types/google-calendar"
+import { fetchGoogleCalendarConnection, fetchGoogleCalendarEvents } from "@/lib/api/google-calendar"
 import { googleEventToCalendarItem } from "@/lib/google-calendar/to-calendar-event"
 import {
   GOOGLE_CALENDAR_CHANGED_EVENT,
@@ -88,12 +95,6 @@ const TIME_FORMATTER = new Intl.DateTimeFormat("ja-JP", {
   hour: "2-digit",
   minute: "2-digit",
 })
-
-function startOfWeek(date: Date) {
-  const start = startOfDay(date)
-  start.setDate(start.getDate() - start.getDay())
-  return start
-}
 
 function startOfYear(date: Date) {
   return new Date(date.getFullYear(), 0, 1)
@@ -394,19 +395,24 @@ function SidebarAgenda({
   )
 }
 
-function useMobileCalendarViewport() {
-  const [matches, setMatches] = useState(false)
-  useEffect(() => {
-    const query = window.matchMedia("(max-width: 767px)")
-    const update = () => setMatches(query.matches)
-    update()
-    query.addEventListener("change", update)
-    return () => query.removeEventListener("change", update)
-  }, [])
-  return matches
+// A different day can resolve to the same window. Keep the effect key stable across taps.
+function useStableRange({ start_at, end_at }: { start_at: string; end_at: string }) {
+  return useMemo(() => ({ start_at, end_at }), [start_at, end_at])
 }
 
-export function CalendarClient({ initialDate, projectId }: { initialDate?: string; projectId?: string }) {
+type CalendarProps = { initialDate?: string; projectId?: string; children?: ReactNode }
+
+export function CalendarClient(props: CalendarProps) {
+  const { owner, request, refresh } = useCalendarSession()
+  if (owner === undefined) return <LoadingRows label="ログイン状態を確認中…" className="p-4" />
+  if (!owner) return <div role="alert" className="space-y-3 p-4">
+    <p>ログイン状態を確認できませんでした。</p>
+    <button type="button" className="action-secondary" onClick={refresh}><RetryLabel /></button>
+  </div>
+  return <OwnedCalendar key={`${owner}:${props.projectId ?? ""}`} {...props} request={request} />
+}
+
+function OwnedCalendar({ initialDate, projectId, request, children }: CalendarProps & Pick<ReturnType<typeof useCalendarSession>, "request">) {
   const googleCalendarVisible = useGoogleCalendarVisibility()
   const holidaysVisible = useJapaneseHolidaysVisibility()
   const today = useMemo(() => new Date(), [])
@@ -430,28 +436,16 @@ export function CalendarClient({ initialDate, projectId }: { initialDate?: strin
   const [createError, setCreateError] = useState<string | null>(null)
   const [selectedLabelId, setSelectedLabelId] = useState<string | null>(null)
 
-  const calendarRange = useMemo(() => {
-    if (view === "year") {
-      const start = startOfYear(focusedDate)
-      return {
-        start_at: start.toISOString(),
-        end_at: addYears(start, 1).toISOString(),
-      }
-    }
-
-    const start = addMonths(startOfMonth(focusedDate), -1)
-    return {
-      start_at: start.toISOString(),
-      end_at: addMonths(start, 3).toISOString(),
-    }
-  }, [focusedDate, view])
+  const yearView = view === "year"
+  const start = yearView ? startOfYear(focusedDate) : addMonths(startOfMonth(focusedDate), -1)
+  const calendarRange = useStableRange({
+    start_at: start.toISOString(),
+    end_at: (yearView ? addYears(start, 1) : addMonths(start, 3)).toISOString(),
+  })
   // Mobile shows a week strip whose `view` stays "month", so widen the Google range to the
   // selected day's week (month ∪ week). PC keeps the existing range unchanged.
   const isMobileViewport = useMobileCalendarViewport()
-  const googleCalendarRange = useMemo(
-    () => googleCalendarRangeForViewport(dayKey(focusedDate), view, isMobileViewport),
-    [focusedDate, isMobileViewport, view],
-  )
+  const googleCalendarRange = useStableRange(googleCalendarRangeForViewport(dayKey(focusedDate), view, isMobileViewport))
   const holidayItems = useMemo(
     () =>
       holidaysVisible && !projectId
@@ -495,16 +489,21 @@ export function CalendarClient({ initialDate, projectId }: { initialDate?: strin
 
   const googleItemsRef = useRef<CalendarEventItem[]>([])
 
+  // This instance is keyed by owner. A viewport/range change can cancel its
+  // events without cancelling the connection read shared with the status row.
+  const connection = useRef<InflightBox<GoogleCalendarConnection>>({ current: null })
+  const loadConnection = useCallback(() => shareInflight(connection.current,
+    () => fetchGoogleCalendarConnection(undefined, request)), [request])
   const googleCalendarLoadOptions = useCallback(
     (signal?: AbortSignal) =>
       projectId || !googleCalendarVisible
         ? { skip: true as const, signal }
         : {
             signal,
-            fetchConnection: fetchGoogleCalendarConnectionShared,
-            fetchEvents: fetchGoogleCalendarEvents,
+            fetchConnection: loadConnection,
+            fetchEvents: (start: string, end: string, signal?: AbortSignal) => fetchGoogleCalendarEvents(start, end, signal, request),
           },
-    [googleCalendarVisible, projectId],
+    [googleCalendarVisible, projectId, request, loadConnection],
   )
 
   function applyGoogleItems(items: CalendarEventItem[]) {
@@ -512,56 +511,38 @@ export function CalendarClient({ initialDate, projectId }: { initialDate?: strin
     setEvents((current) => sortCalendarEvents(mergeGoogleCalendarItems(current, items)))
   }
 
-  async function loadGoogleEvents(signal?: AbortSignal) {
-    const googleEvents = await loadConnectedGoogleCalendarEvents(
-      googleCalendarRange,
-      googleCalendarLoadOptions(signal),
-    )
-    return googleEvents.map(googleEventToCalendarItem)
-  }
-
-  async function loadCalendar() {
+  // A mutation may outlive the month it started in. Only the current effect
+  // owns the range and its abort controller.
+  const [revision, setRevision] = useState(0)
+  const [syncError, setSyncError] = useState<string | null>(null)
+  function reloadCalendar() {
     setLoading(true)
     setError(null)
-    try {
-      const data = await fetchCalendar({ ...calendarRange, ...(projectId ? { project_id: projectId } : {}) })
-      setCalendarData(data)
-      setEvents(sortCalendarEvents(mergeGoogleCalendarItems(data.events, googleItemsRef.current)))
-      ensureSelectedLabel(data.lists)
-      setError(null)
-    } catch (fetchError: unknown) {
-      setError(userFacingApiError(fetchError, "カレンダーを読み込めませんでした"))
-      return
-    } finally {
-      setLoading(false)
-    }
-
-    applyGoogleItems(await loadGoogleEvents())
+    setSyncError(null)
+    setRevision(value => value + 1)
   }
 
   useEffect(() => {
-    let active = true
-
-    fetchCalendar({ ...calendarRange, ...(projectId ? { project_id: projectId } : {}) })
+    const controller = new AbortController()
+    const { signal } = controller
+    fetchCalendar({ ...calendarRange, ...(projectId ? { project_id: projectId } : {}) }, signal, request)
       .then((data) => {
-        if (!active) return
+        if (signal.aborted) return
         setCalendarData(data)
         setEvents(sortCalendarEvents(mergeGoogleCalendarItems(data.events, googleItemsRef.current)))
         ensureSelectedLabel(data.lists)
         setError(null)
       })
       .catch((fetchError: unknown) => {
-        if (!active) return
+        if (signal.aborted) return
         setError(userFacingApiError(fetchError, "カレンダーを読み込めませんでした"))
       })
       .finally(() => {
-        if (active) setLoading(false)
+        if (!signal.aborted) setLoading(false)
       })
 
-    return () => {
-      active = false
-    }
-  }, [calendarRange, projectId])
+    return () => controller.abort()
+  }, [calendarRange, projectId, revision, request])
 
   useEffect(() => {
     let active = true
@@ -594,7 +575,7 @@ export function CalendarClient({ initialDate, projectId }: { initialDate?: strin
       controller.abort()
       window.removeEventListener(GOOGLE_CALENDAR_CHANGED_EVENT, reloadGoogle)
     }
-  }, [googleCalendarLoadOptions, googleCalendarRange])
+  }, [googleCalendarLoadOptions, googleCalendarRange, revision])
 
   const displayedEvents = useMemo(
     () => sortCalendarEvents(mergeHolidayItems(events, holidayItems)),
@@ -708,11 +689,11 @@ export function CalendarClient({ initialDate, projectId }: { initialDate?: strin
         start_at: startAt.toISOString(),
         end_at: endAt.toISOString(),
         participant_user_ids: editingEvent.participants.map((person) => person.id),
-      })
+      }, request)
       setEditingEvent(null)
-      await loadCalendar()
+      reloadCalendar()
       if (result.google_sync_error) {
-        setError(`予定は保存しましたが Google カレンダーへの反映に失敗しました: ${result.google_sync_error}`)
+        setSyncError(`予定は保存しましたが Google カレンダーへの反映に失敗しました: ${result.google_sync_error}`)
       }
     } catch (submitError: unknown) {
       setCreateError(submitError instanceof Error ? submitError.message : "予定を更新できませんでした")
@@ -727,9 +708,9 @@ export function CalendarClient({ initialDate, projectId }: { initialDate?: strin
     setCreateError(null)
 
     try {
-      await respondToCalendarEvent(viewingSharedEvent.id, response)
+      await respondToCalendarEvent(viewingSharedEvent.id, response, request)
       setViewingSharedEvent(null)
-      await loadCalendar()
+      reloadCalendar()
     } catch (submitError: unknown) {
       setCreateError(submitError instanceof Error ? submitError.message : "回答を更新できませんでした")
     } finally {
@@ -742,12 +723,12 @@ export function CalendarClient({ initialDate, projectId }: { initialDate?: strin
     setCreateError(null)
 
     try {
-      const result = await chooseCalendarEventSlot(eventId, startAt)
+      const result = await chooseCalendarEventSlot(eventId, startAt, request)
       setViewingSharedEvent(null)
       setEditingEvent(null)
-      await loadCalendar()
+      reloadCalendar()
       if (result.google_sync_error) {
-        setError(`予定は確定しましたが Google カレンダーへの反映に失敗しました: ${result.google_sync_error}`)
+        setSyncError(`予定は確定しましたが Google カレンダーへの反映に失敗しました: ${result.google_sync_error}`)
       }
     } catch (submitError: unknown) {
       setCreateError(submitError instanceof Error ? submitError.message : "候補を確定できませんでした")
@@ -757,6 +738,7 @@ export function CalendarClient({ initialDate, projectId }: { initialDate?: strin
   }
 
   return (
+    <>
     <main className="mx-auto flex w-full max-w-[1360px] flex-col px-5 py-6 md:px-8">
       <div className="flex flex-col gap-3 border-b border-border-default pb-4">
         {projectId && (
@@ -845,14 +827,12 @@ export function CalendarClient({ initialDate, projectId }: { initialDate?: strin
         </div>
       </div>
 
-      {error && (
+      {(error || syncError) && (
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-status-failed/30 bg-status-failed/10 p-4 text-sm text-status-failed">
-          <span>{error}</span>
+          <span>{error || syncError}</span>
           <button
             className="action-secondary"
-            onClick={() => {
-              void loadCalendar()
-            }}
+            onClick={reloadCalendar}
             type="button"
           >
             <RetryLabel />
@@ -866,6 +846,7 @@ export function CalendarClient({ initialDate, projectId }: { initialDate?: strin
 
       <div className="md:hidden">
         <MobileCalendarSection
+          request={request}
           eventsByDay={eventsByDay}
           focusedDate={focusedDate}
           error={error}
@@ -999,5 +980,7 @@ export function CalendarClient({ initialDate, projectId }: { initialDate?: strin
         <CreateFab allowCreateActions={false} calendarDay={projectId ? undefined : selectedDay} />
       )}
     </main>
+    <GoogleConnectionContext.Provider value={loadConnection}>{children}</GoogleConnectionContext.Provider>
+    </>
   )
 }

@@ -56,7 +56,11 @@ export function CalendarMemos({ kind, id }: CalendarMemoTarget) {
         if (editing === removeId) reset()
       } else if (editing) {
         const changed = await updateMemo(editing, { memo_text: draft.trim() })
-        setNotes(notes.map(note => note.id === editing ? { ...note, memo_text: changed.memo_text } : note))
+        if (changed) setNotes(notes.map(note => note.id === editing ? { ...note, memo_text: changed.memo_text } : note))
+        else {
+          setNotes(null)
+          setRevision(value => value + 1)
+        }
         reset()
       } else {
         const { memo } = await createCalendarMemo({ kind, id }, draft.trim())

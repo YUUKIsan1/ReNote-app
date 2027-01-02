@@ -6,5 +6,6 @@ export default async function JournalPage({
   searchParams: Promise<{ date?: string | string[] }>
 }) {
   const date = (await searchParams).date
-  return <JournalClient initialDate={typeof date === "string" ? date : undefined} />
+  const initialDate = typeof date === "string" ? date : undefined
+  return <JournalClient key={initialDate} initialDate={initialDate} />
 }

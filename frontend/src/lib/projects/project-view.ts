@@ -35,6 +35,10 @@ export function projectNewPath(projectId: string, view: ProjectView = "inbox"): 
   return `/projects/${projectId}/new?view=${view}`
 }
 
+export function projectDocumentDetailPath(projectId: string, documentId: string): string {
+  return `/documents/${encodeURIComponent(documentId)}?${new URLSearchParams({ project_id: projectId })}`
+}
+
 export function projectDocumentsPath(projectId: string, documentId?: string): string {
   const params = new URLSearchParams({ view: "documents" })
   if (documentId) params.set("document", documentId)

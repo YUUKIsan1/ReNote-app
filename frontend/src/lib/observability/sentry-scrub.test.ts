@@ -42,6 +42,8 @@ describe("sentry scrubber", () => {
   it("drops query strings and hashes and replaces dynamic segments with route names", () => {
     assert.equal(scrubUrl("https://app.example.com/documents/9?token=secret#frag"), "https://app.example.com/documents/[id]")
     assert.equal(scrubUrl("/u/taro@example.com?x=1"), "/u/[username]")
+    assert.equal(scrubUrl("/api/v1/search?q=sample&types=task"), "/api/v1/search")
+    assert.equal(scrubUrl("/api/v1/journal_review?period=week&anchor=2024-01-01"), "/api/v1/journal_review")
     assert.equal(scrubUrl("/documents/new"), "/documents/new")
     assert.equal(scrubUrl("/documents/import"), "/documents/import")
     assert.equal(scrubUrl("/not-a-page/private"), "/[unlisted]")
@@ -196,6 +198,8 @@ describe("sentry scrubber", () => {
     assert.match(serialized, /\/\[frame\]/)
     assert.match(serialized, /\/_next\/static\/chunks\/a\.js/)
     assert.equal(scrubUrl("/api/v1/channels/reorder"), "/api/v1/channels/reorder")
+    assert.equal(scrubUrl(`/api/v1/channels/${slug}/focus_logs`), "/api/v1/channels/[slug]/focus_logs")
+    assert.equal(scrubUrl(`/api/v1/channels/${slug}/focus_logs/12`), "/api/v1/channels/[slug]/focus_logs/[id]")
     assert.equal(scrubUrl("/api/v1/documents"), "/api/v1/documents")
   })
 })
@@ -251,4 +255,16 @@ it("removes event paths, settings ids, and login return targets", () => {
   assert.equal(scrubUrl(`/api/v1/events/${slug}/registrations`), "/api/v1/events/[slug]/registrations")
   assert.equal(scrubUrl("/api/v1/calendar/events/12/registration"), "/api/v1/calendar/events/[id]/registration")
   assert.ok(!redactText(`/login?next=%2Fe%2F${slug}`).includes(slug))
+})
+
+
+it("share payload never survives URL, event or breadcrumb scrubbing", () => {
+  const url = "/share?title=fixture-title&text=fixture-note&url=https%3A%2F%2Fexample.com#fragment"
+  assert.equal(scrubUrl(url), "/share")
+  const event = scrubEvent({ request: { url, data: "fixture-note" }, transaction: url, extra: { text: "fixture-note" }, breadcrumbs: [
+    { category: "navigation", data: { from: url, to: "/login?next=" + encodeURIComponent(url) } },
+    { category: "fetch", data: { url, body: "fixture-note" } },
+    { category: "ui.input", message: "fixture-note" },
+  ] })
+  assert.doesNotMatch(JSON.stringify(event), /fixture-title|fixture-note|example\.com|fragment|next=/)
 })

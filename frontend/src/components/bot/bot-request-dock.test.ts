@@ -1,4 +1,6 @@
 import assert from "node:assert/strict"
+import { setPostsEnabled } from "../../../test/posts-flag.ts"
+import { appendOvernightNote, LEGACY_OVERNIGHT_INSTRUCTION, OVERNIGHT_INSTRUCTION } from "../../../../shared/bot-overnight.ts"
 import { completionDeadline, localDeadlineValue } from "../../lib/bot/conversations.ts"
 import { botRequestKeepsTaskOpen, botRequestSourceFromLocation } from "../../lib/bot/request-source.ts"
 import { after, test, type TestContext } from "node:test"
@@ -141,7 +143,13 @@ async function mount(element: unknown, { referenceDocuments = undefined as Recor
     if ((path === "/api/v1/tasks" || path === "/api/v1/documents") && method === "GET") {
       const owner = auth.includes("token-b") ? "b" : "a"
       const rows = [{ id: "1", title: owner === "a" ? "Aの候補" : "Bの候補" }, { id: "2", title: "二つ目の候補" }]
-      const body = path.endsWith("tasks") ? { tasks: rows } : { documents: referenceDocuments ?? rows }
+      const kind = parsed.searchParams.get("document_kind")
+      const query = parsed.searchParams.get("q") ?? ""
+      const documents = referenceDocuments
+        ?.filter(doc => !kind || (doc.document_kind ?? "knowledge") === kind)
+        .filter(doc => String(doc.title).includes(query))
+        .slice(0, Number(parsed.searchParams.get("limit") ?? 20))
+      const body = path.endsWith("tasks") ? { tasks: rows } : { documents: documents ?? rows }
       if (owner === "a" && holdOwnerA) return new Promise(resolve => held.push(() => resolve(json(body))))
       return json(body)
     }
@@ -171,7 +179,7 @@ async function mount(element: unknown, { referenceDocuments = undefined as Recor
     }
     if (path === "/api/v1/bot/requests" && method === "GET") {
       if (!parsed.searchParams.has("source_kind")) {
-        if (overviewStatus !== 200) return new Response(JSON.stringify({ error: { code: "unavailable", message: "fixture error" } }), { status: overviewStatus, headers: { "content-type": "application/json" } })
+        if (overviewStatus !== 200) return Response.json({ error: { code: overviewStatus === 404 ? "not_found" : "unavailable", message: "fixture error" } }, { status: overviewStatus })
         const page = globalThis.__botOverview ?? { requests: [], truncated: false }
         if (!auth.includes("token-b") && holdOwnerA) return new Promise(resolve => held.push(() => resolve(json(page))))
         return json(page)
@@ -715,6 +723,39 @@ test("a follow-up does not switch Bots when the original connection is no longer
   } finally { await ui.close() }
 })
 
+for (const source of ["task", "document"]) test(`reopening a ${source} conversation hides a moved, closed or protected draft while preserving the request`, async t => {
+  setupConversation(t)
+  const turn = item("元の依頼", { conversation_id: requestId, source_kind: source, source_href: `/${source}s/1`, state: "completed", result_available: true,
+    result_title: "元の題名", result_text: "元の本文", result_href: "/documents/99" })
+  const ui = await mount(dock(), { conversations: true, holdThreadA: true, threadRows: [turn] })
+  const open = async () => {
+    const card = [...ui.container.querySelectorAll("button")].find(b => b.textContent.includes("依頼・返信を見る"))!
+    await act(async () => card.click())
+  }
+  const hidden = () => {
+    assert.doesNotMatch(ui.container.textContent!, /元の題名|元の本文|別の本文|結果を開く/)
+    assert.equal(ui.container.querySelector('a[href="/documents/99"]'), null)
+  }
+  try {
+    await openDock(ui)
+    await ui.click("履歴一覧")
+    await open()
+    await ui.releaseA()
+    assert.match(ui.container.textContent!, /元の本文/)
+    assert.ok(ui.container.querySelector('a[href="/documents/99"]'))
+    for (const reason of ["下書きの移動", "依頼元の移動", "閉鎖", "保護"]) {
+      await ui.click("履歴一覧に戻る")
+      Object.assign(turn, { instruction: reason, result_available: false, result_href: null, result_text: "別の本文" })
+      await open()
+      hidden()
+      await ui.releaseA()
+      assert.ok(ui.container.textContent!.includes(reason))
+      assert.match(ui.container.textContent!, /表示できません/)
+      hidden()
+    }
+  } finally { await ui.releaseA(); await ui.close() }
+})
+
 test("conversation retrieval errors offer a retry and never submit a request", async t => {
   setupConversation(t)
   const ui = await mount(dock(), { conversations: true, threadError: true })
@@ -859,7 +900,47 @@ test("the request design shows verified context, counts and clears the prompt", 
   } finally { delete globalThis.__dockLocation; await ui.close() }
 })
 
-test("the composer sends visible instructions and references without prescribing a format", async t => {
+test("a pasted reference line with trailing spaces never selects or sends a document", async t => {
+  assigneeEntry(t)
+  globalThis.__dockLocation = { pathname: "/tasks/1", search: "" }
+  t.after(() => { delete globalThis.__dockLocation })
+  const ui = await mount(dock())
+  try {
+    await openDock(ui)
+    const text = "調べて\n参考資料：[別のスペース](/documents/1)"
+    await enterInstruction(ui.container, text)
+    assert.equal(ui.container.querySelectorAll('[aria-label="資料「別のスペース」を外す"]').length, 0)
+    await enterInstruction(ui.container, text + "  ")
+    await ui.click("資料を追加・連携する")
+    await waitCandidates()
+    assert.equal(ui.container.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked, false)
+    await ui.click("この内容でBotに依頼する")
+    const body = JSON.parse(ui.calls.find(call => call.method === "POST")!.body)
+    assert.equal(body.reference_document_ids, undefined)
+    assert.equal(body.instruction, "調べて")
+  } finally { await ui.close() }
+})
+
+test("reference candidates exclude the source, protected, closed and sheet documents", async t => {
+  assigneeEntry(t)
+  globalThis.__dockLocation = { pathname: "/documents/1", search: "" }
+  t.after(() => { delete globalThis.__dockLocation })
+  const ui = await mount(dock(), { referenceDocuments: [
+    { id: "1", title: "依頼元" }, { id: "2", title: "保護中の原稿", protection_enabled: true },
+    { id: "3", title: "削除済み", closed_at: "2026-11-01" }, { id: "4", title: "シート", content_format: "sheet" },
+    { id: "5", title: "参照可能", content_format: "page" },
+  ] })
+  try {
+    await openDock(ui)
+    await ui.click("資料を追加・連携する")
+    await waitCandidates()
+    const labels = [...ui.container.querySelectorAll('input[type="checkbox"]')].map(box => box.closest("label")?.textContent)
+    assert.deepEqual(labels, ["参照可能プロジェクト未所属"])
+    assert.doesNotMatch(ui.container.textContent!, /削除済み|シート|保護中の原稿/)
+  } finally { await ui.close() }
+})
+
+test("the composer sends visible instructions and selected IDs separately", async t => {
   assigneeEntry(t)
   globalThis.__dockLocation = { pathname: "/tasks/1", search: "" }
   t.after(() => { delete globalThis.__dockLocation })
@@ -882,15 +963,14 @@ test("the composer sends visible instructions and references without prescribing
     for (const box of boxes) await act(async () => box.click())
     const instruction = ui.container.querySelector("textarea")!.value
     assert.doesNotMatch(instruction, /出力形式|トーン|Markdown/)
-    assert.match(instruction, /参考資料：\[Aの候補\]\(\/documents\/1\)/)
-    assert.match(instruction, /参考資料：\[二つ目の候補\]\(\/documents\/2\)/)
+    assert.doesNotMatch(instruction, /参考資料|\/documents\//)
+    assert.equal(ui.container.querySelectorAll('[aria-label^="資料「"]').length, 2)
     await act(async () => ui.container.querySelector<HTMLButtonElement>('button[aria-label="閉じる"]')!.click())
     await openDock(ui)
     assert.equal(ui.container.querySelector("textarea")!.value, instruction)
     const remove = ui.container.querySelector<HTMLButtonElement>('button[aria-label="資料「Aの候補」を外す"]')!
     await act(async () => remove.click())
-    assert.doesNotMatch(ui.container.querySelector("textarea")!.value, /documents\/1/)
-    await act(async () => ui.container.querySelector<HTMLButtonElement>('button[aria-label="直前の入力を元に戻す"]')!.click())
+    assert.equal(ui.container.querySelectorAll('[aria-label^="資料「"]').length, 1)
     assert.equal(ui.container.querySelector("textarea")!.value, instruction)
     await ui.click("この内容でBotに依頼する")
     const saved = JSON.parse(ui.calls.find(call => call.method === "POST")!.body)
@@ -899,9 +979,10 @@ test("the composer sends visible instructions and references without prescribing
     assert.equal(saved.source_kind, "task")
     assert.equal(saved.source_id, "1")
     assert.equal(saved.references, undefined)
+    assert.deepEqual(saved.reference_document_ids, ["2"])
     assert.equal(saved.output_format, undefined)
     assert.equal(saved.tone, undefined)
-    assert.deepEqual(Object.keys(saved).sort(), ["client_operation_id", "connection_id", "expected_source_version", "include_source_text", "instruction", "operation", "source_id", "source_kind"])
+    assert.deepEqual(Object.keys(saved).sort(), ["client_operation_id", "connection_id", "expected_source_version", "include_source_text", "instruction", "operation", "reference_document_ids", "source_id", "source_kind"])
     assert.equal(ui.calls.filter(call => call.path === "/api/v1/documents").every(call => call.method === "GET"), true)
   } finally { await ui.close() }
 })
@@ -924,7 +1005,7 @@ test("1000-character overflow is visible and helpers never truncate the instruct
     await ui.click("資料を追加・連携する")
     await waitCandidates()
     await act(async () => ui.container.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click())
-    assert.match(ui.container.textContent!, /資料のリンクを追加すると1,000文字を超えます/)
+    assert.equal(ui.container.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked, true)
     assert.equal(ui.container.querySelector("textarea")!.value.length, 1000)
     await enterInstruction(ui.container, "あ".repeat(1001))
     const submit = ui.container.querySelector<HTMLButtonElement>('button[type="submit"]')!
@@ -972,6 +1053,29 @@ test("the header chooses an eligible Bot and locks that choice while saving", as
     assert.equal(JSON.parse(ui.calls.find(call => call.method === "POST")!.body).connection_id, second)
     assert.equal(ui.calls.some(call => call.method === "PUT"), false, "a valid shared MCP route stays unchanged")
     await ui.releaseSave()
+  } finally { await ui.close() }
+})
+
+test("unavailable references prompt a new selection and a different owner cannot inherit it", async t => {
+  assigneeEntry(t)
+  globalThis.__dockLocation = { pathname: "/tasks/1", search: "" }
+  t.after(() => { delete globalThis.__dockLocation })
+  const ui = await mount(dock(), { saveError: { status: 422, code: "reference_unavailable", message: "unavailable" } })
+  try {
+    await openDock(ui)
+    await enterInstruction(ui.container, "要点を確認")
+    await ui.click("資料を追加・連携する")
+    await waitCandidates()
+    await act(async () => ui.container.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click())
+    await ui.click("この内容でBotに依頼する")
+    assert.match(ui.container.textContent!, /利用できない資料があります。資料を選び直してください。/)
+    assert.equal(ui.container.querySelector("textarea")!.value, "要点を確認")
+    assert.equal(ui.container.querySelectorAll('[aria-label^="資料「"]').length, 1)
+    await ui.switchToB()
+    await ui.render(dock("owner-b"))
+    await openDock(ui)
+    assert.equal(ui.container.querySelectorAll('[aria-label^="資料「"]').length, 0)
+    assert.equal(ui.container.querySelector("textarea")!.value, "")
   } finally { await ui.close() }
 })
 
@@ -1240,22 +1344,20 @@ function overnightFlag(t: TestContext, value: string | undefined) {
 }
 const queueOf = (pending: number) => ({ enabled: true, limit: 10, queues: [{ connection_id: "22222222-2222-4222-8222-222222222222", pending }] })
 
-test("overnight references use the 500-character note and never become normal instructions", async t => {
+test("overnight references are separate IDs and do not consume the 500-character note", async t => {
   overnightFlag(t, "true")
   setupConversation(t)
   const ui = await mount(dock(), { conversations: true, overnight: queueOf(0) })
   try {
     await openDock(ui)
     await selectMode(ui, "overnight")
-    const reference = "参考資料：[Aの候補](/documents/1)"
-    const original = "𠮷".repeat(500 - 2 - reference.length)
+    const original = "𠮷".repeat(500)
     await enterInstruction(ui.container, original)
     await ui.click("資料を追加・連携する")
     await waitCandidates()
     const checkbox = ui.container.querySelector<HTMLInputElement>('input[type="checkbox"]')!
     await act(async () => checkbox.click())
-    const expected = `${original}\n\n${reference}`
-    assert.equal(ui.container.querySelector("textarea")!.value, expected)
+    assert.equal(ui.container.querySelector("textarea")!.value, original)
     assert.equal(checkbox.checked, true)
     assert.match(ui.container.textContent!, /500 \/ 500文字/)
     await ui.click("この内容でBotに依頼する")
@@ -1263,37 +1365,86 @@ test("overnight references use the 500-character note and never become normal in
     assert.equal(posts.length, 1)
     const body = JSON.parse(posts[0].body)
     assert.equal(body.request_mode, "overnight")
-    assert.equal(body.overnight_note, expected)
+    assert.equal(body.overnight_note, original)
+    assert.deepEqual(body.reference_document_ids, ["1"])
     assert.equal(body.include_source_text, true)
     for (const key of ["instruction", "references", "due_at"]) assert.equal(Object.hasOwn(body, key), false)
   } finally { await ui.close() }
 })
 
-test("overnight reference overflow keeps the original note and can be retried after shortening", async t => {
-  overnightFlag(t, "true")
-  setupConversation(t)
-  const ui = await mount(dock(), { conversations: true, overnight: queueOf(0) })
+test("reference limit disables only unchecked choices and freeing a slot allows another", async t => {
+  assigneeEntry(t)
+  globalThis.__dockLocation = { pathname: "/tasks/1", search: "" }
+  t.after(() => { delete globalThis.__dockLocation })
+  const ui = await mount(dock(), { referenceDocuments: Array.from({ length: 13 }, (_, i) => ({ id: String(i + 1), title: "資料" + i })) })
   try {
     await openDock(ui)
-    await selectMode(ui, "overnight")
-    const reference = "参考資料：[Aの候補](/documents/1)"
-    const original = "あ".repeat(500 - 1 - reference.length)
-    await enterInstruction(ui.container, original)
+    await enterInstruction(ui.container, "要点を確認")
     await ui.click("資料を追加・連携する")
     await waitCandidates()
-    const checkbox = ui.container.querySelector<HTMLInputElement>('input[type="checkbox"]')!
-    await act(async () => checkbox.click())
-    assert.equal(ui.container.querySelector("textarea")!.value, original)
-    assert.equal(checkbox.checked, false)
-    assert.match(ui.container.textContent!, /資料のリンクを追加すると500文字を超えます/)
-    assert.equal(ui.calls.some(call => call.method === "POST"), false)
-    await enterInstruction(ui.container, "短くした依頼")
-    await act(async () => checkbox.click())
-    assert.equal(checkbox.checked, true)
+    const choices = [...ui.container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]
+    for (const item of choices.slice(0, 12)) await act(async () => item.click())
+    assert.equal(choices[12].disabled, true)
+    await act(async () => choices[0].click())
+    assert.equal(choices[12].disabled, false)
+    await act(async () => choices[12].click())
     await ui.click("この内容でBotに依頼する")
-    assert.equal(JSON.parse(ui.calls.find(call => call.method === "POST")!.body).overnight_note, `短くした依頼\n\n${reference}`)
+    const saved = JSON.parse(ui.calls.find(call => call.method === "POST")!.body)
+    assert.deepEqual(saved.reference_document_ids, Array.from({ length: 12 }, (_, i) => String(i + 2)))
   } finally { await ui.close() }
 })
+
+for (const enabled of [false, true]) {
+  for (const picker of ["依頼対象", "参考資料"]) {
+    test(`Botの${picker}は初期表示・検索とも投稿設定を20件の上限より先に適用する (${enabled})`, async t => {
+      assigneeEntry(t)
+      setPostsEnabled(t, enabled)
+      const ui = await mount(dock(), { referenceDocuments: [
+        { id: "21", title: "企画の投稿", document_kind: "post" },
+        ...Array.from({ length: 19 }, (_, i) => ({ id: String(i + 1), title: `資料${i + 1}`, document_kind: "knowledge" })),
+        { id: "20", title: "企画の原本", document_kind: "knowledge" },
+      ] })
+      try {
+        await openDock(ui)
+        await waitCandidates()
+        const taskCall = ui.calls.find(call => call.path === "/api/v1/tasks")
+        assert.ok(taskCall)
+        assert.equal(new URLSearchParams(taskCall.search).has("document_kind"), false)
+        const target = picker === "依頼対象"
+        const select = ui.container.querySelectorAll("select")[target ? 0 : 1]
+        await act(async () => {
+          select.value = target ? "document" : "1"
+          select.dispatchEvent(new win.Event("change", { bubbles: true }))
+        })
+        if (!target) await ui.click("資料を追加・連携する")
+
+        for (const query of ["", "企画"]) {
+          if (query) {
+            const input = ui.container.querySelector('input[type="search"]')
+            assert.ok(input)
+            await act(async () => {
+              Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "value")?.set?.call(input, query)
+              input.dispatchEvent(new win.Event("input", { bubbles: true }))
+            })
+          }
+          await waitCandidates()
+          const call = ui.calls.filter(c => c.path === "/api/v1/documents").at(-1)
+          assert.ok(call)
+          const params = new URLSearchParams(call.search)
+          assert.equal(params.get("limit"), "20")
+          assert.equal(params.get("q"), query || null)
+          assert.equal(params.get("document_kind"), enabled ? null : "knowledge")
+          const candidates = target
+            ? [...ui.container.querySelectorAll("select")[1].options].slice(1)
+            : [...ui.container.querySelectorAll('input[type="checkbox"]')].map(box => box.closest("label"))
+          assert.equal(candidates.length, query ? (enabled ? 2 : 1) : 20)
+          assert.equal(candidates.some(row => row.textContent.includes("企画の投稿")), enabled)
+          assert.equal(candidates.some(row => row.textContent.includes("企画の原本")), !enabled || !!query)
+        }
+      } finally { await ui.close() }
+    })
+  }
+}
 
 test("reference candidates distinguish identical titles with their project names", async t => {
   assigneeEntry(t)
@@ -1314,7 +1465,9 @@ test("reference candidates distinguish identical titles with their project names
       "同じ資料名企画プロジェクト", "同じ資料名調査プロジェクト", "同じ資料名プロジェクト未所属", "同じ資料名名称未設定のプロジェクト",
     ])
     await act(async () => options[1].click())
-    assert.equal(ui.container.querySelector("textarea")!.value, "参考資料：[同じ資料名](/documents/12)")
+    assert.equal(ui.container.querySelector("textarea")!.value, "")
+    const remove = ui.container.querySelector('[aria-label="資料「同じ資料名」を外す"]')
+    assert.match(remove?.parentElement?.textContent ?? "", /調査プロジェクト/)
     assert.equal(options[0].checked, false)
     assert.equal(options[1].checked, true)
     assert.equal(ui.calls.some(call => call.method !== "GET"), false)
@@ -1400,7 +1553,7 @@ test("global history groups all targets and opens one conversation without the r
   const other = "55555555-5555-4555-8555-555555555555"
   globalThis.__botOverview = {requests:[item("Taskの調査",{source_id:"1",conversation_id:requestId,state:"completed"}), item("資料の確認",{id:other,source_kind:"document",source_id:"2",source_href:"/documents/2",conversation_id:other})],truncated:true}
   t.after(()=>{delete globalThis.__botOverview})
-  const ui=await mount(dock(),{conversations:true,threadRows:[item("Taskの調査",{source_id:"1",conversation_id:requestId,state:"completed",result_text:"調査の返信"})]})
+  const ui=await mount(dock(),{conversations:true,threadRows:[item("Taskの調査",{source_id:"1",conversation_id:requestId,state:"completed",result_available:true,result_href:"/documents/99",result_text:"調査の返信"})]})
   try {
     await openDock(ui)
     await ui.click("履歴一覧")
@@ -1481,6 +1634,26 @@ test("global follow-up uses the history Document, independently of the visible T
   }finally{await ui.close()}
 })
 
+test("unavailable Bot history in the dock links to settings and keeps the Task editor open", async t => {
+  assigneeEntry(t)
+  const ui = await mount(dock("owner-a", true), { overviewStatus: 404 })
+  try {
+    await openDock(ui)
+    await ui.click("履歴一覧")
+    assert.match(ui.container.textContent, /まだ表示できる履歴はありません/)
+    assert.doesNotMatch(ui.container.textContent, /取得できませんでした|HTTP 404|見つかりません/)
+    assert.equal(ui.container.querySelector('[role="alert"]'), null)
+    const link = ui.container.querySelector('a[href="/settings/bots"]')
+    assert.ok(link)
+    assert.equal(link.target, "_blank")
+    assert.match(link.rel, /noopener noreferrer/)
+    await act(async () => link.click())
+    assert.ok(ui.container.querySelector('[aria-label="タスク詳細"]'))
+    assert.equal(ui.container.querySelector('[aria-label="Botに依頼"][role="dialog"]'), null)
+    assert.ok(ui.calls.every(c => c.method === "GET"))
+  } finally { await ui.close() }
+})
+
 test("global history failure can be retried without submitting anything",async t=>{
   assigneeEntry(t)
   const ui=await mount(dock(),{overviewStatus:503})
@@ -1488,6 +1661,7 @@ test("global history failure can be retried without submitting anything",async t
     await openDock(ui)
     await ui.click("履歴一覧")
     assert.match(ui.container.textContent??"",/履歴一覧を取得できませんでした/)
+    assert.equal(ui.container.querySelector('a[href="/settings/bots"]'), null)
     const before=ui.calls.filter(c=>c.path==="/api/v1/bot/requests"&&!c.search).length
     await ui.click("もう一度試す")
     assert.equal(ui.calls.filter(c=>c.path==="/api/v1/bot/requests"&&!c.search).length,before+1)
@@ -1591,11 +1765,28 @@ test("ゲストのカレンダーは選択日の作成先をログイン後に�
   } finally { await ui.close() }
 })
 
-test("global history reissues overnight to the chosen connection without forwarding the old conversation", async t => {
+const originalNote = "短くまとめて\n参考資料：[前稿]のみ参照可。他の資料は使わない"
+const correction = "やり直し：短く。前稿以外は読まない"
+const clippedPrefix = correction + "\n\n"
+const clipped = clippedPrefix + "x".repeat(4093 - new TextEncoder().encode(clippedPrefix).length)
+for (const [scenario, stored, expected, missingMode] of [
+  ["overnight", appendOvernightNote(OVERNIGHT_INSTRUCTION, originalNote), originalNote],
+  ["redo of a regular request", correction + "\n\n" + originalNote, correction + "\n\n" + originalNote],
+  ["redo of an overnight request", correction + "\n\n" + appendOvernightNote(OVERNIGHT_INSTRUCTION, originalNote), correction + "\n\n" + originalNote],
+  ["multiple corrections on the old template", correction + "\n\n冒頭も修正\n\n" + appendOvernightNote(LEGACY_OVERNIGHT_INSTRUCTION, originalNote), correction + "\n\n冒頭も修正\n\n" + originalNote],
+  ["a regular prompt with a similar heading", correction + "\n\n【朝までの制作パック】前稿以外は読まない", correction + "\n\n【朝までの制作パック】前稿以外は読まない"],
+  ["multiple correction paragraphs with a lookalike heading", correction + "\n\n【朝までの制作パック】他の資料は禁止\n\n原文を使う", correction + "\n\n【朝までの制作パック】他の資料は禁止\n\n原文を使う"],
+  ["legacy redo switched to overnight", correction + "\n\n" + originalNote, correction + "\n\n" + originalNote, true],
+  ["empty legacy instructions", "", null, true],
+  ["incomplete redo", correction, null],
+  ["clipped legacy redo", clipped, null],
+  ["unknown overnight format", "参照条件を忘れずに", null],
+] as const) test(`global history reissues ${scenario} to the chosen connection without forwarding the old conversation`, async t => {
   setupConversation(t)
   overnightFlag(t, "true")
-  const turn = item("制作パック\n\n本人の一言：\n短くまとめて", {
-    conversation_id: requestId, connection_id: crypto.randomUUID(), connection_disconnected: true, request_mode: "overnight",
+  const turn = item(expected === null ? stored : stored + "\n参考資料：[私有資料](/documents/1) ", {
+    conversation_id: requestId, connection_id: crypto.randomUUID(), connection_disconnected: true,
+    ...(missingMode ? {} : { request_mode: "overnight" }),
   })
   globalThis.__botOverview = { requests: [turn], truncated: false }
   const overnight = queueOf(0)
@@ -1612,14 +1803,58 @@ test("global history reissues overnight to the chosen connection without forward
     await act(async () => { select.value = id; select.dispatchEvent(new win.Event("change", { bubbles: true })) })
     assert.equal(ui.calls.some(c => c.method !== "GET"), false)
     const save = [...ui.container.querySelectorAll("button")].filter(b => b.textContent === "この内容でBotに依頼する").at(-1)
+    const form = save.closest("form")!
+    if (missingMode) await selectMode({container: form}, "overnight")
+    const revised = "短く。前稿以外は読まない"
+    if (expected === null) {
+      assert.equal(form.querySelector("textarea").value, stored)
+      assert.equal(save.disabled, true)
+      assert.match(form.textContent, /修正指示/)
+      await act(async () => form.dispatchEvent(new win.Event("submit", {bubbles:true, cancelable:true})))
+      assert.ok(ui.calls.every(c => c.method === "GET"))
+      await enterInstruction(form, "")
+      assert.equal(save.disabled, true)
+      await enterInstruction(form, revised)
+    } else {
+      assert.equal(form.querySelector("textarea").value, expected)
+    }
+    assert.equal(save.disabled, false)
     await act(async () => save.click())
     const writes = ui.calls.filter(c => c.method !== "GET")
     assert.deepEqual(writes.map(c => c.path), ["/api/v1/bot/requests"])
     const body = JSON.parse(writes[0].body)
     assert.equal(body.connection_id, id)
     assert.equal(body.request_mode, "overnight")
-    assert.equal(body.overnight_note, "短くまとめて")
+    assert.equal(body.overnight_note, expected ?? revised)
+    assert.equal(body.reference_document_ids, undefined)
     assert.equal(body.instruction, undefined)
     assert.equal(body.reply_to_request_id, undefined)
+  } finally { await ui.close() }
+})
+
+for (const mode of ["deadline", "overnight"]) test(`${mode} preserves reference limits and asks to fix ambiguous lines before sending`, async t => {
+  setupConversation(t)
+  overnightFlag(t, "true")
+  const ui = await mount(dock(), { conversations: true, overnight: queueOf(0) })
+  try {
+    await openDock(ui)
+    if (mode === "overnight") await selectMode(ui, "overnight")
+    else await enterDeadline(ui, localDeadlineValue(new Date(Date.now() + 86400000).toISOString()))
+    const submit = () => ui.container.querySelector<HTMLButtonElement>('button[type="submit"]')!
+    for (const line of ["参考資料：[前稿]", "参考資料：[旧稿](/docu", "参考資料：[前稿](/documents/3)だけ使用"]) {
+      await enterInstruction(ui.container, "要約して\n" + line)
+      assert.equal(submit().disabled, true)
+      assert.match(ui.container.textContent!, /参照条件を文章で/)
+      await act(async () => submit().closest("form")!.dispatchEvent(new win.Event("submit", {bubbles:true, cancelable:true})))
+      assert.ok(ui.calls.every(call => call.method === "GET"))
+    }
+    const prompt = "要約して\n参考資料：[前稿]のみ参照可。他の資料は使わない"
+    await enterInstruction(ui.container, prompt)
+    assert.equal(submit().disabled, false)
+    assert.doesNotMatch(ui.container.textContent!, /参照条件を文章で/)
+    await ui.click("この内容でBotに依頼する")
+    const body = JSON.parse(ui.calls.find(call => call.method === "POST")!.body)
+    assert.equal(mode === "overnight" ? body.overnight_note : body.instruction, prompt)
+    assert.equal(body.reference_document_ids, undefined)
   } finally { await ui.close() }
 })

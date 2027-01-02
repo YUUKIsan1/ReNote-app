@@ -44,6 +44,10 @@ test("idTargetOf picks numeric ids and uuids under /api/v1 only", () => {
   assert.equal(idTargetOf("/api/v1/channels/0000AAAA-0000-4000-8000-000000000001/memos"), "channels/0000aaaa-0000-4000-8000-000000000001");
   assert.equal(idTargetOf("/api/v1/documents"), null);
   assert.equal(idTargetOf("/up"), null);
+  for (const slug of ["ExampleShareToken1234567", "42", "0000aaaa-0000-4000-8000-000000000001"]) {
+    assert.equal(idTargetOf(`/api/v1/public/shares/${slug}`),null);
+    assert.equal(idTargetOf(`/api/v1/public/shares/${slug}/comments`),null);
+  }
 });
 
 test("actor keys are hashed: unverified subjects do not split an IP", async () => {

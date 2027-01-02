@@ -1,5 +1,6 @@
 "use client"
 
+import { usePathname } from "next/navigation"
 import { useEffect, useLayoutEffect, useState } from "react"
 import { isMascotEnabled } from "@/lib/launch-flags"
 import {
@@ -8,6 +9,14 @@ import {
   markAppSplashShown,
   shouldSkipAppSplash,
 } from "@/lib/splash"
+
+// Keep server-rendered reviews readable even if hydration never completes.
+export function StartupSplash() {
+  const pathname = usePathname()
+  const skip = pathname === "/" || pathname.startsWith("/s/")
+  const [skippedAtStartup] = useState(skip)
+  return skippedAtStartup || skip ? null : <AppSplash />
+}
 
 export function AppSplash() {
   const [open, setOpen] = useState(true)

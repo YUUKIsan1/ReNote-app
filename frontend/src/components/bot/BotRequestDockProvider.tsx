@@ -7,11 +7,12 @@ import { usePathname, useSearchParams } from "next/navigation"
 import { Search, UserRound } from "lucide-react"
 import Link, { BotRequestSeparateNavigation } from "./BotRequestLink"
 import { apiFetchForOwner } from "@/lib/api/client"
-import { isBotRequestsUiEnabled } from "@/lib/launch-flags"
+import { isBotRequestsUiEnabled, isPostsEnabled } from "@/lib/launch-flags"
 import { botRequestKeepsTaskOpen, botRequestSourceFromLocation, type BotRequestSource } from "@/lib/bot/request-source"
 import { TaskDetailDialog, useTaskDetailCloseGuard } from "@/components/tasks/TaskDetailDialog"
 import { BotRequestSourceStateContext } from "./BotRequestSourceStateContext"
 import { BotRequestDockContext, type BotRequestSourceReadiness } from "./BotRequestDockContext"
+import type { InstructionReference } from "../../../../shared/bot-references.ts"
 import type { BotRequestPreferences } from "@/lib/bot/conversations"
 import { BotRequestHistoryList } from "./BotRequestHistoryList"
 import { BotRequestComposer } from "./BotRequestPanel"
@@ -42,7 +43,7 @@ export function BotRequestDockProvider({ owner, children }: { owner: string | nu
 function OwnedDock({ owner, sourceReadiness, open, opening, fromTask, dialogId, onClose }: { sourceReadiness: BotRequestSourceReadiness | null; owner: string; open: boolean; opening: number; fromTask: boolean; dialogId: string; onClose: () => void }) {
   const pathname = usePathname()
   const params = useSearchParams()
-  const [draft, setDraft] = useState(() => ({ opening, target: null as BotRequestSource | null, instruction: "", preferences: { mode: "deadline", deadline: "" } as BotRequestPreferences, operationId: crypto.randomUUID() }))
+  const [draft, setDraft] = useState(() => ({ opening, target: null as BotRequestSource | null, instruction: "", references: [] as InstructionReference[], preferences: { mode: "deadline", deadline: "" } as BotRequestPreferences, operationId: crypto.randomUUID() }))
   const agentPickerId = useId()
   const [hasAgentChoices, setHasAgentChoices] = useState(false)
   const [agentPickerOpen, setAgentPickerOpen] = useState(false)
@@ -56,7 +57,7 @@ function OwnedDock({ owner, sourceReadiness, open, opening, fromTask, dialogId, 
   if (draft.opening !== opening) {
     setView("compose")
     setAgentPickerOpen(false)
-    const target = draft.instruction ? draft.target : botRequestSourceFromLocation(pathname, params.toString()) ?? draft.target
+    const target = draft.instruction || draft.references.length ? draft.target : botRequestSourceFromLocation(pathname, params.toString()) ?? draft.target
     setDraft(current => ({ ...current, opening, target }))
     if (target && kind !== target.kind) setKind(target.kind)
   }
@@ -68,11 +69,12 @@ function OwnedDock({ owner, sourceReadiness, open, opening, fromTask, dialogId, 
     const timeout = setTimeout(() => controller.abort(), 15000)
     const timer = setTimeout(() => {
       const search = new URLSearchParams({ limit: "20" })
+      if (kind === "document" && !isPostsEnabled()) search.set("document_kind", "knowledge")
       if (query.trim()) search.set("q", query.trim())
       const path = kind === "task" ? "/api/v1/tasks" : "/api/v1/documents"
-      void apiFetchForOwner<{ tasks?: { id: string; title: string }[]; documents?: { id: string; title: string }[] }>(`${path}?${search}`, owner, { cache: "no-store", signal: controller.signal }).then(result => {
+      void apiFetchForOwner<{ tasks?: { id: string; title: string }[]; documents?: { id: string; title: string; protection_enabled?: boolean; locked?: boolean }[] }>(`${path}?${search}`, owner, { cache: "no-store", signal: controller.signal }).then(result => {
         if (!active) return
-        const rows = kind === "task" ? result.tasks : result.documents
+        const rows = kind === "task" ? result.tasks : result.documents?.filter(doc => !doc.protection_enabled && !doc.locked)
         setPage({ key: searchKey, items: (rows ?? []).map(item => ({ kind, id: item.id, label: item.title || "無題" })), loading: false, error: false })
       }).catch(() => { if (active) setPage({ key: searchKey, items: [], loading: false, error: true }) })
     }, 250)
@@ -88,7 +90,7 @@ function OwnedDock({ owner, sourceReadiness, open, opening, fromTask, dialogId, 
   const sourceState = sourceReadiness && target && sourceReadiness.kind === target.kind && sourceReadiness.id === target.id ? sourceReadiness : { blockedReason: null }
   const loaded = page.key === searchKey
   const items = loaded ? page.items : []
-  const choose = (next: BotRequestSource | null) => { setAgentPickerOpen(false); setDraft(current => ({ ...current, target: next, preferences: { mode: "deadline", deadline: "" }, operationId: crypto.randomUUID() })) }
+  const choose = (next: BotRequestSource | null) => { setAgentPickerOpen(false); setDraft(current => ({ ...current, target: next, references: [], preferences: { mode: "deadline", deadline: "" }, operationId: crypto.randomUUID() })) }
   if (!open) return null
   return <TaskDetailDialog id={dialogId} onClose={onClose} presentation="modal" size="compact" layer="bot" title="Botに依頼" headerAction={hasAgentChoices && view === "compose" && <button type="button" aria-label="担当エージェントを選ぶ" aria-haspopup="listbox" aria-controls={agentPickerId} aria-expanded={agentPickerOpen} disabled={busy} title="担当エージェントを選ぶ" onClick={() => setAgentPickerOpen(value => !value)} className="grid h-11 w-11 place-items-center rounded-full bg-brand text-brand-foreground outline-none hover:bg-brand-hover focus-visible:ring-2 focus-visible:ring-brand/40 disabled:opacity-50"><UserRound aria-hidden className="h-5 w-5" /></button>}>
     <DockCloseGuard busy={busy} />
@@ -123,9 +125,10 @@ function OwnedDock({ owner, sourceReadiness, open, opening, fromTask, dialogId, 
       </fieldset>}
       {target ? <BotRequestComposer active={view === "compose"} agentPicker={{ id: agentPickerId, open: agentPickerOpen, onOpenChange: setAgentPickerOpen, onAvailable: setHasAgentChoices }} showHistory={false} onChangeSource={() => { choose(null); setQuery("") }} onPreviewTitle={verifiedTitle} key={`${target.kind}:${target.id}`} owner={owner} sourceKind={target.kind} sourceId={target.id}
         initialPreferences={draft.preferences} onPreferencesChange={preferences => setDraft(current => ({ ...current, preferences }))}
+        referenceSelection={{ references: draft.references, onChange: references => setDraft(current => ({ ...current, references })) }}
         instruction={draft.instruction} operationId={draft.operationId} onBusyChange={setBusy}
         onInstructionChange={instruction => setDraft(current => ({ ...current, instruction }))} onClose={onClose}
-        onSaved={() => setDraft(current => current.target?.kind === target.kind && current.target.id === target.id && current.operationId === draft.operationId ? { ...current, instruction: "", operationId: crypto.randomUUID() } : current)} />
+        onSaved={() => setDraft(current => current.target?.kind === target.kind && current.target.id === target.id && current.operationId === draft.operationId ? { ...current, instruction: "", references: [], operationId: crypto.randomUUID() } : current)} />
         : <p className="rounded-lg border border-border-default p-4 text-sm leading-6 text-text-secondary">まず依頼するタスクかドキュメントを選んでください。<Link href="/tasks" className="ml-1 inline-flex min-h-11 items-center text-brand underline underline-offset-4">タスク一覧を開く</Link></p>}
       </div>
       {view === "history" && <BotRequestHistoryList key={owner} owner={owner} sourceReadiness={sourceReadiness} onBusyChange={setBusy} />}

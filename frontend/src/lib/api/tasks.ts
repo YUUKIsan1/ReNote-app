@@ -1,9 +1,11 @@
 import { serializeTaskScheduledAt } from "@/lib/tasks/scheduled-at"
 import { PROJECTS_CHANGED_EVENT } from "@/lib/projects/events"
-import { apiFetch, apiFetchForOwner } from "@/lib/api/client"
+import { apiFetch, apiFetchForOwner, ApiException, readFreshBrowserSessionUserId, readPersistedBrowserSessionUserId } from "@/lib/api/client"
 import { createWithOfflineQueue } from "@/lib/pwa/outbox-sync"
 import type { DocumentDetail, DocumentType } from "@/types/document"
-import type { DelegationType, Task, TaskFilters, TaskSection, TaskStatus } from "@/types/task"
+import { queuePatch } from "@/lib/pwa/offline-views"
+import { QueuedOfflineError } from "@/lib/pwa/outbox"
+import type { DelegationType, ProjectStatusOption, Task, TaskFilters, TaskSection, TaskStatus } from "@/types/task"
 
 export const PREVIEW_TASK_LIMIT = 50
 
@@ -64,7 +66,7 @@ async function mutateTask<T>(work: () => Promise<T>): Promise<T> {
 
 export async function fetchTasks(filters: TaskFilters = {}): Promise<Task[]> {
   const query = taskQuery(filters)
-  if (query) {
+  if (query || typeof indexedDB !== "undefined") {
     const data = await apiFetch<{ tasks: Task[] }>(`/api/v1/tasks${query}`, {
       cache: "no-store",
     })
@@ -122,13 +124,24 @@ export interface CreateTaskInput {
   external_url?: string | null
 }
 
-export type UpdateTaskInput = Partial<Omit<CreateTaskInput, "status" | "status_option_id">>
+export type UpdateTaskInput = Partial<Omit<CreateTaskInput, "status" | "status_option_id">> & {
+  expected_project_id?: never
+}
+
+// The project precondition selects the deadline-only PATCH contract.
+type TimelineDeadlineInput = { expected_project_id: string; scheduled_at: string }
+type TimelineDeadline = Pick<Task, "id" | "scheduled_at"> & { project_id: string }
 
 function taskWritePayload<T extends { scheduled_at?: string }>(input: T) {
   return input.scheduled_at === undefined ? input : { ...input, scheduled_at: serializeTaskScheduledAt(input.scheduled_at) }
 }
 
-export async function createTask(input: CreateTaskInput): Promise<Task> {
+export async function createTask(input: CreateTaskInput, expectedOwnerId?: string): Promise<Task> {
+  const checkOwner = async (read: () => Promise<string | null>) => {
+    const owner = await read()
+    if (owner !== expectedOwnerId) throw new ApiException(0, { code: "session_mismatch", message: "アカウントが変わりました。タスクを開き直してください。" })
+    return owner
+  }
   const body = JSON.stringify({ task: taskWritePayload(input) })
   return mutateTask(async () => {
     const data = await createWithOfflineQueue(
@@ -145,17 +158,24 @@ export async function createTask(input: CreateTaskInput): Promise<Task> {
               body,
               headers: { "Idempotency-Key": idempotencyKey },
             }),
+      expectedOwnerId === undefined ? undefined : {
+        readUserId: () => checkOwner(readFreshBrowserSessionUserId),
+        readOfflineUserId: () => checkOwner(readPersistedBrowserSessionUserId),
+      },
     )
     return data.task
   })
 }
 
-export async function updateTask(id: string, input: UpdateTaskInput): Promise<Task> {
+export function updateTask(id: string, input: TimelineDeadlineInput, owner: string): Promise<TimelineDeadline>
+export function updateTask(id: string, input: UpdateTaskInput): Promise<Task>
+export async function updateTask(id: string, input: UpdateTaskInput | TimelineDeadlineInput, owner?: string): Promise<Task | TimelineDeadline> {
   return mutateTask(async () => {
-    const data = await apiFetch<{ task: Task }>(`/api/v1/tasks/${id}`, {
-      method: "PATCH",
-      body: JSON.stringify({ task: taskWritePayload(input) }),
-    })
+    const path = `/api/v1/tasks/${id}`
+    const body = JSON.stringify({ task: taskWritePayload(input) })
+    const data = owner
+      ? await apiFetchForOwner<{ task: TimelineDeadline }>(path, owner, { method: "PATCH", body })
+      : await apiFetch<{ task: Task }>(path, { method: "PATCH", body })
     return data.task
   })
 }
@@ -196,17 +216,24 @@ export async function reviseTask(id: string, revisionNote: string): Promise<Task
   })
 }
 
-export async function transitionTask(id: string, status: TaskStatus, statusOptionId?: string, scheduledAt?: string | null): Promise<Task> {
+export async function transitionTask(id: string, status: TaskStatus, statusOptionId?: string,
+  scheduledAt?: string | null, previous?: Task, option?: ProjectStatusOption): Promise<Task> {
   return mutateTask(async () => {
-    const data = await apiFetch<{ task: Task }>(`/api/v1/tasks/${id}/transition`, {
-      method: "PATCH",
-      body: JSON.stringify({
-        status,
-        ...(statusOptionId ? { status_option_id: statusOptionId } : {}),
-        scheduled_at: scheduledAt,
-      }),
-    })
-    return data.task
+    const path = `/api/v1/tasks/${id}/transition`
+    const body = JSON.stringify({ status, status_option_id: statusOptionId, scheduled_at: scheduledAt })
+    const send = (_key: string, owner: string | null) => owner
+      ? apiFetchForOwner<{ task: Task }>(path, owner, { method: "PATCH", body })
+      : apiFetch<{ task: Task }>(path, { method: "PATCH", body })
+    try {
+      const data = await createWithOfflineQueue({ method: "PATCH", body, path: path }, send, {
+        enqueue: (owner, item) => queuePatch(owner, item, previous),
+      })
+      return data.task
+    } catch (error) {
+      if (!(error instanceof QueuedOfflineError) || !previous) throw error
+      return { ...previous, status, status_option: option ?? null, offline_pending: true,
+        scheduled_at: scheduledAt === undefined ? previous.scheduled_at : scheduledAt }
+    }
   })
 }
 

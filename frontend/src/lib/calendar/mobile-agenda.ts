@@ -1,4 +1,4 @@
-import { addDays, dateFromKey, dayKey, startOfDay } from "./dates.ts"
+import { addDays, dateFromKey, startOfDay } from "./dates.ts"
 import type { CalendarEventItem } from "../../types/calendar.ts"
 
 const DAY_LABEL = new Intl.DateTimeFormat("ja-JP", { month: "long", day: "numeric" })
@@ -31,8 +31,4 @@ export function scheduleHeading(selectedDay: string, todayKey: string) {
 export function journalDayLinkLabel(count: number | null) {
   if (count && count > 0) return `この日のジャーナルを見る · ${count}件 →`
   return "この日のジャーナルを見る →"
-}
-
-export function weekDateKeys(selectedDay: string) {
-  return weekDays(selectedDay).map((date) => dayKey(date))
 }

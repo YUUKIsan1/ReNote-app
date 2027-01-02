@@ -44,10 +44,7 @@ const mocks = {
       if (window.location.search === "?fail") throw Error()
       return { display_name: "サンプル", username: window.location.search ? "" : "sample_note" }
     }`,
-  "@/lib/api/projects": "export const fetchProjects = async () => []",
-  "@/lib/api/tasks": "export const fetchTasks = async () => []",
-  "@/lib/api/memos": "export const fetchMemos = async () => []",
-  "@/lib/api/documents": "export const fetchDocuments = async () => []",
+  "@/lib/api/client": "export const readFreshBrowserSessionUserId = async () => 'sample', apiFetchForOwner = async () => ({ results: [], failed_types: [] })",
 }
 await build({
   absWorkingDir: frontend, outfile, platform: "node", jsx: "automatic", bundle: true,
@@ -87,7 +84,7 @@ async function mount(t, path: string) {
 
 test("利用できる項目だけを表示し、設定とログアウトを下段に置く", () => {
   assert.deepEqual(mobileDrawerSections.map(s => s.items.map(i => "action" in i ? i.action : i.href)), [
-    ["search", "/inbox", "/me", "/posts", "/me/posts", "/memos", "/people"], ["/settings", "logout"],
+    ["search", "/inbox", "/me", "/posts", "/me/posts", "/memos", "/templates", "/people"], ["/settings", "logout"],
   ])
 })
 
@@ -246,7 +243,7 @@ test("既定では投稿の入口のみを取り除き、ほかの項目の順�
   const nav = dialog()!.querySelector("nav")!
   assert.deepEqual(Array.from(nav.querySelectorAll("a, button"), element =>
     element.getAttribute("href") ?? element.textContent), [
-    "全体検索", "/inbox", "/me", "/memos", "/people", "/settings", "ログアウト",
+    "全体検索", "/inbox", "/me", "/memos", "/templates", "/people", "/settings", "ログアウト",
   ])
   assert.equal(nav.querySelector("[aria-current]"), null)
 })

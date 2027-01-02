@@ -1,14 +1,19 @@
 "use client"
 
+import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react"
+import { isPostsEnabled } from "@/lib/launch-flags"
+import { ContentProtection, useProtectionExpiry } from "@/components/security/ContentProtection"
+
 import { ActionLabel } from "@/components/common/ActionFeedback"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { useEffect, useRef, useState } from "react"
 import type { ReactNode } from "react"
 import { DocumentSheetClient } from "@/components/sheets/DocumentSheetClient"
 import { SheetOwner as PrivateOwner } from "@/components/sheets/SheetOwner"
 import { BotRequestPanel } from "@/components/bot/BotRequestPanel"
-import { MarkdownContent } from "@/components/markdown/MarkdownContent"
+import { ReviewMarkdown } from "@/components/documents/review/ReviewMarkdown"
+import { DocumentReviewControls } from "@/components/documents/review/DocumentReviewControls"
+import { canShareForReview } from "@/lib/documents/review-blocks"
 import { useDocumentWikiLinks } from "@/hooks/useDocumentWikiLinks"
 import { useIsOffline } from "@/lib/pwa/online-status"
 import { OFFLINE_ACTION_REASON } from "@/lib/pwa/outbox-status"
@@ -29,8 +34,10 @@ import {
   FilePenLine,
   FileText,
   Globe2,
+  History,
   Loader2,
   Pencil,
+  ShieldCheck,
   Star,
   Tags,
   Trash2,
@@ -47,7 +54,9 @@ import { dropVisitedEntity, recordEntityVisit } from "@/lib/last-visited"
 import { trackProjectRevisited } from "@/lib/product-events"
 import { DocumentRemainingTasksPanel } from "@/components/documents/DocumentRemainingTasksPanel"
 import { SetStyleNoteAction } from "@/components/bot/BotStyleSettings"
+import { DocumentRevisions } from "@/components/documents/DocumentRevisions"
 import { DocumentActionsMenu } from "@/components/documents/DocumentActionsMenu"
+import { DocumentUnavailable, matchesDocumentContext } from "./DocumentContext"
 import { ApiException, readFreshBrowserSessionUserId } from "@/lib/api/client"
 import {
   DOCUMENT_SIDEBAR_STORAGE_EVENT,
@@ -79,16 +88,23 @@ type DocumentPopupControl = {
 type DocumentDetailProps = { documentId: string; projectId?: string; popup?: DocumentPopupControl }
 
 export function DocumentDetailClient(props: DocumentDetailProps) {
-  return <PrivateOwner>{owner => <OwnedDocumentDetail key={`${owner}:${props.documentId}`} {...props} owner={owner} />}</PrivateOwner>
+  const [revision, refresh] = useReducer(n => n + 1, 0)
+  return <PrivateOwner>{owner => <OwnedDocumentDetail key={`${owner}:${props.documentId}:${props.projectId ?? ""}:${revision}`} refresh={refresh} {...props} owner={owner} />}</PrivateOwner>
 }
 
-function OwnedDocumentDetail({ documentId, projectId, owner, popup }: DocumentDetailProps & { owner: string }) {
+function OwnedDocumentDetail({ documentId, projectId, owner, popup, refresh }: DocumentDetailProps & { owner: string; refresh: () => void }) {
+  const protectionAction = useRef<() => void>(null)
   const alive = useRef(true)
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   const router = useRouter()
   const confirmDelete = useConfirmDialog()
-  const [document, setDocument] = useState<DocumentDetail | null>(null)
+  const [loaded, setDocument] = useState<DocumentDetail | null>(null)
+  const document = loaded && matchesDocumentContext(loaded, documentId, projectId) ? loaded : null
+  useProtectionExpiry(document?.unlocked_until, refresh)
+  const [showRevisions, setShowRevisions] = useState(false)
+  const [showReviewShare, setShowReviewShare] = useState(false)
   const [botSection, setBotSection] = useState<"request" | "history">("request")
+  const requestDialogHeight = useRef(0)
   const [markdownExport, setMarkdownExport] = useState<DocumentMarkdownExport | null>(null)
   const [loading, setLoading] = useState(true)
   const [markdownLoading, setMarkdownLoading] = useState(false)
@@ -114,7 +130,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup }: DocumentDe
   const [notionPushResult, setNotionPushResult] = useState<NotionPushResult | null>(null)
 
   const canPushToNotion = Boolean(
-    document?.external_source === "notion" && document.external_id,
+    !document?.protection_enabled && document?.external_source === "notion" && document.external_id,
   )
 
   useEffect(() => {
@@ -142,6 +158,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup }: DocumentDe
     fetchDocument(documentId, owner)
       .then((nextDocument) => {
         if (!active) return
+        if (!matchesDocumentContext(nextDocument, documentId, projectId)) return
         setDocument(nextDocument)
         setError(null)
         if (nextDocument.project?.id) {
@@ -167,7 +184,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup }: DocumentDe
     return () => {
       active = false
     }
-  }, [documentId, owner])
+  }, [documentId, owner, projectId])
 
   useEffect(() => {
     const syncFavorite = () => {
@@ -187,6 +204,24 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup }: DocumentDe
   }, [documentId])
 
   const editing = popup?.editing ?? false
+  function changeBotSection(next: "request" | "history") {
+    if (next === botSection) return
+    if (popup && next === "history") {
+      requestDialogHeight.current = headingRef.current?.closest<HTMLElement>('[role="dialog"]')?.offsetHeight ?? 0
+    }
+    setBotSection(next)
+  }
+
+  // Measure before hiding the document. Long histories still scroll inside the dialog.
+  useLayoutEffect(() => {
+    if (botSection !== "history" || editing || showRevisions || !requestDialogHeight.current) return
+    const dialog = headingRef.current?.closest<HTMLElement>('[role="dialog"]')
+    if (!dialog) return
+    const previousHeight = dialog.style.height
+    dialog.style.height = `${requestDialogHeight.current}px`
+    return () => { dialog.style.height = previousHeight }
+  }, [botSection, editing, showRevisions])
+
   useEffect(() => {
     if (editing) { leftEditor.current = true; return }
     if (!leftEditor.current) return
@@ -195,7 +230,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup }: DocumentDe
     headingRef.current?.scrollIntoView({ block: "nearest" })
   }, [editing])
 
-  useReadingChrome(!popup && Boolean(document) && document?.content_format !== "sheet" && !loading)
+  useReadingChrome(!popup && Boolean(document) && !document?.locked && document?.content_format !== "sheet" && !loading)
 
   // Post の Document（公開面と同じ見た目にする）では Obsidian 記法を解釈しない。
   const wikiLinks = useDocumentWikiLinks(
@@ -208,6 +243,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup }: DocumentDe
   }
 
   const Root = popup ? "div" : "main"
+  if (!document && !error) return <DocumentUnavailable projectId={projectId} onClose={popup?.onClose} />
   if (!document || error) {
     return (
       <Root className={popup ? undefined : "mx-auto w-full max-w-4xl px-6 py-8 md:px-8"}>
@@ -225,36 +261,47 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup }: DocumentDe
     )
   }
 
+  if (document.locked) return <div className="mx-auto max-w-lg px-4 py-6">
+    {!popup && <Link href="/documents" className="text-sm text-text-secondary">← ドキュメント</Link>}
+    <ContentProtection kind="document" id={document.id} owner={owner} enabled lockedTitle={document.title} refresh={refresh} />
+  </div>
+
   if (document.content_format === "sheet") return <DocumentSheetClient documentId={documentId} projectId={projectId} owner={owner} embedded={Boolean(popup)} onClose={popup?.onClose} />
 
   if (popup?.editing) return popup.renderEditor(owner, setDocument)
 
+  if (showRevisions && !document.protection_enabled) return (
+    <DocumentRevisions id={document.id} owner={owner} onBack={() => setShowRevisions(false)} refresh={refresh} />
+  )
+
   const meta = DOCUMENT_TYPE_META[document.document_type]
   const Icon = meta.icon
   const isPostDocument = document.document_kind === "post"
-  const postStatusLabel = !isPostDocument
+  const isPublishedPost = isPostDocument && document.publication_status === "published"
+  const postsEnabled = isPostsEnabled()
+  const showPostActions = postsEnabled && isPostDocument
+  const postStatusLabel = !showPostActions
     ? null
     : document.publication_status === "published"
       ? "公開済み"
       : "下書き"
   const projectContextId = projectId && document.project?.id === projectId ? projectId : null
-  const backHref = isPostDocument
+  const backHref = showPostActions
     ? "/posts/manage"
     : projectContextId
       ? `/documents?project_id=${encodeURIComponent(projectContextId)}`
       : "/documents"
-  const backLabel = isPostDocument ? "投稿" : projectContextId ? "プロジェクトのドキュメント" : "ドキュメント"
-  const editHref = isPostDocument
-    ? `/posts/${document.id}/edit`
+  const backLabel = showPostActions ? "投稿" : projectContextId ? "プロジェクトのドキュメント" : "ドキュメント"
+  const editHref = !document.protection_enabled && isPostDocument
+    ? postsEnabled ? `/posts/${document.id}/edit` : null
     : projectContextId
       ? `/documents/${document.id}/edit?project_id=${encodeURIComponent(projectContextId)}`
       : `/documents/${document.id}/edit`
 
   async function handleDelete() {
     if (!document) return
-    const isPublishedPost = isPostDocument && document.publication_status === "published"
     const confirmed = await confirmDelete({
-      title: isPublishedPost ? "公開済みの投稿を削除しますか？" : "このドキュメントを削除しますか？",
+      title: isPublishedPost && postsEnabled ? "公開済みの投稿を削除しますか？" : "このドキュメントを削除しますか？",
       description: isPublishedPost
         ? "公開ページも削除され、URLから読めなくなります。"
         : "削除したドキュメントは元に戻せません。",
@@ -281,7 +328,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup }: DocumentDe
   }
 
   async function handlePublish() {
-    if (!document || publishing || document.publication_status === "published") return
+    if (!postsEnabled || !document || publishing || document.publication_status === "published") return
     const validationError = publicationValidationError(document)
     if (validationError) {
       setPublishError(validationError)
@@ -337,7 +384,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup }: DocumentDe
   }
 
   async function handlePrepareForPublish() {
-    if (!document || isPostDocument || preparingForPublish) return
+    if (!postsEnabled || !document || isPostDocument || preparingForPublish) return
 
     setPreparingForPublish(true)
     setPublishError(null)
@@ -446,14 +493,13 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup }: DocumentDe
         </Link>}
         <div className="flex min-w-0 flex-col items-start gap-2 sm:items-end">
           <div className="flex w-full flex-wrap items-center justify-end gap-2">
-            <Link
-              className="action-secondary action-compact shrink-0"
-              href={editHref}
-            >
-              <Pencil aria-hidden className="h-4 w-4" />
-              編集
-            </Link>
-            {isPostDocument && document.publication_status !== "published" && (
+            {editHref && (
+              <Link className="action-secondary action-compact shrink-0" href={editHref}>
+                <Pencil aria-hidden className="h-4 w-4" />
+                編集
+              </Link>
+            )}
+            {!document.protection_enabled && showPostActions && document.publication_status !== "published" && (
               <button
                 aria-busy={publishing}
                 className="action-primary shrink-0"
@@ -466,7 +512,24 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup }: DocumentDe
               </button>
             )}
             <DocumentActionsMenu>
-              <SetStyleNoteAction owner={owner} documentId={document.id} className={menuActionClassName} onNotice={setStyleNotice} />
+              {canShareForReview(document) && (
+                <button type="button" className={menuActionClassName} onClick={() => setShowReviewShare(true)}>
+                  <Globe2 aria-hidden className="size-4 shrink-0" />確認用リンクを共有
+                </button>
+              )}
+              {!document.protection_enabled && (
+                <button type="button" className={menuActionClassName} onClick={() => setShowRevisions(true)}>
+                  <History aria-hidden className="size-4 shrink-0" />変更履歴
+                </button>
+              )}
+              {document.publication_status === "published"
+                ? <p className="px-3 py-2 text-xs text-text-muted">公開中のドキュメントは保護できません。</p>
+                : <button type="button" className={menuActionClassName}
+                onClick={() => protectionAction.current?.()}>
+                <ShieldCheck aria-hidden className="size-4 shrink-0" />
+                {document.protection_enabled ? "保護を解除" : "暗号化して保護"}
+              </button>}
+              {!document.protection_enabled && <SetStyleNoteAction owner={owner} documentId={document.id} className={menuActionClassName} onNotice={setStyleNotice} />}
               <button
                 aria-pressed={favorite}
                 className={menuActionClassName}
@@ -476,7 +539,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup }: DocumentDe
                 <Star aria-hidden className={`h-4 w-4 shrink-0 ${favorite ? "fill-current" : ""}`} />
                 {favorite ? "お気に入りを解除" : "お気に入りに追加"}
               </button>
-              {isPostDocument && document.publication_status === "published" && document.slug ? (
+              {showPostActions && document.publication_status === "published" && document.slug ? (
                 <Link
                   className={menuActionClassName}
                   href={"/p/" + document.slug}
@@ -485,7 +548,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup }: DocumentDe
                   <Globe2 aria-hidden className="h-4 w-4 shrink-0" />
                   公開ページを開く
                 </Link>
-              ) : !isPostDocument && (
+              ) : postsEnabled && !document.protection_enabled && !isPostDocument && (
                 <button
                   className={menuActionClassName}
                   disabled={preparingForPublish || isOffline}
@@ -497,7 +560,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup }: DocumentDe
                   投稿を作成
                 </button>
               )}
-              {!isPostDocument && (
+              {postsEnabled && !isPostDocument && (
                 <Link className={menuActionClassName} href="/posts/manage">
                   <FilePenLine aria-hidden className="h-4 w-4 shrink-0" />
                   <span>
@@ -560,7 +623,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup }: DocumentDe
                 <Icon className="h-3.5 w-3.5" />
                 {meta.label}
               </span>
-              {isPostDocument && (
+              {showPostActions && (
                 <span className="rounded-md border border-border-default px-2 py-1 text-[10px] font-semibold text-text-muted">
                   {document.publication_status === "published" ? "公開済み" : "公開前プレビュー"}
                 </span>
@@ -584,14 +647,18 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup }: DocumentDe
               {document.title}
             </h1>
             <p className="mt-3 max-w-2xl text-sm leading-6 text-text-secondary">
-{isPostDocument
+              {showPostActions
                 ? document.publication_status === "published"
                   ? "公開済みの投稿です。編集内容は公開ページにも反映されます。"
                   : "この画面で公開前の本文を確認し、問題なければ「承認して公開」します。"
-                : "保存した内容を、あとで使える正本として確認します。"}
+                : isPublishedPost
+                  ? "このドキュメントは現在公開中です。"
+                  : "保存した内容を、あとで使える正本として確認します。"}
             </p>
           </header>
-          <BotRequestPanel sourceId={document.id} sourceKind="document" section={botSection} onSectionChange={setBotSection} />
+          {document.publication_status !== "published" && <ContentProtection kind="document" id={document.id}
+            owner={owner} menuAction={protectionAction} enabled={document.protection_enabled} refresh={refresh} />}
+          {!document.protection_enabled && <BotRequestPanel sourceId={document.id} sourceKind="document" section={botSection} onSectionChange={changeBotSection} />}
 
           <div hidden={botSection === "history"}>
           {document.slide_url && (
@@ -600,13 +667,17 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup }: DocumentDe
             </div>
           )}
 
+          {canShareForReview(document) && (
+            <DocumentReviewControls id={document.id} owner={owner} markdown={document.body}
+              shareOpen={showReviewShare} onShareClose={() => setShowReviewShare(false)} />
+          )}
           <section className="py-6 md:py-8">
             <div className="hidden items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-text-muted md:flex">
               <FileText className="h-4 w-4" />
               ドキュメント本文
             </div>
             <section aria-label="本文" ref={readingBodyRef}>
-              <MarkdownContent className="md:mt-5" density={PUBLISHED_MARKDOWN_DENSITY} markdown={document.body}
+              <ReviewMarkdown density={PUBLISHED_MARKDOWN_DENSITY} markdown={document.body}
                 obsidian={wikiLinks}
               />
             </section>
@@ -626,7 +697,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup }: DocumentDe
           <ChevronDown aria-hidden className={`h-4 w-4 transition-transform ${relatedOpen ? "rotate-180" : ""}`} />
         </button>
         <aside hidden={botSection === "history"} className={`${relatedOpen ? "mt-4 " : "hidden "}min-w-0 space-y-4 lg:mt-0 lg:block`}>
-          <section className="rounded-md border border-border-default bg-card p-4">
+          <section hidden={isPostDocument && !postsEnabled} className="rounded-md border border-border-default bg-card p-4">
             <p className="text-sm font-semibold text-text-primary">今日出す</p>
             <p className="mt-1 text-xs leading-5 text-text-muted">
               {document.ship_on ? `予定日 ${document.ship_on}` : "未設定（ホームの今日欄には出ません）"}
@@ -653,7 +724,7 @@ function OwnedDocumentDetail({ documentId, projectId, owner, popup }: DocumentDe
               )}
             </div>
           </section>
-          {document.publication_status !== "published" && (
+          {postsEnabled && document.publication_status !== "published" && (
             <section className="rounded-md border border-brand/30 bg-brand-muted/30 p-4">
               <p className="text-sm font-semibold text-text-primary">公開の確認</p>
               <p className="mt-2 text-xs leading-5 text-text-secondary">

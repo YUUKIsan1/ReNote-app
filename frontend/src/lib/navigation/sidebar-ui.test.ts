@@ -64,6 +64,15 @@ function sidebar(path: string) {
   return root.querySelector("aside nav")!
 }
 
+test("ホームとプロジェクトの両方からテンプレートを探せる", () => {
+  for (const path of ["/dashboard", "/projects", "/templates"]) {
+    const link = sidebar(path).querySelector('a[href="/templates"]')
+    assert.ok(link, path)
+    assert.match(link.textContent, /テンプレート/)
+    assert.equal(link.getAttribute("aria-current"), path === "/templates" ? "page" : null)
+  }
+})
+
 test("ホームからジャーナルを開くとダッシュボードから選択が移る", () => {
   const home = sidebar("/dashboard")
   assert.equal(home.querySelector('a[href="/dashboard"]')?.textContent, "ダッシュボード")

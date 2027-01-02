@@ -2187,3 +2187,155 @@ test("calendar sharing requires authentication and handles invite and member ope
   }
   assert.equal(calls.length, 7);
 });
+
+test("journal POST forwards a bounded idempotency key and the input fingerprint", async () => {
+  const path = "/api/v1/journal_entries";
+  const input = { entry_date: "2026-01-07", mode: "inner", body: "sample" };
+  const { requestFingerprint, IDEMPOTENCY_KEY_MAX_LENGTH } = await import("../src/idempotency.ts");
+  const api = createWorker(() => ({
+    async createJournalEntryIdempotent(key, request, payload) {
+      assert.equal(key, "retry");
+      assert.deepEqual(request, { method: "POST", path, fingerprint: requestFingerprint(input) });
+      assert.deepEqual(payload, input);
+      return Response.json({}, { status: 201, headers: { "Idempotent-Replayed": "true" } });
+    },
+  }));
+  const post = async key => api.fetch(new Request("https://worker.example" + path, {
+    method: "POST", headers: { authorization: `Bearer ${await token()}`, "content-type": "application/json", "Idempotency-Key": key },
+    body: JSON.stringify({ journal_entry: input }),
+  }), env);
+  assert.equal((await post("retry")).headers.get("Idempotent-Replayed"), "true");
+  assert.equal((await post("x".repeat(IDEMPOTENCY_KEY_MAX_LENGTH + 1))).status, 400);
+});
+
+test("journal review requires authentication and validates the period before reading", async () => {
+  const worker = createWorker(() => ({ async journalReview({ from, to, period }) { return { journal_review: { from, to, period } }; } }));
+  const url = "https://worker.example/api/v1/journal_review";
+  const headers = { authorization: `Bearer ${await token()}` };
+  assert.equal((await worker.fetch(new Request(url), env)).status, 401);
+  assert.equal((await worker.fetch(new Request(url + "?period=invalid", { headers }), env)).status, 400);
+  const response = await worker.fetch(new Request(url + "?period=month&anchor=2024-02-12", { headers }), env);
+  assert.deepEqual(await response.json(), { journal_review: { period: "month", from: "2024-02-01", to: "2024-02-29" } });
+});
+
+test("global search authenticates before validation and uses the read quota", async () => {
+  const worker = createWorker(() => ({ async search(params) { return params; } }));
+  const url = "https://worker.example/api/v1/search";
+  const headers = { authorization: `Bearer ${await token()}` };
+  assert.equal((await worker.fetch(new Request(url), env)).status, 401);
+  for (const query of ["", "q=%20", "q=" + "語".repeat(101), "q=x&types=other", "q=x&types=", "q=x&limit=0", "q=x&limit=21"]) {
+    assert.equal((await worker.fetch(new Request(url + "?" + query, { headers }), env)).status, 400);
+  }
+  const request = new Request(url + "?q=%20note%20&types=event,journal&limit=20&document_kind=knowledge", { headers });
+  const response = await worker.fetch(request, env);
+  assert.equal(response.headers.get("cache-control"), "private, no-store");
+  assert.deepEqual(await response.json(), { q: "note", types: ["event","journal"], limit: 20, knowledgeOnly: true });
+  const limited = await worker.fetch(request, { ...env, RATE_LIMIT_API: { limit: async () => ({ success: false }) } });
+  assert.equal(limited.status, 429);
+});
+
+test("revision routes require a browser and keep errors and results private", async () => {
+  const { DocumentConflictError, DocumentNotFoundError } = await import("../src/documents.ts");
+  const worker = createWorker(() => ({
+    async getDocumentRevisions(id, revisionId) {
+      if (id === "2") throw new DocumentNotFoundError(id);
+      return revisionId ? { revision: { id: revisionId } } : { revisions: [] };
+    },
+    async restoreDocumentRevision(id, revisionId, expected) {
+      if (expected !== "current") throw new DocumentConflictError();
+      return { document: { id } };
+    },
+  }));
+  const url = "https://worker.example/api/v1/documents/1/revisions";
+  const fetch = (path, jwt, body) => worker.fetch(new Request(path, {
+    method: body ? "POST" : "GET", headers: {authorization: "Bearer " + jwt}, body: body && JSON.stringify(body),
+  }), env);
+  const browser = await token();
+  for (const [suffix, body] of [["",undefined],["/3",undefined],["/3/restore",{expected_updated_at:"current"}]]) {
+    assert.equal((await fetch(url+suffix, await token({client_id:"example"}), body)).status, 401);
+    const response = await fetch(url+suffix, browser, body);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "private, no-store");
+  }
+  assert.equal((await fetch(url.replace("/1/","/2/"), browser)).status, 404);
+  const stale = await fetch(url+"/3/restore", browser, {expected_updated_at:"old"});
+  assert.equal(stale.status, 409);
+  assert.equal(stale.headers.get("cache-control"), "private, no-store");
+});
+
+test("focus completion accepts empty bodies and optional notes and routes timeline actions", async () => {
+  const calls = [];
+  const worker = createWorker(() => ({
+    async transitionFocusSession(id, action, note) { calls.push([id, action, note]); return {}; },
+    async listChannelFocusLogs(slug) { calls.push([slug]); return { data: [] }; },
+    async hideChannelFocusLog(slug, id) { calls.push([slug, id]); },
+  }));
+  const headers = { authorization: `Bearer ${await token()}` };
+  const send = (path, method, body) => worker.fetch(new Request("https://worker.example/api/v1/" + path, { method, headers, body }), env);
+  for (const body of ["", '{"completion_note":"Done"}']) assert.equal((await send("focus_sessions/1/complete", "PATCH", body)).status, 200);
+  assert.equal((await send("focus_sessions/1/complete", "PATCH", "{")).status, 400);
+  assert.equal((await send("channels/room/focus_logs", "GET")).status, 200);
+  assert.equal((await send("channels/room/focus_logs/1", "DELETE")).status, 204);
+  assert.deepEqual(calls, [["1", "complete", undefined], ["1", "complete", "Done"], ["room"], ["room", "1"]]);
+});
+
+test("project timeline authenticates and dispatches only its dedicated GET route", async () => {
+  let calls=0;
+  const timelineWorker=createWorker(async()=>({timeline:async()=>{calls+=1;return {projects:[],tasks:[],truncated:false};}}));
+  const url="https://worker.example/api/v1/projects/timeline";
+  assert.equal((await timelineWorker.fetch(new Request(url),env)).status,401);
+  assert.equal(calls,0);
+  const response=await timelineWorker.fetch(new Request(url,{headers:{authorization:`Bearer ${await token()}`}}),env);
+  assert.equal(response.status,200);
+  assert.deepEqual(await response.json(),{projects:[],tasks:[],truncated:false});
+  for(const method of ["POST","PATCH","DELETE"]) assert.equal((await timelineWorker.fetch(new Request(url,{method,headers:{authorization:`Bearer ${await token()}`}}),env)).status,404);
+  assert.equal(calls,1);
+});
+
+test("bounded mobile reads pass typed scopes, reject invalid cursors, and preserve the weekly range", async () => {
+  const seen = [];
+  const mobile = createWorker(() => ({
+    async tasks(id, params) { seen.push({ id, ...params }); return { tasks: [] }; },
+    async listMemos(params) { seen.push(params); return { memos: [] }; },
+    async listJournalEntries(params) { seen.push(params); return { journal_entry_counts: {} }; },
+  }));
+  const headers = { authorization: `Bearer ${await token()}` };
+  const read = path => mobile.fetch(new Request("https://worker.example/api/v1/" + path, { headers }), env);
+  const timestamp = "2026-12-21T01:02:03.123456Z";
+  const cursor = btoa(JSON.stringify([timestamp, "42"])).replace(/=+$/, "");
+  assert.equal((await read("memos?cursor=bad")).status, 400);
+  assert.equal((await read("projects/1/tasks?scope=next&cursor=" + cursor)).status, 400);
+  assert.equal(seen.length, 0);
+  assert.equal((await read("memos?scope=quick&q=test&limit=90&cursor=" + cursor)).status, 200);
+  assert.deepEqual(seen.pop(), { quick: true, q: "test", limit: 50, cursor: { timestamp, id: "42" } });
+  for (const scope of ["active", "next", "references"]) {
+    assert.equal((await read("projects/1/tasks?limit=20&scope=" + scope)).status, 200);
+    assert.equal(seen.pop().scope, scope);
+  }
+  assert.equal((await read("journal_entries?summary=counts&from=2026-12-27&to=2027-01-02")).status, 200);
+  assert.deepEqual(seen.pop(), { summary: "counts", from: "2026-12-27", to: "2027-01-02" });
+});
+
+test("memo search authenticates before reading private terms and returns owner-scoped pages", async () => {
+  const seen = [];
+  const worker = createWorker(() => ({
+    async listMemos(options) { seen.push(options); return { memos: [] }; },
+  }));
+  const headers = { authorization: `Bearer ${await token()}`, "content-type": "application/json" };
+  const search = (body, auth = headers) => worker.fetch(new Request("https://worker.example/api/v1/memos/search",
+    { method: "POST", headers: auth, body: JSON.stringify(body) }), env);
+  assert.equal((await search({}, {})).status, 401);
+  for (const body of [{}, { q: " " }, { q: 42 }, { q: "x", cursor: "bad" }, { q: "x".repeat(4097) }]) {
+    assert.equal((await search(body)).status, 400);
+  }
+  assert.equal(seen.length, 0);
+  const timestamp = "2026-12-21T01:02:03.123456Z";
+  const cursor = btoa(JSON.stringify([timestamp, "42"])).replace(/=+$/, "");
+  const result = await search({ q: " 非公開語 ", cursor });
+  assert.equal(result.status, 200);
+  assert.match(result.headers.get("cache-control"), /private.*no-store/);
+  assert.deepEqual(seen.pop(), { quick: true, q: "非公開語", limit: 50, cursor: { timestamp, id: "42" } });
+  assert.ok(!(await result.text()).includes("非公開語"));
+  await worker.fetch(new Request("https://worker.example/api/v1/memos", { headers }), env);
+  assert.equal(seen.pop().limit, undefined);
+});

@@ -193,6 +193,40 @@ export async function queryChannel(client: PoolClient, userId: string, slug: str
   return { data: channelPayload(await accessibleChannel(client, userId, slug), userId) };
 }
 
+// Use identical visibility criteria for the timeline and its hide action.
+const VISIBLE_FOCUS_LOG = `f.channel_id = $1::bigint AND f.status = 'completed'
+  AND f.duration_seconds >= f.planned_seconds AND NOT f.channel_log_hidden
+  AND EXISTS (SELECT 1 FROM channels c WHERE c.id = f.channel_id
+    AND (c.user_id = f.user_id OR EXISTS (
+      SELECT 1 FROM channel_memberships cm WHERE cm.channel_id = c.id AND cm.user_id = f.user_id
+    ))
+    AND (c.user_id = $2::bigint OR EXISTS (
+      SELECT 1 FROM channel_memberships viewer WHERE viewer.channel_id = c.id AND viewer.user_id = $2::bigint
+    )))`;
+
+export async function queryChannelFocusLogs(client: PoolClient, userId: string, slug: string) {
+  const channel = await accessibleChannel(client, userId, slug);
+  const result = await client.query(`SELECT f.id, f.intention, f.completion_note, f.duration_seconds,
+    f.planned_seconds, f.ended_at, f.user_id = $2::bigint AS can_delete, u.username, u.display_name,
+    CURRENT_TIMESTAMP AS _read_at
+    FROM focus_sessions f JOIN users u ON u.id = f.user_id
+    WHERE ${VISIBLE_FOCUS_LOG} ORDER BY f.ended_at DESC, f.id DESC LIMIT 50`, [channel.id, userId]);
+  return { data: result.rows.map((row) => ({
+    id: String(row.id), user: { display_name: row.display_name || row.username, initials: person(row).initials },
+    intention: row.intention, completion_note: row.completion_note,
+    duration_seconds: row.duration_seconds, planned_seconds: row.planned_seconds,
+    ended_at: iso(row.ended_at), can_delete: row.can_delete,
+  })) };
+}
+
+export async function hideChannelFocusLog(client: PoolClient, userId: string, slug: string, id: string) {
+  const channel = await accessibleChannel(client, userId, slug);
+  if (!/^\d{1,19}$/.test(id) || BigInt(id) > 9223372036854775807n) throw new ChannelNotFoundError(slug);
+  const result = await client.query(`UPDATE focus_sessions f SET channel_log_hidden = true
+    WHERE f.id = $3::bigint AND f.user_id = $2::bigint AND ${VISIBLE_FOCUS_LOG}`, [channel.id, userId, id]);
+  if (!result.rowCount) throw new ChannelNotFoundError(slug);
+}
+
 export async function queryChannelMemos(
   client: PoolClient, userId: string, slug: string, options: { page: number; perPage: number },
 ) {

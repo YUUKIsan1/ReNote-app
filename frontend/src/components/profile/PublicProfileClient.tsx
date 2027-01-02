@@ -3,6 +3,7 @@
 /* User-provided image URLs can be hosted on any HTTPS domain, so Next Image cannot use a fixed remote allowlist here. */
 /* eslint-disable @next/next/no-img-element */
 
+import { isPostsEnabled } from "@/lib/launch-flags"
 import { LoadingRows } from "@/components/common/LoadingRows"
 import Link from "next/link"
 import { ArrowLeft, ExternalLink, FileText, Presentation } from "lucide-react"
@@ -24,8 +25,14 @@ export function PublicProfileClient({ username }: { username: string }) {
   const [error, setError] = useState<string | null>(null)
   const returnToPeople = searchParams.get("from") === "people"
   const fromMe = searchParams.get("from") === "me"
-  const returnHref = fromMe ? "/me" : returnToPeople ? "/people" : "/posts"
-  const returnLabel = fromMe ? "マイページへ戻る" : returnToPeople ? "Peopleへ戻る" : "公開タイムラインへ戻る"
+  const postsEnabled = isPostsEnabled()
+  const [returnHref, returnLabel] = fromMe
+    ? ["/me", "マイページへ戻る"]
+    : returnToPeople
+      ? ["/people", "Peopleへ戻る"]
+      : postsEnabled
+        ? ["/posts", "公開タイムラインへ戻る"]
+        : ["/", "トップへ戻る"]
 
   useEffect(() => {
     fetchPublicProfile(username)
@@ -120,52 +127,54 @@ export function PublicProfileClient({ username }: { username: string }) {
         </div>
       </section>
 
-      <section className="mt-6">
-        <div className="flex items-baseline justify-between gap-3">
-          <h2 className="text-sm font-semibold text-text-primary">公開した投稿</h2>
-          <span className="text-[11px] text-text-muted">{posts.length}件</span>
-        </div>
-
-        {posts.length === 0 ? (
-          <div className="mt-3 rounded-lg border border-dashed border-border-default px-4 py-8 text-center">
-            <FileText className="mx-auto h-5 w-5 text-text-muted" />
-            <p className="mt-2 text-sm text-text-secondary">公開された投稿はまだありません</p>
+      {postsEnabled && (
+        <section className="mt-6">
+          <div className="flex items-baseline justify-between gap-3">
+            <h2 className="text-sm font-semibold text-text-primary">公開した投稿</h2>
+            <span className="text-[11px] text-text-muted">{posts.length}件</span>
           </div>
-        ) : (
-          <div className="mt-2 divide-y divide-border-default border-t border-border-default">
-            {posts.map((post) => {
-              const isSlide = post.post_format === "slide"
-              const FormatIcon = isSlide ? Presentation : FileText
 
-              return (
-                <article className="py-3.5" key={post.id}>
-                  <div className="flex items-center gap-2 text-xs text-text-muted">
-                    <span className="inline-flex items-center gap-1">
-                      <FormatIcon className="h-3 w-3" />
-                      {isSlide ? "スライド" : "テキスト"}
-                    </span>
-                    <span aria-hidden>·</span>
-                    <time dateTime={post.published_at}>
-                      {dateFormatter.format(new Date(post.published_at))}
-                    </time>
-                  </div>
-                  <h3 className="mt-1 text-base font-semibold leading-snug text-text-primary">
-                    <Link
-                      className="transition-colors hover:text-brand"
-                      href={fromMe ? `/p/${post.slug}?from=me` : "/p/" + post.slug}
-                    >
-                      {post.title}
-                    </Link>
-                  </h3>
-                  {post.excerpt && (
-                    <p className="mt-1 line-clamp-2 text-sm leading-5 text-text-secondary">{post.excerpt}</p>
-                  )}
-                </article>
-              )
-            })}
-          </div>
-        )}
-      </section>
+          {posts.length === 0 ? (
+            <div className="mt-3 rounded-lg border border-dashed border-border-default px-4 py-8 text-center">
+              <FileText className="mx-auto h-5 w-5 text-text-muted" />
+              <p className="mt-2 text-sm text-text-secondary">公開された投稿はまだありません</p>
+            </div>
+          ) : (
+            <div className="mt-2 divide-y divide-border-default border-t border-border-default">
+              {posts.map((post) => {
+                const isSlide = post.post_format === "slide"
+                const FormatIcon = isSlide ? Presentation : FileText
+
+                return (
+                  <article className="py-3.5" key={post.id}>
+                    <div className="flex items-center gap-2 text-xs text-text-muted">
+                      <span className="inline-flex items-center gap-1">
+                        <FormatIcon className="h-3 w-3" />
+                        {isSlide ? "スライド" : "テキスト"}
+                      </span>
+                      <span aria-hidden>·</span>
+                      <time dateTime={post.published_at}>
+                        {dateFormatter.format(new Date(post.published_at))}
+                      </time>
+                    </div>
+                    <h3 className="mt-1 text-base font-semibold leading-snug text-text-primary">
+                      <Link
+                        className="transition-colors hover:text-brand"
+                        href={fromMe ? `/p/${post.slug}?from=me` : "/p/" + post.slug}
+                      >
+                        {post.title}
+                      </Link>
+                    </h3>
+                    {post.excerpt && (
+                      <p className="mt-1 line-clamp-2 text-sm leading-5 text-text-secondary">{post.excerpt}</p>
+                    )}
+                  </article>
+                )
+              })}
+            </div>
+          )}
+        </section>
+      )}
     </div>
   )
 }

@@ -2,12 +2,17 @@
 
 import { SIGN_OUT_REDIRECT_PATH } from "@/lib/auth/sign-out"
 import { readFreshBrowserSessionUserId } from "@/lib/api/client"
-import { clearOutboxForUser } from "@/lib/pwa/outbox"
+import { stopOfflineWrites } from "@/lib/pwa/offline-views"
+import { clearListSnapshots, clearOutboxForUser } from "@/lib/pwa/outbox"
 import { abortOutboxFlush } from "@/lib/pwa/outbox-sync"
 import { createSupabaseBrowserClient } from "@/lib/supabase/client"
 import { clearDeletedProjects } from "@/lib/projects/deleted-projects"
 import { clearCreatedProjects } from "@/lib/projects/created-projects"
 import { clearAllDocumentDrafts } from "@/lib/documents/unsaved-draft"
+import { invalidateTaskCreateDrafts } from "@/lib/tasks/create-draft"
+import { clearSearchHistory } from "@/lib/home/search-history"
+import { observeShareAccount } from "@/lib/share/pending"
+import { clearAppLock } from "@/lib/auth/app-lock/store"
 
 type SignOutOptions = {
   redirectOnFailure?: boolean
@@ -25,13 +30,17 @@ async function clearBrowserSession() {
 // a signed-out device should not keep any app cache regardless.
 async function clearPwaRuntimeCaches(userId: string | null) {
   clearDeletedProjects()
+  clearSearchHistory(userId)
+  clearAppLock(userId)
   clearCreatedProjects()
   for (const name of ["localStorage", "sessionStorage"] as const) {
     try { clearAllDocumentDrafts(window[name]) } catch { /* Storage may be disabled. */ }
   }
   try {
     abortOutboxFlush()
+    stopOfflineWrites()
     if (userId) await clearOutboxForUser(userId)
+    else await clearListSnapshots()
     navigator.serviceWorker?.controller?.postMessage({
       type: "RENOTE_CLEAR_RUNTIME_CACHES",
     })
@@ -70,12 +79,12 @@ export async function signOutAndRedirect(
     }
   } catch (error) {
     if (!redirectOnFailure) throw error
-
-    await clearBrowserSession()
-    await clearPwaRuntimeCaches(userId)
-    window.location.replace(redirectTo)
-    return
   }
+
+  // Publish once on confirmed sign-out or forced recovery, even if this
+  // tab has no draft and other tabs miss the auth event.
+  observeShareAccount(null, true)
+  invalidateTaskCreateDrafts()
 
   // Clear browser-managed session state after the server response has expired
   // the auth cookies. Awaited so the navigation cannot abort the cleanup and

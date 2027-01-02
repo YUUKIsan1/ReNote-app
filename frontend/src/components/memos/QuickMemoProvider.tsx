@@ -4,11 +4,10 @@ import { LoadingRows } from "@/components/common/LoadingRows"
 import { ActionLabel, RetryLabel } from "@/components/common/ActionFeedback"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { ArrowLeft, Search, X } from "lucide-react"
-import { createMemo, deleteMemo, fetchMemos, type MemoRecord } from "@/lib/api/memos"
+import { useMemoPages } from "@/lib/memos/use-memo-pages"
 import { listOutbox, QueuedOfflineError } from "@/lib/pwa/outbox"
 import { OUTBOX_FLUSHED_EVENT } from "@/lib/pwa/outbox-sync"
-import { createSupabaseBrowserClient } from "@/lib/supabase/client"
-import { readFreshBrowserSessionUserId } from "@/lib/api/client"
+import { useSessionOwner } from "@/lib/auth/use-session-owner"
 import { filterQuickMemos, formatMemoTimestamp, groupQuickMemos } from "@/lib/memos/quick-memos"
 import {
   matchesQuickMemoShortcut,
@@ -56,6 +55,7 @@ export function QuickMemoProvider({ children }: { children: ReactNode }) {
   }, [])
   const [dialog, setDialog] = useState<QuickMemoOptions | null>(null)
   const [shortcut, setShortcut] = useState<QuickMemoShortcut>("mod-shift-m")
+  const closeQuickMemo = useCallback(() => setDialog(null), [])
   const openQuickMemo = useCallback((options?: QuickMemoOptions) => {
     const destination = typeof options?.projectId === "string"
       ? { projectId: options.projectId, projectName: options.projectName, ownerId: options.ownerId }
@@ -87,32 +87,34 @@ export function QuickMemoProvider({ children }: { children: ReactNode }) {
   return (
     <QuickMemoContext.Provider value={{ openQuickMemo, projectScope: projects.at(-1)?.scope ?? null, registerProject }}>
       {children}
-      {dialog && <QuickMemoDialog onClose={() => setDialog(null)} projectId={dialog.projectId} projectName={dialog.projectName} ownerId={dialog.ownerId} />}
+      {dialog && <QuickMemoDialog onClose={closeQuickMemo} projectId={dialog.projectId} projectName={dialog.projectName} ownerId={dialog.ownerId} />}
     </QuickMemoContext.Provider>
   )
 }
 
-function QuickMemoDialog({ onClose, projectId, projectName, ownerId }: { onClose: () => void; projectId?: string; projectName?: string; ownerId?: string }) {
+type DialogProps = QuickMemoOptions & { onClose: () => void }
+
+function QuickMemoDialog({ ownerId, onClose, ...props }: DialogProps) {
+  const { owner } = useSessionOwner()
+  const openedBy = useRef(ownerId)
   useEffect(() => {
-    if (!ownerId) return
-    const { data } = createSupabaseBrowserClient().auth.onAuthStateChange((_event, session) => {
-      if (session?.user?.id !== ownerId) onClose()
-    })
-    return () => data.subscription.unsubscribe()
-  }, [ownerId, onClose])
+    if (owner === undefined) return
+    if (!owner || (openedBy.current && openedBy.current !== owner)) onClose()
+    else openedBy.current = owner
+  }, [owner, onClose])
+  if (!owner || (ownerId && ownerId !== owner)) return null
+  return <OwnedQuickMemoDialog key={owner} owner={owner} onClose={onClose} {...props} />
+}
+
+function OwnedQuickMemoDialog({ onClose, projectId, projectName, owner }: DialogProps & { owner: string }) {
   const [text, setText] = useState("")
-  const [query, setQuery] = useState("")
-  const [memos, setMemos] = useState<MemoRecord[]>([])
-  const [loaded, setLoaded] = useState(false)
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const { query, setQuery, setComposing, memos, loading, adding, more, error: loadError, reload: loadMemos, saveQuickMemo, removeMemo, verifyOwner, offline } = useMemoPages(owner)
   const [submitting, setSubmitting] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [queuedNotice, setQueuedNotice] = useState<string | null>(null)
   const [readingId, setReadingId] = useState<string | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [deleting, setDeleting] = useState(false)
-  const mutationGenRef = useRef(0)
-  const fetchSeqRef = useRef(0)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const dialogRef = useRef<HTMLElement>(null)
   const visible = useMemo(() => filterQuickMemos(memos, query), [memos, query])
@@ -120,51 +122,12 @@ function QuickMemoDialog({ onClose, projectId, projectName, ownerId }: { onClose
   const reading = visible.find((memo) => memo.id === readingId) ?? memos.find((memo) => memo.id === readingId) ?? null
   const hasDraft = text.trim().length > 0
 
-  const loadMemos = useCallback(async (): Promise<void> => {
-    setLoaded(false)
-    setLoadError(null)
-    const seq = ++fetchSeqRef.current
-    let baseGen = mutationGenRef.current
-    for (;;) {
-      try {
-        const data = await fetchMemos()
-        if (seq !== fetchSeqRef.current) {
-          // A newer fetch already started (e.g. after an outbox flush). Its
-          // result wins, so this older response must never overwrite it.
-          return
-        }
-        if (mutationGenRef.current !== baseGen) {
-          // A save/delete landed while this response was in flight. Refetch a
-          // consistent view instead of letting the stale list rewind it.
-          baseGen = mutationGenRef.current
-          continue
-        }
-        setMemos(data)
-        setLoadError(null)
-        setLoaded(true)
-        return
-      } catch {
-        if (seq !== fetchSeqRef.current) return
-        console.error("[quick-memo] failed to load")
-        setLoadError("メモを読み込めませんでした")
-        setLoaded(true)
-        return
-      }
-    }
-  }, [])
-
-  useEffect(() => {
-    // Populating the list on mount is intentional async set-state-in-effect.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    void loadMemos()
-  }, [loadMemos])
-
   useEffect(() => {
     const onFlushed = () => {
       void (async () => {
-        const userId = await readFreshBrowserSessionUserId()
-        if (!userId) return
-        const pendingMemos = (await listOutbox(userId)).filter((item) => item.path.includes("/memos"))
+        if (!await verifyOwner()) return
+        const pendingMemos = (await listOutbox(owner)).filter((item) => item.path.includes("/memos"))
+        if (!await verifyOwner()) return
         // Show whatever actually landed on the server; the input text being
         // typed next is untouched either way.
         void loadMemos()
@@ -177,7 +140,7 @@ function QuickMemoDialog({ onClose, projectId, projectName, ownerId }: { onClose
     }
     window.addEventListener(OUTBOX_FLUSHED_EVENT, onFlushed)
     return () => window.removeEventListener(OUTBOX_FLUSHED_EVENT, onFlushed)
-  }, [loadMemos])
+  }, [loadMemos, owner, verifyOwner])
 
   useEffect(() => {
     textareaRef.current?.focus()
@@ -240,13 +203,12 @@ function QuickMemoDialog({ onClose, projectId, projectName, ownerId }: { onClose
     // was in flight belongs to the next memo and must be kept.
     const clearSentText = () => setText((current) => (current.trim() === memoText ? "" : current))
     try {
-      const created = await createMemo({ memo_text: memoText, mode: "quick", ...(projectId ? { project_id: projectId } : {}) }, ownerId)
-      mutationGenRef.current += 1
-      setMemos((current) => [created, ...current])
+      await saveQuickMemo(memoText, projectId)
       clearSentText()
       setQueuedNotice(null)
       textareaRef.current?.focus()
     } catch (error) {
+      if (!await verifyOwner(error)) return
       if (error instanceof QueuedOfflineError) {
         clearSentText()
         setQueuedNotice("オフラインのため送信待ちにしました。オンライン復帰時に送信します")
@@ -265,12 +227,11 @@ function QuickMemoDialog({ onClose, projectId, projectName, ownerId }: { onClose
     setDeleting(true)
     setSaveError(null)
     try {
-      await deleteMemo(reading.id)
-      mutationGenRef.current += 1
-      setMemos((current) => current.filter((memo) => memo.id !== reading.id))
+      await removeMemo(reading.id)
       setConfirmDelete(false)
       setReadingId(null)
-    } catch {
+    } catch (error) {
+      if (!await verifyOwner(error)) return
       console.error("[quick-memo] failed to delete")
       setSaveError("削除できませんでした。ネットワークを確認して、もう一度お試しください。")
     } finally {
@@ -410,15 +371,19 @@ function QuickMemoDialog({ onClose, projectId, projectName, ownerId }: { onClose
                 <Search aria-hidden className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted" />
                 <input
                   className="h-11 w-full rounded-lg border border-border-default bg-primary pl-9 pr-3 md:h-10 text-sm text-text-primary outline-none placeholder:text-text-muted focus:border-brand/60"
+                  maxLength={4096}
+                  onCompositionStart={() => setComposing(true)}
+                  onCompositionEnd={(event) => { setQuery(event.currentTarget.value); setComposing(false) }}
                   onChange={(event) => setQuery(event.target.value)}
                   placeholder="メモを検索"
                   type="search"
                   value={query}
                 />
               </label>
-              {!loaded ? (
+              {offline && <p role="status" className="mt-3 text-xs text-text-secondary">オフラインのため、この端末に保存済みのメモと送信待ちのメモだけを表示しています。</p>}
+              {loading ? (
                 <LoadingRows label="メモを読み込み中…" className="mt-4" />
-              ) : loadError ? (
+              ) : loadError && !more ? (
                 <div className="mt-4 flex flex-wrap items-center gap-3">
                   <p className="text-sm text-status-failed">{loadError}</p>
                   <button
@@ -460,6 +425,12 @@ function QuickMemoDialog({ onClose, projectId, projectName, ownerId }: { onClose
                   ))}
                 </div>
               )}
+              {!loading && more && <div className="mt-4">
+                {loadError && <p role="alert" className="mb-2 text-sm text-status-failed">{loadError}</p>}
+                <button type="button" className="action-secondary w-full" disabled={adding} onClick={more}>
+                  {adding ? "読み込み中…" : loadError ? "もう一度試す" : "さらに読み込む"}
+                </button>
+              </div>}
             </div>
           </div>
         )}

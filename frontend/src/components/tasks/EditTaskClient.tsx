@@ -1,5 +1,6 @@
 "use client"
 
+import { toDateTimeInputValue } from "@/lib/tasks/scheduled-at"
 import { ActionLabel, RetryLabel } from "@/components/common/ActionFeedback"
 import { FormEvent, useEffect, useState } from "react"
 import Link from "next/link"
@@ -21,21 +22,6 @@ const taskTypes: { value: DelegationType; label: string; description: string }[]
   { value: "review", label: "レビュー", description: "観点出しと確認を任せる" },
   { value: "other", label: "その他", description: "短い作業や整理を任せる" },
 ]
-
-function toDateTimeInputValue(iso: string | null | undefined) {
-  if (!iso) return ""
-
-  const date = new Date(iso)
-  if (Number.isNaN(date.getTime())) return ""
-
-  const yyyy = date.getFullYear()
-  const mm = String(date.getMonth() + 1).padStart(2, "0")
-  const dd = String(date.getDate()).padStart(2, "0")
-  const hh = String(date.getHours()).padStart(2, "0")
-  const mi = String(date.getMinutes()).padStart(2, "0")
-
-  return `${yyyy}-${mm}-${dd}T${hh}:${mi}`
-}
 
 function safeTaskReturnPath(value: string | null): string | null {
   if (!value) return null

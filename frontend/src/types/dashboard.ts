@@ -15,6 +15,10 @@ export interface DashboardTask {
 }
 
 export interface DashboardMemo {
+  protection_enabled?: boolean
+  locked?: boolean
+  unlocked_until?: number
+  protection_label?: string
   id: string
   memo_text: string
   status: "pending" | "suggested" | "accepted" | "dismissed" | "stored"

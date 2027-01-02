@@ -124,26 +124,26 @@ test("list defaults and legacy view=list show exact progress, deadlines only whe
   assert.equal(f.state.calls.length, 1, "switching query views must not fetch every Project separately")
 })
 
-test("board has only active/completed columns, correct counts, same data and no extra requests", async t => {
+test("legacy board URLs show the list, keeping counts and the timeline link without an extra request", async t => {
   const f = await fixture(t, s => { s.params = new URLSearchParams("view=board") })
-  const board = f.container.querySelector('[aria-label="プロジェクトボード"]')
-  assert.ok(board)
-  assert.deepEqual([...board.querySelectorAll("section > h2")].map(e => e.textContent), ["進行中2", "完了1"])
-  assert.equal(board.querySelectorAll('[role="progressbar"]').length, 3)
-  assert.doesNotMatch(f.container.textContent, /未着手|バックログ|レビュー中|PRO|ベロシティ|ワークスペース/)
-  assert.equal(f.container.querySelector('nav a[aria-current="page"]').textContent, "ボード")
-  await f.click('nav a[href="/projects?view=list"]')
+  assert.deepEqual([...f.container.querySelectorAll('nav a')].map(a => a.textContent), ["リスト", "タイムライン"])
+  assert.equal(f.container.querySelector('nav a[aria-current="page"]').textContent, "リスト")
   assert.equal(f.container.querySelector('[aria-label="プロジェクトボード"]'), null)
+  assert.equal(f.container.querySelectorAll('[aria-label="プロジェクト一覧"] [role="progressbar"]').length, 3)
+  assert.ok(f.container.querySelector('button[aria-label="進行中 2件"]'))
+  assert.ok(f.container.querySelector('button[aria-label="完了 1件"]'))
+  assert.doesNotMatch(f.container.textContent, /未着手|バックログ|レビュー中|PRO|ベロシティ|ワークスペース/)
+  await f.click('nav a[href="/projects?view=list"]')
   assert.equal(f.state.calls.length, 1)
 })
 
-test("filters use overview completion, keep counts and persist through view switches", async t => {
+test("list filters use overview completion and keep counts", async t => {
   const f = await fixture(t)
   await f.click('button[aria-label="完了 1件"]')
   assert.equal(f.container.querySelectorAll('a[href*="view=overview"]').length, 1)
   assert.ok(f.container.querySelector('a[href="/projects/42?view=overview"]'))
-  await f.click('nav a[href="/projects?view=board"]')
-  assert.deepEqual([...f.container.querySelectorAll("section > h2")].map(e => e.textContent), ["進行中0", "完了1"])
+  await f.click('nav a[href="/projects?view=list"]')
+  assert.equal(f.container.querySelector('button[aria-pressed="true"]').getAttribute("aria-label"), "完了 1件")
   await f.click('button[aria-label="進行中 2件"]')
   assert.equal(f.container.querySelectorAll('a[href*="view=overview"]').length, 2)
   assert.equal(f.container.querySelector('button[aria-pressed="true"]').getAttribute("aria-label"), "進行中 2件")
@@ -182,13 +182,14 @@ test("new creation retains view=create, input after failure, prevents double sub
   assert.equal(JSON.parse(writes.at(-1).init.body).project.outcome, "")
 })
 
-test("empty list preserves create and view/filter controls; an empty board still has two zero-count columns", async t => {
+test("empty list preserves create, timeline and zero-count filters", async t => {
   const f = await fixture(t, s => { s.projects = [] })
   assert.ok(f.container.querySelector('[aria-label="0件"]'))
   assert.match(f.container.textContent, /プロジェクトはまだありません/)
   assert.ok(f.container.querySelector('a[href="/projects?view=create"]'))
-  await f.click('nav a[href="/projects?view=board"]')
-  assert.deepEqual([...f.container.querySelectorAll("section > h2")].map(e => e.textContent), ["進行中0", "完了0"])
+  assert.ok(f.container.querySelector('nav a[href="/projects?view=timeline"]'))
+  assert.ok(f.container.querySelector('button[aria-label="進行中 0件"]'))
+  assert.ok(f.container.querySelector('button[aria-label="完了 0件"]'))
 })
 
 test("fetch failure stays distinct from empty, does not render raw error, and retry restores the list", async t => {
@@ -200,7 +201,7 @@ test("fetch failure stays distinct from empty, does not render raw error, and re
   assert.equal(f.container.querySelectorAll('a[href*="view=overview"]').length, 3)
 })
 
-test("missing aggregates keep name cards, create/detail links and both views usable without invented status", async t => {
+test("missing aggregates keep name cards and create/detail links without invented status", async t => {
   const f = await fixture(t, s => { s.projects = [{ id: "41", name: "旧レスポンス" }] })
   assert.match(f.container.textContent, /「進行中」「完了」の件数には含めていません/)
   assert.ok(f.container.querySelector('a[href="/projects/41?view=overview"]'))
@@ -209,16 +210,12 @@ test("missing aggregates keep name cards, create/detail links and both views usa
   assert.doesNotMatch(f.container.textContent, /NaN|プロジェクトを読み込めませんでした/)
   assert.ok(f.container.querySelector('button[aria-label="進行中 0件"]'))
   assert.ok(f.container.querySelector('button[aria-label="完了 0件"]'))
-  await f.navigate("/projects?view=board")
-  assert.match(f.container.textContent, /「進行中」「完了」の件数には含めていません/)
-  assert.ok(f.container.querySelector('a[href="/projects/41?view=overview"]'))
-  assert.deepEqual([...f.container.querySelectorAll("section > h2")].map(e => e.textContent), ["進行中0", "完了0"])
-  assert.equal(f.container.querySelector('[aria-label="プロジェクトボード"] a[href*="view=overview"]'), null)
+  assert.ok(f.container.querySelector('nav a[href="/projects?view=timeline"]'))
   await f.click('a[href="/projects?view=create"]')
   assert.match(f.container.querySelector("h1").textContent, /プロジェクトを作成/)
 })
 
-test("one invalid Project does not hide valid Projects; only classified Projects count in status filters and columns", async t => {
+test("one invalid Project does not hide valid Projects; only classified Projects count in status filters", async t => {
   const f = await fixture(t, s => { s.projects.push(sample("44", "不正な集計", 1, 2, "2026-11-23T03:00:00Z")) })
   assert.equal(f.container.querySelectorAll('a[href*="view=overview"]').length, 4)
   const unknown = f.container.querySelector('a[href="/projects/44?view=overview"]')
@@ -232,8 +229,7 @@ test("one invalid Project does not hide valid Projects; only classified Projects
   await f.click('button[aria-label="進行中 2件"]')
   assert.equal(f.container.querySelector('a[href="/projects/44?view=overview"]'), null)
   await f.click('button[aria-label="すべて 4件"]')
-  await f.navigate("/projects?view=board")
-  assert.deepEqual([...f.container.querySelectorAll("section > h2")].map(e => e.textContent), ["進行中2", "完了1"])
+  assert.equal(f.container.querySelectorAll('a[href*="view=overview"]').length, 4)
   assert.ok(f.container.querySelector('a[href="/projects/44?view=overview"]'))
 })
 
@@ -251,7 +247,7 @@ test("valid to legacy to valid responses model a Worker rollback and recovery wi
   assert.ok(f.container.querySelector('button[aria-label="完了 1件"]'))
 })
 
-test("explicit completed_at controls list filters and board independently of Task progress", async t => {
+test("explicit completed_at controls list filters independently of Task progress", async t => {
   const f = await fixture(t, s => { s.projects = [
     { ...sample("41", "Task全完了だが継続", 2, 2), completed_at: null },
     { ...sample("42", "明示的に閉じたProject", 5, 1), completed_at: "2026-11-22T10:00:00Z" },
@@ -262,8 +258,7 @@ test("explicit completed_at controls list filters and board independently of Tas
   assert.match(f.container.querySelector('a[href="/projects/42?view=overview"]').textContent, /1\/5 完了/)
   assert.ok(f.container.querySelector('a[href="/projects/43?view=overview"] h3').classList.contains("line-through"))
   assert.equal(f.container.querySelector('a[href="/projects/43?view=overview"] [role="progressbar"]'), null)
-  await f.navigate("/projects?view=board")
-  assert.deepEqual([...f.container.querySelectorAll("section > h2")].map(e => e.textContent), ["進行中1", "完了2"])
+  assert.ok(f.container.querySelector('button[aria-label="進行中 1件"]'))
   await f.click('button[aria-label="完了 2件"]')
   assert.equal(f.container.querySelectorAll('a[href*="view=overview"]').length, 2)
 })
@@ -303,3 +298,12 @@ for (const view of ["list", "board"]) {
     assert.equal(f.state.projects.length, 3, "古いAPI応答は削除前の3件のまま")
   })
 }
+
+test("populated and empty project lists omit deleted-project template controls and requests", async t => {
+  for (const projects of [samples(), []]) {
+    const f = await fixture(t, state => { state.projects = projects })
+    assert.ok(f.container.querySelector(`[aria-label="${projects.length}件"]`))
+    assert.doesNotMatch(f.container.textContent, /削除した(?:Project|プロジェクト)のテンプレート/)
+    assert.deepEqual(f.state.calls.map(call => call.path), ["/api/v1/projects"])
+  }
+})

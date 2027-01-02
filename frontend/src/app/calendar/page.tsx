@@ -16,12 +16,13 @@ export default async function CalendarPage({
 
   return (
     <div className="space-y-4">
-      <CalendarClient initialDate={date} projectId={projectId} />
-      {!projectId && (
-        <div className="mx-auto w-full max-w-[1120px] px-5 pb-8 md:px-8">
-          <GoogleCalendarCalendarStatus notice={notice} />
-        </div>
-      )}
+      <CalendarClient key={date} initialDate={date} projectId={projectId}>
+        {!projectId && (
+          <div className="mx-auto w-full max-w-[1120px] px-5 pb-8 md:px-8">
+            <GoogleCalendarCalendarStatus notice={notice} />
+          </div>
+        )}
+      </CalendarClient>
     </div>
   )
 }

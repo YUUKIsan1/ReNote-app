@@ -30,12 +30,13 @@ async function assertAccessibleMemo(client: PoolClient, userId: string, memoId: 
 }
 
 export async function addMemoChannels(client: PoolClient, userId: string, memoId: string, channelIds: string[]) {
-  const owned = await client.query(`SELECT id FROM memos WHERE id = $1::bigint AND user_id = $2::bigint AND ${nonCalendarMemoSql("memos")} LIMIT 1`, [memoId, userId]);
+  const owned = await client.query(`SELECT id FROM memos WHERE id = $1::bigint AND user_id = $2::bigint AND NOT protection_enabled AND ${nonCalendarMemoSql("memos")} LIMIT 1`, [memoId, userId]);
   if (!owned.rows[0]) throw new MemoCollaborationNotFoundError();
   if (channelIds.length === 0) return { data: [] };
   const result = await client.query(`INSERT INTO memo_channels (memo_id, channel_id, source, created_at, updated_at)
     SELECT $1::bigint, c.id, 'user', NOW(), NOW() FROM channels c
-    WHERE c.id = ANY($3::bigint[]) AND (c.user_id = $2::bigint OR EXISTS (
+    WHERE EXISTS (SELECT 1 FROM memos m WHERE m.id=$1 AND m.user_id=$2 AND NOT m.protection_enabled FOR UPDATE)
+      AND c.id = ANY($3::bigint[]) AND (c.user_id = $2::bigint OR EXISTS (
       SELECT 1 FROM channel_memberships cm WHERE cm.channel_id = c.id AND cm.user_id = $2::bigint
     ))
     ON CONFLICT (memo_id, channel_id) DO UPDATE SET

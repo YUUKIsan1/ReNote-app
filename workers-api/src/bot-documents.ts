@@ -1,3 +1,4 @@
+import { botVisibility } from "./bot-visibility.ts";
 import { z } from "zod";
 import type { PoolClient } from "pg";
 import type { BotSession } from "./types.ts";
@@ -34,8 +35,9 @@ function requireRead(session: BotSession) {
 }
 export async function queryBotDocuments(client: Client, session: BotSession, input: DocumentListInput, afterId: string | null = null) {
   requireRead(session);
+  const visible = await botVisibility(client);
   const result = await client.query(
-    `SELECT ${SUMMARY} FROM documents d WHERE ${OWNED}
+    `SELECT ${SUMMARY} FROM documents d WHERE ${OWNED} AND ${visible.document("d")}
       AND ($2::bigint IS NULL OR d.project_id=$2::bigint) AND d.publication_status=$3
       AND ($4::bigint IS NULL OR d.id<$4::bigint) ORDER BY d.id DESC LIMIT $5::int`,
     [session.userId, input.project_id ?? null, input.status, afterId, input.limit + 1],
@@ -46,10 +48,11 @@ export async function queryBotDocuments(client: Client, session: BotSession, inp
 }
 export async function queryBotDocument(client: Client, session: BotSession, input: z.infer<typeof documentGetSchema>, includeSheet = false) {
   requireRead(session);
+  const visible = await botVisibility(client);
   const result = await client.query(
     `SELECT ${SUMMARY}, octet_length(coalesce(d.excerpt,'')) AS body_bytes,
       CASE WHEN octet_length(coalesce(d.excerpt,''))<=65536 THEN coalesce(d.excerpt,'') END AS body
-     FROM documents d WHERE ${OWNED} AND d.id=$2::bigint`,
+     FROM documents d WHERE ${OWNED} AND ${visible.document("d")} AND d.id=$2::bigint`,
     [session.userId, input.id],
   );
   const row = result.rows[0];

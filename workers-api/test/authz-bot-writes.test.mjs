@@ -36,7 +36,7 @@ const setup = `DO $$ DECLARE r text; BEGIN FOREACH r IN ARRAY ARRAY[${roles.map(
   IF to_regrole(r) IS NULL THEN EXECUTE format('CREATE ROLE %I NOLOGIN NOSUPERUSER NOBYPASSRLS',r); END IF; END LOOP; END $$;
   GRANT USAGE ON SCHEMA public TO ${roles.join(",")};
   GRANT SELECT ON users,withdrawn_users,withdrawal_storage_cleanups,projects,tasks,documents,project_status_options,task_status_events TO renote_workers_writer,renote_prod_workers_writer;
-  GRANT INSERT(user_id,project_id,title,excerpt,document_type,document_kind,post_format,publication_status,generated_at,created_at,updated_at) ON documents TO renote_workers_writer,renote_prod_workers_writer;
+  GRANT INSERT(user_id,project_id,title,excerpt,source_task_id,document_type,document_kind,post_format,publication_status,generated_at,created_at,updated_at) ON documents TO renote_workers_writer,renote_prod_workers_writer;
   GRANT UPDATE(name) ON projects TO renote_workers_writer,renote_prod_workers_writer;
   GRANT UPDATE(title) ON documents TO renote_workers_writer,renote_prod_workers_writer;
   GRANT UPDATE(status,updated_at,project_status_option_id) ON tasks TO renote_workers_writer,renote_prod_workers_writer;

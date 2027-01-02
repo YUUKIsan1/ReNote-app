@@ -47,10 +47,11 @@ export async function readTextBody(request: Request, maxBytes: number): Promise<
   return chunks.join("");
 }
 
-export async function readJsonBody(request: Request, maxBytes: number): Promise<unknown> {
+export async function readJsonBody(request: Request, maxBytes: number, allowEmpty = false): Promise<unknown> {
   try {
     const text = await readTextBody(request, maxBytes);
     if (text instanceof Response) return text;
+    if (allowEmpty && !text.trim()) return {};
     return JSON.parse(text);
   } catch {
     return errorResponse("bad_request", "Invalid JSON", 400);

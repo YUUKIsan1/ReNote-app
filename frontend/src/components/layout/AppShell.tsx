@@ -4,6 +4,7 @@
 import "@/lib/navigation/history-guard"
 
 import { Suspense, useEffect, useState } from "react"
+import { flushSync } from "react-dom"
 import dynamic from "next/dynamic"
 import { usePathname } from "next/navigation"
 import { MobileHeader, MobileNavigation } from "@/components/layout/MobileAppChrome"
@@ -15,8 +16,11 @@ import { OnboardingGate } from "@/components/onboarding/OnboardingGate"
 import { NotificationsProvider } from "@/lib/notifications-context"
 import { GuestGateProvider } from "@/lib/auth/guest-gate"
 import { TaskCreateDock } from "@/components/tasks/TaskCreateDock"
+import { watchTaskDraftExpiry, reconcileTaskCreateDraft } from "@/lib/tasks/create-draft"
 import { isPublicReaderPath } from "@/lib/auth/redirects"
+import { hasSupabasePublicEnv } from "@/lib/supabase/env"
 import { createSupabaseBrowserClient } from "@/lib/supabase/client"
+import { FocusNavigationContext } from "@/lib/channels/focus-navigation"
 import { useIsDesktop } from "@/lib/use-is-desktop"
 import { useMobileKeyboardOpen } from "@/lib/navigation/mobile-keyboard"
 import { JournalReminderProvider } from "@/components/journal/JournalReminderProvider"
@@ -33,51 +37,109 @@ const QUICK_MEMO_HIDDEN_PATHS = ["/calendar", "/journal"]
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname()
+  const isShelllessPage = isShelllessPath(pathname)
+  // Never reuse a private session snapshot after visiting a login or public page.
+  return (
+    <AppFrame key={isShelllessPage ? "public" : "app"} pathname={pathname} isShelllessPage={isShelllessPage}>
+      {children}
+    </AppFrame>
+  )
+}
+
+function AppFrame({ children, pathname, isShelllessPage }: {
+  children: React.ReactNode
+  pathname: string
+  isShelllessPage: boolean
+}) {
   const isDesktop = useIsDesktop()
   const keyboardOpen = useMobileKeyboardOpen()
   const [hasSession, setHasSession] = useState<boolean | null>(null)
   const [sessionUserId, setSessionUserId] = useState<string | null>(null)
 
-  const isShelllessPage = isShelllessPath(pathname)
+  const [draftSuspended, setDraftSuspended] = useState(false)
+  const draftOwner = draftSuspended ? null : sessionUserId
+
+  // Drop private page state on account switches, without remounting on the first session read.
+  const [accountRevision, setAccountRevision] = useState(0)
   const isReaderPage = isPublicReaderPath(pathname)
+  const [focusActive, setFocusActive] = useState(false)
+  const isFocusPage = /^\/channels\/[^/]+\/focus\/?$/.test(pathname)
+  const hideNavigation = isFocusPage && focusActive
   const showCreateFab =
     !QUICK_MEMO_HIDDEN_PATHS.some((path) => pathname === path || pathname.startsWith(`${path}/`)) &&
-    !/^\/channels\/[^/]+\/focus\/?$/.test(pathname)
+    !isFocusPage
 
   useEffect(() => {
-    if (isShelllessPage) return
-
+    if (isShelllessPage) {
+      const expiry = watchTaskDraftExpiry()
+      if (!expiry.hasDraft || !hasSupabasePublicEnv()) return expiry.stop
+      try {
+        const { data } = createSupabaseBrowserClient().auth.onAuthStateChange((event, session) => {
+          if (event === "SIGNED_OUT" || session) reconcileTaskCreateDraft(session?.user.id ?? null)
+        })
+        return () => {
+          expiry.stop()
+          data.subscription.unsubscribe()
+        }
+      } catch {
+        // Optional auth must not replace a public article with an error.
+        return expiry.stop
+      }
+    }
     let active = true
     const supabase = createSupabaseBrowserClient()
 
-    function updateSession(session: Awaited<ReturnType<typeof supabase.auth.getSession>>["data"]["session"]) {
+    let revision = 0
+    let displayed: string | null | undefined
+    function updateSession(session: Awaited<ReturnType<typeof supabase.auth.getSession>>["data"]["session"], signedOut = false) {
       if (!active) return
+      revision++
+      const next = session?.user.id ?? null
+      if (signedOut || (next && displayed !== next)) reconcileTaskCreateDraft(next)
+      if (displayed !== undefined && displayed !== next) setAccountRevision(n => n + 1)
+      displayed = next
       setHasSession(Boolean(session))
-      setSessionUserId(session?.user.id ?? null)
+      setSessionUserId(next)
+      setDraftSuspended(false)
     }
 
-    supabase.auth
-      .getSession()
-      .then(({ data }) => {
-        updateSession(data.session)
+    function readSession() {
+      const request = ++revision
+      supabase.auth.getSession().then(({ data }) => {
+        if (request === revision) updateSession(data.session)
+      }).catch(() => {
+        if (request === revision) updateSession(null)
       })
-      .catch(() => {
-        updateSession(null)
-      })
+    }
 
-    const { data: authListener } = supabase.auth.onAuthStateChange((_event, session) => {
-      updateSession(session)
+    // A frozen page can miss account changes. Remove the draft surfaces
+    // before the browser takes its snapshot, then recheck on restoration.
+    function suspend(event: PageTransitionEvent) {
+      if (!event.persisted) return
+      revision++
+      flushSync(() => setDraftSuspended(true))
+    }
+    const expiry = watchTaskDraftExpiry(() => {
+      flushSync(() => setDraftSuspended(true))
+      readSession()
+    })
+    window.addEventListener("pagehide", suspend)
+    readSession()
+    const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
+      updateSession(session, event === "SIGNED_OUT")
     })
 
     return () => {
       active = false
+      expiry.stop()
+      window.removeEventListener("pagehide", suspend)
       authListener.subscription.unsubscribe()
     }
   }, [isShelllessPage])
 
   // A streaming fallback would send HTTP 200 before the event lookup can
   // return notFound(). Keep the loading skeleton for all other routes.
-  const content = pathname.startsWith("/e/") ? children : (
+  const content = pathname.startsWith("/t/") || pathname.startsWith("/e/") || pathname.startsWith("/s/") ? children : (
     <Suspense fallback={<RouteLoadingSkeleton />}>{children}</Suspense>
   )
   if (isShelllessPage) {
@@ -89,7 +151,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const isGuest = hasSession === false || (isReaderPage && hasSession === null)
 
   return (
-    <GuestGateProvider isGuest={isGuest}>
+    <GuestGateProvider key={accountRevision} isGuest={isGuest} sessionUserId={draftOwner}>
       <QuickMemoProvider>
         <OnboardingGate enabled={!isGuest}>
           <NotificationsProvider>
@@ -97,12 +159,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <BotRequestDockProvider owner={isGuest ? null : sessionUserId}>
               <TaskPopupProvider>
               <div data-keyboard-open={keyboardOpen || undefined} className="app-japanese-copy flex h-dvh max-h-dvh min-h-0 w-screen max-w-screen flex-col overflow-hidden bg-primary text-text-primary">
-              <TopBar />
-              {!isDesktop && <MobileHeader key={sessionUserId} />}
+              {!hideNavigation && <TopBar />}
+              {!hideNavigation && !isDesktop && <MobileHeader key={sessionUserId} />}
               {/* ヘッダーの下に流し込む（ヘッダーや safe-area を隠さない）。 */}
-              <OutboxStatusBar placement="inline" />
+              {!hideNavigation && <OutboxStatusBar placement="inline" />}
               <div className="flex min-h-0 flex-1 overflow-hidden">
-                {!isGuest ? (
+                {!isGuest && !hideNavigation ? (
                   <div
                     className={`relative hidden h-full min-h-0 shrink-0 md:block ${
                       isDesktop ? "" : "w-[252px]"
@@ -120,17 +182,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 <main
                   data-app-scroll
                   className={`app-canvas-grid relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain bg-primary md:pb-0 ${
-                    isGuest ? "pb-0" : "pb-[calc(4.5rem+env(safe-area-inset-bottom))]"
+                    isGuest || hideNavigation ? "pb-0" : "pb-[calc(4.5rem+env(safe-area-inset-bottom))]"
                   }`}
                 >
                   <div
                     aria-hidden
                     className="pointer-events-none fixed inset-x-0 top-14 h-64 bg-[radial-gradient(circle_at_70%_0%,rgba(130,213,170,0.07),transparent_48%)] md:top-[3.75rem]"
                   />
-                  {content}
+                  <FocusNavigationContext.Provider value={setFocusActive}>{content}</FocusNavigationContext.Provider>
                 </main>
               </div>
-              {!isGuest ? (
+              {!isGuest && !hideNavigation ? (
                 <>
                   <Suspense fallback={null}>
                     <MobileNavigation />
@@ -138,7 +200,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   <Suspense fallback={null}>
                     {pathname !== "/calendar" && <CreateFab allowCreateActions={showCreateFab} />}
                   </Suspense>
-                  <TaskCreateDock />
+                  {draftOwner && <TaskCreateDock key={draftOwner} owner={draftOwner} />}
                 </>
               ) : null}
               </div>

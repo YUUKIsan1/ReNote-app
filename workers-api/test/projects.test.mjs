@@ -161,10 +161,12 @@ test("inbox groups tasks, binds current-user production, and omits status events
   assert.match(client.calls[1].text, /ORDER BY t\.board_position ASC, t\.created_at DESC/);
   assert.doesNotMatch(client.calls.map((call) => call.text).join("\n"), /task_status_events/);
   assert.deepEqual(client.calls[2].values, ["7", "1"]);
-  assert.match(client.calls[2].text, /documents\.user_id = \$1/);
-  assert.match(client.calls[2].text, /documents\.publication_status = 'published'/);
-  assert.match(client.calls[2].text, /documents\.document_kind = 'post'/);
-  assert.match(client.calls[2].text, /tasks\.status IN \('waiting_approval', 'revising'\)/);
+  assert.match(client.calls[2].text, /FROM documents d LEFT JOIN tasks t ON t\.id = d\.source_task_id AND t\.user_id = d\.user_id/);
+  assert.match(client.calls[2].text, /t\.project_id IS NOT DISTINCT FROM d\.project_id/);
+  assert.match(client.calls[2].text, /WHERE d\.user_id = \$1 AND d\.project_id = \$2/);
+  assert.match(client.calls[2].text, /d\.publication_status = 'published'/);
+  assert.match(client.calls[2].text, /d\.document_kind = 'post'/);
+  assert.match(client.calls[2].text, /t\.status IN \('waiting_approval', 'revising'\)/);
   assert.deepEqual(Object.keys(payload.project), [
     "id", "name", "outcome", "board_settings", "role", "can_manage_invite", "status_options",
   ]);
@@ -266,4 +268,45 @@ test("pre-SQL Project list/show omit completed_at instead of inventing null", as
   const reader = new PostgresProjectReader(client, "7");
   assert.equal(Object.hasOwn((await reader.list({})).projects[0], "completed_at"), false);
   assert.equal(Object.hasOwn((await reader.show("1")).project, "completed_at"), false);
+});
+
+const timelineTask = (id) => ({ id, project_id: 1, title: "Protected task", status: "pending", scheduled_at: new Date("2026-12-28T16:45:00Z"), approved_at: null, option_id: null, description: "body-marker", source_memo_text: "memo-marker" });
+test("timeline returns explicit minimal fields and scopes both queries to owner or membership", async () => {
+  const client = clientWith([[{ ...project, has_completed_at: true }],[timelineTask(12)]]);
+  const payload = await new PostgresProjectReader(client,"7").timeline();
+  assert.deepEqual(payload.projects,[{id:"1",name:"Project",role:"editor",completed_at:null,total_task_count:6,completed_task_count:2}]);
+  assert.deepEqual(payload.tasks,[{id:"12",project_id:"1",title:"Protected task",status:"pending",status_option:null,scheduled_at:"2026-12-28T16:45:00.000Z",approved_at:null}]);
+  assert.equal(payload.truncated,false);
+  for(const call of client.calls){
+    assert.match(call.text,/project_memberships/); assert.match(call.text,/p\.user_id = \$1/); assert.match(call.text,/CURRENT_TIMESTAMP AS _read_at/);
+    assert.equal(call.values[0],"7");
+  }
+  assert.doesNotMatch(client.calls[1].text,/source_memo|description/);
+  assert.doesNotMatch(JSON.stringify(payload),/memo-marker|body-marker/);
+});
+test("timeline caps Tasks explicitly without capping Project aggregate counts", async () => {
+  const client=clientWith([[{...project,total_task_count:"2001"}],Array.from({length:2001},(_,i)=>timelineTask(i+1))]);
+  const payload=await new PostgresProjectReader(client,"7").timeline();
+  assert.equal(payload.tasks.length,2000);assert.equal(payload.truncated,true);assert.equal(payload.projects[0].total_task_count,2001);
+  assert.deepEqual(client.calls[1].values,["7",2001]);
+});
+
+test("mobile project totals and nearest deadline do not depend on loaded pages", async () => {
+  for (const role of ["owner", "editor"]) {
+    const client = clientWith([[{ ...project, role, document_count: "41" }], [], []]);
+    const response = await new PostgresProjectReader(client, "7").show("1");
+    assert.equal(response.project.document_count, role === "owner" ? 41 : null);
+    assert.equal(response.project.nearest_scheduled_at, "2026-11-23T03:00:00Z");
+    assert.match(client.calls[0].text, /d[.]document_kind = 'knowledge'.*d[.]closed_at IS NULL/);
+  }
+});
+
+test("mobile project scopes filter before pagination without repeating totals", async () => {
+  for (const [scope, expected] of [["active", /t[.]status <> 'approved'/], ["next", /in_progress.*revising.*scheduled_at ASC NULLS LAST/], ["references", /external_url IS NOT NULL/]]) {
+    const client = clientWith([[project], [], []]);
+    await new PostgresProjectReader(client, "7").tasks("1", { limit: 20, scope });
+    assert.match(client.calls[0].text, /project_memberships/);
+    assert.doesNotMatch(client.calls[0].text, /count[(]/i);
+    assert.match(client.calls[1].text, expected);
+  }
 });

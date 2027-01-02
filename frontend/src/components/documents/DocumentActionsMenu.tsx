@@ -9,7 +9,7 @@ export function DocumentActionsMenu({ children }: { children: ReactNode }) {
   const contentId = useId()
 
   useEffect(() => {
-    function onPointerDown(event: PointerEvent) {
+    function closeIfOutside(event: PointerEvent | FocusEvent) {
       const details = detailsRef.current
       if (details?.open && event.target instanceof Node && !details.contains(event.target)) {
         details.open = false
@@ -24,11 +24,14 @@ export function DocumentActionsMenu({ children }: { children: ReactNode }) {
       details.querySelector("summary")?.focus()
     }
 
-    window.document.addEventListener("pointerdown", onPointerDown)
+    window.document.addEventListener("pointerdown", closeIfOutside)
+    // WebKit can blur the summary without focusing the tapped button before click.
+    window.document.addEventListener("focusin", closeIfOutside)
     // Capture: an open menu closes before the dialog around it sees Escape.
     window.addEventListener("keydown", onKeyDown, true)
     return () => {
-      window.document.removeEventListener("pointerdown", onPointerDown)
+      window.document.removeEventListener("pointerdown", closeIfOutside)
+      window.document.removeEventListener("focusin", closeIfOutside)
       window.removeEventListener("keydown", onKeyDown, true)
     }
   }, [])
@@ -36,9 +39,6 @@ export function DocumentActionsMenu({ children }: { children: ReactNode }) {
   return (
     <details
       className="relative shrink-0"
-      onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false
-      }}
       onClick={(event) => {
         if (!(event.target instanceof Element) || !event.target.closest("button, a")) return
         event.currentTarget.open = false

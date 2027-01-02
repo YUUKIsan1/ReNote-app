@@ -70,3 +70,13 @@ test("journal show, update, and delete never expose another user's id", async ()
   assert.match(unchanged.calls[0].text, /FROM journal_entries/);
   assert.doesNotMatch(unchanged.calls[0].text, /UPDATE journal_entries/);
 });
+
+test("calendar counts group by date and never load bodies", async () => {
+  const client = clientWith([[{ entry_date: "2026-08-05", count: 3 }]]);
+  await assert.rejects(queryJournalEntries(client, "7", { summary: "counts" }), JournalEntryFilterError);
+  const data = await queryJournalEntries(client, "7", { summary: "counts", from: "2026-08-03", to: "2026-08-09" });
+  assert.deepEqual(data, { journal_entry_counts: { "2026-08-05": 3 } });
+  assert.deepEqual(client.calls[0].values, ["7","2026-08-03","2026-08-09"]);
+  assert.match(client.calls[0].text, /user_id = [$]1::bigint.*GROUP BY entry_date/s);
+  assert.doesNotMatch(client.calls[0].text, /title|body/);
+});

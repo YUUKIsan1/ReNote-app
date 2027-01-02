@@ -1,11 +1,11 @@
 "use client"
 
-import { RetryLabel } from "@/components/common/ActionFeedback"
-import { useEffect, useMemo, useState } from "react"
+import { ActionLabel, RetryLabel } from "@/components/common/ActionFeedback"
+import { useEffect, useMemo, useRef, useState } from "react"
 import {
   Bell,
   BellOff,
-  CalendarDays,
+  FilePlus2,
   ChevronLeft,
   ChevronRight,
   Flame,
@@ -13,11 +13,17 @@ import {
   Target,
 } from "lucide-react"
 import {
-  fetchJournalEntries,
+  fetchJournalReview,
   fetchJournalEntryDates,
-  type JournalEntry,
+  type JournalReview,
+  type ReviewPeriod,
 } from "@/lib/api/journal-entries"
-import { userFacingApiError } from "@/lib/api/client"
+import { useRouter } from "next/navigation"
+import { ReviewActivity } from "@/components/journal/ReviewActivity"
+import { createDocument } from "@/lib/api/documents"
+import { projectGroups, reviewDraft } from "@/lib/home/journal-review"
+import { formatFocusDuration } from "@/lib/me/overview"
+import { readFreshBrowserSessionUserId, userFacingApiError } from "@/lib/api/client"
 import type { JournalReminderPreference } from "@/components/journal/JournalReminderProvider"
 
 const HISTORY_DAYS = 365
@@ -38,11 +44,6 @@ const DAY_LABEL_FORMATTER = new Intl.DateTimeFormat("ja-JP", {
   day: "numeric",
   weekday: "short",
 })
-
-type GoalCandidate = {
-  date: string
-  text: string
-}
 
 function startOfDay(date: Date) {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate())
@@ -81,31 +82,9 @@ function calculateStreak(recordedDates: string[], today: Date) {
   return streak
 }
 
-function detectGoalCandidates(entries: JournalEntry[]): GoalCandidate[] {
-  const goalPattern =
-    /(目標|今週|来週|続けたい|継続する|習慣|達成したい|取り組みたい|改善したい|始めたい|やりたい|実行する|挑戦する)/
-  const seen = new Set<string>()
-  const candidates: GoalCandidate[] = []
-
-  for (const entry of entries) {
-    const text = [entry.title, entry.body].filter(Boolean).join("。")
-    const sentences = text.split(/[\n。！？!?]+/)
-
-    for (const sentence of sentences) {
-      const normalized = sentence.replace(/\s+/g, " ").trim()
-      if (!goalPattern.test(normalized) || normalized.length < 4 || seen.has(normalized)) continue
-
-      seen.add(normalized)
-      candidates.push({ date: entry.entry_date, text: normalized.slice(0, 120) })
-      if (candidates.length === 3) return candidates
-    }
-  }
-
-  return candidates
-}
-
 export function JournalWeeklyReview({
   today,
+  confirmLeave,
   dateSelectionDisabled,
   onSelectDate,
   reminder,
@@ -114,6 +93,7 @@ export function JournalWeeklyReview({
   onToggleReminder,
 }: {
   today: Date
+  confirmLeave?: () => Promise<boolean>
   dateSelectionDisabled: boolean
   onSelectDate: (date: Date) => void
   reminder: JournalReminderPreference
@@ -121,287 +101,201 @@ export function JournalWeeklyReview({
   onReminderTimeChange: (time: string) => void
   onToggleReminder: () => void
 }) {
-  const currentWeekStart = useMemo(() => startOfWeek(today), [today])
+  const router = useRouter()
+  const [period, setPeriod] = useState<ReviewPeriod>("week")
+  const [anchor, setAnchor] = useState(today)
+  const monthly = period === "month"
+  const start = monthly ? new Date(anchor.getFullYear(), anchor.getMonth(), 1) : startOfWeek(anchor)
+  const end = monthly ? new Date(start.getFullYear(), start.getMonth() + 1, 0) : addDays(start, 6)
+  const move = (n: number) => monthly ? new Date(start.getFullYear(), start.getMonth() + n, 1) : addDays(start, n * 7)
+  const current = end >= today
   const historyStart = useMemo(() => addDays(today, -HISTORY_DAYS), [today])
-  const earliestWeekStart = useMemo(() => {
-    const weekStart = startOfWeek(historyStart)
-    return weekStart < historyStart ? addDays(weekStart, 7) : weekStart
-  }, [historyStart])
-  const [weekStart, setWeekStart] = useState(currentWeekStart)
-  const [weekEntries, setWeekEntries] = useState<JournalEntry[]>([])
-  const [recordedDates, setRecordedDates] = useState<string[]>([])
-  const [weekLoading, setWeekLoading] = useState(true)
-  const [historyLoading, setHistoryLoading] = useState(true)
-  const [weekError, setWeekError] = useState<string | null>(null)
-  const [historyError, setHistoryError] = useState<string | null>(null)
-  const [reloadKey, setReloadKey] = useState(0)
-  const loading = weekLoading || historyLoading
-  const error = weekError ?? historyError
-
-  const weekDays = useMemo(
-    () => Array.from({ length: 7 }, (_, index) => addDays(weekStart, index)),
-    [weekStart],
-  )
-  const weekEnd = weekDays[6]
-  const entriesByDay = useMemo(() => {
-    const grouped = new Map<string, JournalEntry[]>()
-    for (const entry of weekEntries) {
-      const current = grouped.get(entry.entry_date) ?? []
-      current.push(entry)
-      grouped.set(entry.entry_date, current)
-    }
-    return grouped
-  }, [weekEntries])
-  const recordedDayCount = entriesByDay.size
-  const streak = useMemo(() => calculateStreak(recordedDates, today), [recordedDates, today])
-  const goalCandidates = useMemo(() => detectGoalCandidates(weekEntries), [weekEntries])
-  const isCurrentWeek = toDayKey(weekStart) === toDayKey(currentWeekStart)
-  const canGoBack = weekStart > earliestWeekStart
+  const [dates, setDates] = useState<string[]>()
+  const [historyError, setHistoryError] = useState(false)
+  const [revision, setRevision] = useState(0)
+  const [result, setResult] = useState<{ key: string; review: JournalReview; owner: string }>()
+  const [failure, setFailure] = useState<{ key: string; message: string }>()
+  const [creating, setCreating] = useState(false)
+  const creatingRef = useRef(false)
+  const [createError, setCreateError] = useState("")
+  const key = `${period}-${toDayKey(start)}-${revision}`
+  const review = result?.key === key ? result.review : undefined
+  const error = failure?.key === key ? failure.message : null
+  const dateKey = toDayKey(start)
+  const streak = dates ? calculateStreak(dates, today) : "…"
+  const unit = monthly ? "月" : "週"
+  const selectedPeriod = current ? "今" + unit : "この" + unit
 
   useEffect(() => {
     let cancelled = false
-
-    async function loadHistory() {
-      setHistoryLoading(true)
-      setHistoryError(null)
-      try {
-        const next = await fetchJournalEntryDates({
-          from: toDayKey(historyStart),
-          to: toDayKey(today),
-        })
-        if (!cancelled) setRecordedDates(next)
-      } catch (loadError) {
-        if (!cancelled) {
-          setHistoryError(userFacingApiError(loadError, "週次レビューを読み込めませんでした"))
-          setRecordedDates([])
-        }
-      } finally {
-        if (!cancelled) setHistoryLoading(false)
-      }
-    }
-
-    void loadHistory()
-    return () => {
-      cancelled = true
-    }
-  }, [historyStart, reloadKey, today])
+    fetchJournalEntryDates({ from: toDayKey(historyStart), to: toDayKey(today) })
+      .then(next => {
+        if (!cancelled) { setDates(next); setHistoryError(false) }
+      })
+      .catch(() => { if (!cancelled) setHistoryError(true) })
+    return () => { cancelled = true }
+  }, [today, historyStart, revision])
 
   useEffect(() => {
     let cancelled = false
-
-    async function loadWeekEntries() {
-      setWeekLoading(true)
-      setWeekError(null)
+    async function load() {
       try {
-        const next = await fetchJournalEntries({
-          from: toDayKey(weekStart),
-          to: toDayKey(weekEnd),
-        })
-        if (!cancelled) setWeekEntries(next)
-      } catch (loadError) {
-        if (!cancelled) {
-          setWeekError(userFacingApiError(loadError, "週次レビューを読み込めませんでした"))
-          setWeekEntries([])
-        }
-      } finally {
-        if (!cancelled) setWeekLoading(false)
+        const owner = await readFreshBrowserSessionUserId()
+        if (!owner) throw new Error("ログイン状態を確認できませんでした")
+        const next = await fetchJournalReview(period, dateKey, owner)
+        if (cancelled) return
+        if (await readFreshBrowserSessionUserId() !== owner) throw new Error("ログイン状態が変わりました")
+        if (!cancelled) setResult({ key, review: next, owner })
+      } catch (reason) {
+        if (!cancelled) setFailure({ key, message: userFacingApiError(reason, "ふりかえりを読み込めませんでした") })
       }
     }
+    void load()
+    return () => { cancelled = true }
+  }, [dateKey, key, period])
 
-    void loadWeekEntries()
-    return () => {
-      cancelled = true
+  function navigate(next: ReviewPeriod, date: Date) {
+    setResult(undefined)
+    setFailure(undefined)
+    setCreateError("")
+    setPeriod(next)
+    setAnchor(date)
+  }
+
+  async function createDraft() {
+    if (!result || !review || creatingRef.current) return
+    creatingRef.current = true
+    setCreating(true)
+    setCreateError("")
+    try {
+      if (confirmLeave && !await confirmLeave()) {
+        creatingRef.current = false
+        setCreating(false)
+        return
+      }
+      const document = await createDocument(reviewDraft(review), result.owner)
+      router.push(`/documents/${document.id}/edit`)
+    } catch (reason) {
+      setCreateError(userFacingApiError(reason, "下書きを作成できませんでした"))
+      creatingRef.current = false
+      setCreating(false)
     }
-  }, [reloadKey, weekEnd, weekStart])
+  }
+
+  const retry = () => setRevision(n => n + 1)
+  const selectDay = (date: string) => onSelectDate(fromDayKey(date))
+  const selectionDisabled = dateSelectionDisabled || creating
 
   return (
-    <div>
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+    <div className="min-w-0">
+      <div className="flex items-center justify-between gap-2">
+        <div className="inline-flex rounded-xl bg-secondary p-1" role="group" aria-label="集計期間">
+          {(["week", "month"] as const).map(value => (
+            <button key={value} type="button" disabled={creating} aria-pressed={value === period}
+              onClick={() => { if (value !== period) navigate(value, today) }}
+              className="min-h-11 rounded-lg px-5 text-sm font-semibold text-text-muted aria-pressed:bg-card aria-pressed:text-brand-light">
+              {value === "week" ? "週次" : "月次"}
+            </button>
+          ))}
+        </div>
+        <span className="inline-flex items-center gap-1 text-xs text-text-muted"><Lock aria-hidden className="size-3" />非公開</span>
+      </div>
+      <header className="mt-3 flex flex-wrap items-center gap-1">
+        <div className="mr-auto">
           <h1 className="text-base font-semibold text-text-primary md:text-xl">
-            {WEEK_RANGE_FORMATTER.format(weekStart)} — {WEEK_RANGE_FORMATTER.format(weekEnd)}
+            {monthly ? `${start.getFullYear()}年${start.getMonth() + 1}月` : `${WEEK_RANGE_FORMATTER.format(start)} — ${WEEK_RANGE_FORMATTER.format(end)}`}
           </h1>
-          <span className="mt-1 inline-flex items-center gap-1 text-xs text-text-muted">
-            <Lock aria-hidden className="h-3 w-3" />
-            非公開
-          </span>
+          <p className="text-xs text-text-muted">{!monthly && `${start.getFullYear()}年・`}日本時間</p>
         </div>
         <div className="ml-auto flex items-center gap-1">
-          <button
-            aria-label="前の週"
-            className="action-icon"
-            disabled={!canGoBack}
-            onClick={() => setWeekStart((current) => addDays(current, -7))}
-            type="button"
-          >
-            <ChevronLeft aria-hidden className="h-4 w-4" />
-          </button>
-          {!isCurrentWeek && (
-            <button
-              className="action-secondary action-compact"
-              onClick={() => setWeekStart(currentWeekStart)}
-              type="button"
-            >
-              今週へ
-            </button>
-          )}
-          <button
-            aria-label="次の週"
-            className="action-icon"
-            disabled={isCurrentWeek}
-            onClick={() => setWeekStart((current) => addDays(current, 7))}
-            type="button"
-          >
-            <ChevronRight aria-hidden className="h-4 w-4" />
-          </button>
+          <button aria-label={`前の${unit}`} className="action-icon" disabled={creating || move(-1) < historyStart} onClick={() => navigate(period, move(-1))} type="button"><ChevronLeft aria-hidden className="size-4" /></button>
+          {!current && <button type="button" disabled={creating} onClick={() => navigate(period, today)} className="min-h-11 px-2 text-sm font-semibold text-brand-light">今{unit}へ</button>}
+          <button aria-label={`次の${unit}`} className="action-icon" disabled={creating || current} onClick={() => navigate(period, move(1))} type="button"><ChevronRight aria-hidden className="size-4" /></button>
         </div>
       </header>
 
-      {loading ? (
-        <div aria-label="週次レビューを読み込み中" className="mt-6 space-y-4">
-          <div className="h-24 animate-pulse rounded-lg bg-hover motion-reduce:animate-none" />
-          <div className="h-40 animate-pulse rounded-lg bg-hover motion-reduce:animate-none" />
+      {error ? (
+        <div className="mt-4 rounded-xl border border-border-default bg-card p-4">
+          <p role="alert" className="text-sm text-status-failed">{error}</p>
+          <button type="button" className="action-secondary mt-3" onClick={retry}><RetryLabel /></button>
         </div>
-      ) : error ? (
-        <div className="mt-6 rounded-lg border border-border-default bg-card p-5">
-          <p className="text-sm text-status-failed">{error}</p>
-          <button
-            className="action-secondary mt-4"
-            onClick={() => setReloadKey((key) => key + 1)}
-            type="button"
-          >
-            <RetryLabel />
-          </button>
+      ) : !review ? (
+        <div aria-label="ふりかえりを読み込み中" role="status" className="mt-4 space-y-4">
+          <div className="h-32 animate-pulse rounded-xl bg-hover motion-reduce:animate-none" />
+          <div className="h-52 animate-pulse rounded-xl bg-hover motion-reduce:animate-none" />
         </div>
       ) : (
-        <>
-          <section aria-labelledby="weekly-summary-heading" className="mt-6 rounded-lg border border-border-default bg-card p-5 shadow-sm">
-            <div className="flex items-center gap-2">
-              <CalendarDays aria-hidden className="h-4 w-4 text-text-secondary" />
-              <h2 id="weekly-summary-heading" className="text-[15px] font-semibold text-text-primary">
-                今週の記録
-              </h2>
+        <div className="mt-4 space-y-5">
+          <section className="rounded-2xl border border-border-default bg-card p-4 md:p-6">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-semibold text-text-primary">{selectedPeriod}の記録</h2>
+              {historyError ? <button className="action-secondary" type="button" onClick={retry}>連続記録を再取得</button> :
+                <span className="inline-flex items-center gap-1 text-xs text-text-secondary"><Flame className="size-4 text-status-pending" aria-hidden />連続記録 {streak}日</span>}
             </div>
-            <div className="mt-5 grid grid-cols-3 gap-4">
-              <div>
-                <p className="text-2xl font-semibold tabular-nums text-text-primary">{recordedDayCount}<span className="ml-1 text-sm font-medium text-text-muted">/ 7日</span></p>
-                <p className="mt-1 text-xs text-text-muted">書いた日</p>
-              </div>
-              <div>
-                <p className="text-2xl font-semibold tabular-nums text-text-primary">{weekEntries.length}</p>
-                <p className="mt-1 text-xs text-text-muted">記録</p>
-              </div>
-              <div>
-                <p className="inline-flex items-center gap-1.5 text-2xl font-semibold tabular-nums text-text-primary">
-                  <Flame aria-hidden className="h-5 w-5 text-status-pending" />
-                  {streak}<span className="text-sm font-medium text-text-muted">日</span>
-                </p>
-                <p className="mt-1 text-xs text-text-muted">連続記録</p>
-              </div>
-            </div>
-            <div className="mt-5 grid grid-cols-7 gap-2" aria-label="週の記録状況">
-              {weekDays.map((date) => {
-                const key = toDayKey(date)
-                const count = entriesByDay.get(key)?.length ?? 0
-                return (
-                  <button
-                    aria-label={`${DAY_LABEL_FORMATTER.format(date)}、${count}件`}
-                    className="flex min-w-0 flex-col items-center gap-2 rounded-lg py-2 text-xs text-text-muted transition-colors enabled:hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/50 disabled:cursor-wait disabled:opacity-40"
-                    key={key}
-                    disabled={dateSelectionDisabled}
-                    onClick={() => onSelectDate(date)}
-                    type="button"
-                  >
-                    <span>{new Intl.DateTimeFormat("ja-JP", { weekday: "narrow" }).format(date)}</span>
-                    <span className={`grid h-8 w-8 place-items-center rounded-full tabular-nums ${count > 0 ? "bg-brand text-brand-foreground" : "bg-secondary text-text-secondary"}`}>
-                      {date.getDate()}
-                    </span>
-                  </button>
-                )
-              })}
-            </div>
+            <dl className="mt-4 grid grid-cols-2 gap-2 md:grid-cols-4">
+              {[
+                ["完了タスク", `${review.tasks.completed_count}件`],
+                ["集中時間", formatFocusDuration(review.focus.total_seconds)],
+                ["記録した日", `${review.journal.recorded_day_count}日`],
+                ["ドキュメント", `作成 ${review.documents.created_count}・更新 ${review.documents.updated_count}`],
+              ].map(([label, value]) => (
+                <div key={label} className="min-w-0 rounded-xl bg-secondary p-3">
+                  <dt className="text-xs text-text-muted">{label}</dt>
+                  <dd className={`mt-2 break-words font-semibold tabular-nums leading-7 text-text-primary ${label === "ドキュメント" ? "text-sm" : "text-xl"}`}>{value}</dd>
+                </div>
+              ))}
+            </dl>
+            <ReviewActivity review={review} onSelect={selectDay} disabled={selectionDisabled} />
           </section>
 
-          <section aria-labelledby="goal-candidates-heading" className="mt-6 rounded-lg border border-border-default bg-card p-5 shadow-sm">
-            <div className="flex items-center gap-2">
-              <Target aria-hidden className="h-4 w-4 text-text-secondary" />
-              <h2 id="goal-candidates-heading" className="text-[15px] font-semibold text-text-primary">
-                記録から見つけた目標候補
-              </h2>
-            </div>
-            <p className="mt-2 text-sm leading-6 text-text-muted">明示的に書いた目標や、続けたいことだけを拾っています。</p>
-            {goalCandidates.length > 0 ? (
-              <ul className="mt-4 divide-y divide-border-default">
-                {goalCandidates.map((candidate) => (
-                  <li className="py-3" key={`${candidate.date}:${candidate.text}`}>
-                    <button
-                      className="w-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/50 disabled:cursor-wait disabled:opacity-40"
-                      disabled={dateSelectionDisabled}
-                      onClick={() => onSelectDate(fromDayKey(candidate.date))}
-                      type="button"
-                    >
-                      <span className="text-xs text-text-muted">{DAY_LABEL_FORMATTER.format(fromDayKey(candidate.date))}</span>
-                      <span className="mt-1 block text-sm leading-6 text-text-primary">{candidate.text}</span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="mt-4 text-sm text-text-muted">この週には、目標として読める記述はまだありません。</p>
-            )}
+          <div>
+            <button type="button" disabled={creating} aria-busy={creating} onClick={() => void createDraft()} className="action-primary w-full">
+              <ActionLabel busy={creating} pendingText="作成中…" icon={<FilePlus2 aria-hidden className="size-4" />}>ふりかえりを Document にする</ActionLabel>
+            </button>
+            <p className="mt-2 text-center text-xs text-text-muted">集計・完了タスク・記録の見出しを下書きにします。</p>
+            {createError && <p role="alert" className="mt-2 text-sm text-status-failed">{createError}</p>}
+          </div>
+
+          <section className="rounded-xl border border-border-default bg-card p-4">
+            <h2 className="font-semibold text-text-primary">完了したタスク</h2>
+            {!review.tasks.completed_count && <p className="mt-3 text-sm text-text-muted">この期間の完了タスクはありません。</p>}
+            {review.tasks.truncated && <p className="mt-2 text-xs text-text-muted">内訳は全件、一覧は直近100件を表示しています。</p>}
+            {projectGroups(review.tasks).map(group => (
+              <details key={group.project_id ?? "none"} open className="mt-3 border-t border-border-default">
+                <summary className="min-h-11 cursor-pointer break-words py-3 text-sm font-semibold text-text-secondary">{group.project_name}（{group.completed_count}件）</summary>
+                <ul className="space-y-2 text-sm text-text-primary">
+                  {group.items.map(task => <li key={task.id} className="flex gap-3"><time className="shrink-0 text-xs tabular-nums text-text-muted">{task.completed_on.slice(5).replace("-", "/")}</time><span className="min-w-0 break-words">{task.title}</span></li>)}
+                </ul>
+              </details>
+            ))}
           </section>
 
-          <section aria-labelledby="weekly-entries-heading" className="mt-8">
-            <h2 id="weekly-entries-heading" className="text-xs font-semibold uppercase tracking-[0.14em] text-text-muted">
-              1週間の振り返り
-            </h2>
-            {weekEntries.length === 0 ? (
-              <div className="mt-4 rounded-lg border border-border-default bg-card p-6 text-center">
-                <p className="text-sm text-text-secondary">この週の記録はまだありません。</p>
-                <button
-                  className="action-primary mt-4"
-                  disabled={dateSelectionDisabled}
-                  onClick={() => onSelectDate(today)}
-                  type="button"
-                >
-                  今日の気づきを書く
-                </button>
-              </div>
-            ) : (
-              <div className="mt-3 space-y-4">
-                {weekDays.map((date) => {
-                  const key = toDayKey(date)
-                  const dayEntries = entriesByDay.get(key)
-                  if (!dayEntries?.length) return null
-
-                  return (
-                    <article className="rounded-lg border border-border-default bg-card p-5 shadow-sm" key={key}>
-                      <button
-                        className="flex w-full items-center justify-between gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/50 disabled:cursor-wait disabled:opacity-40"
-                        disabled={dateSelectionDisabled}
-                        onClick={() => onSelectDate(date)}
-                        type="button"
-                      >
-                        <h3 className="text-sm font-semibold text-text-primary">{DAY_LABEL_FORMATTER.format(date)}</h3>
-                        <span className="text-xs tabular-nums text-text-muted">{dayEntries.length}件</span>
-                      </button>
-                      <div className="mt-3 divide-y divide-border-default">
-                        {dayEntries.map((entry) => (
-                          <div className="py-3 first:pt-0 last:pb-0" key={entry.id}>
-                            {entry.title && <p className="text-sm font-semibold text-text-primary">{entry.title}</p>}
-                            <p className={`${entry.title ? "mt-1" : ""} whitespace-pre-wrap text-sm leading-7 text-text-secondary`}>
-                              {entry.body}
-                            </p>
-                          </div>
-                        ))}
-                      </div>
-                    </article>
-                  )
-                })}
-              </div>
-            )}
+          <section className="rounded-xl border border-border-default bg-card p-4">
+            <h2 className="flex items-center gap-2 font-semibold text-text-primary"><Target className="size-4" aria-hidden />記録から見つけた目標候補</h2>
+            {review.journal.goal_candidates.length ? review.journal.goal_candidates.map(goal => (
+              <button className="block min-h-11 w-full break-words py-2 text-left text-sm text-text-secondary" key={goal.date + goal.text}
+                type="button" disabled={selectionDisabled} onClick={() => selectDay(goal.date)}>
+                <span className="mr-2 text-xs text-text-muted">{DAY_LABEL_FORMATTER.format(fromDayKey(goal.date))}</span>{goal.text}
+              </button>
+            )) : <p className="mt-3 text-sm text-text-muted">この期間には、目標として読める記述はまだありません。</p>}
           </section>
-        </>
+
+          <section>
+            <h2 className="mb-2 font-semibold text-text-primary">ジャーナル（{review.journal.entry_count}件）</h2>
+            {!review.journal.entry_count && <div className="rounded-xl border border-border-default bg-card p-5 text-center">
+              <p className="text-sm text-text-secondary">{selectedPeriod}の記録はまだありません。</p>
+              <button className="action-secondary mt-3" disabled={selectionDisabled} onClick={() => onSelectDate(today)} type="button">今日の気づきを書く</button>
+            </div>}
+            {review.journal.items.map(entry => (
+              <button type="button" key={entry.id} onClick={() => selectDay(entry.entry_date)} disabled={selectionDisabled}
+                className="block w-full break-words border-t border-border-default py-4 text-left text-sm hover:bg-hover">
+                <span className="text-xs text-text-muted">{DAY_LABEL_FORMATTER.format(fromDayKey(entry.entry_date))}</span>
+                {entry.title && <span className="mt-1 block font-semibold text-text-primary">{entry.title}</span>}
+                <span className="mt-1 block whitespace-pre-wrap leading-6 text-text-secondary">{entry.excerpt}</span>
+              </button>
+            ))}
+          </section>
+        </div>
       )}
 
       <section aria-labelledby="journal-reminder-heading" className="mt-8 border-t border-border-default pt-6">

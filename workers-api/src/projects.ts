@@ -1,3 +1,9 @@
+import { scheduleSavedContext, type ContextExecution, type ContextSave } from "./context-index.ts";
+import { documentReviewShare, publicReviewShare, postReviewComment, ReviewShareError, type ReviewShareAction } from "./document-review-shares.ts";
+import { projectTemplate, TemplateError, type TemplateAction } from "./project-templates.ts";
+import { readDocumentRevisions, restoreDocumentRevision } from "./document-revisions.ts";
+import { changeProtection, listProtected, ProtectionError, type ProtectionAccess } from "./content-protection.ts";
+import { ContentKeyError, type ContentKind } from "./content-protection-codec.ts";
 import { eventRegistration, RegistrationError, type RegistrationAction } from "./calendar-registrations.ts";
 import { calendarMemos, CalendarMemoError, type CalendarMemoTarget } from "./calendar-memos.ts";
 import { CalendarSharingError, shareCalendar, type CalendarShareRequest } from "./calendar-sharing.ts";
@@ -8,12 +14,12 @@ import { logUnhandledError } from "./log.ts";
 import { emitProductEvent } from "./events.ts";
 import { encodeCursor, type Cursor } from "./cursor.ts";
 import { importDocuments, queryImportQuota } from "./document-import.ts";
-import { createDocument, deleteDocument, publishDocument, updateDocument, OwnedProjectNotFoundError, queryDocuments, queryDocumentMarkdown, queryDocumentLinkIndex, queryDocumentShow, queryMeLite, sanitizeSqlLike, DocumentNotFoundError, DocumentConflictError, DocumentValidationError, type DocumentCreateInput, type DocumentListParams, type DocumentUpdateInput } from "./documents.ts";
+import { DOCUMENT_TASK_JOIN, createDocument, deleteDocument, publishDocument, updateDocument, OwnedProjectNotFoundError, queryDocuments, queryDocumentMarkdown, queryDocumentLinkIndex, queryDocumentShow, queryMeLite, sanitizeSqlLike, DocumentNotFoundError, DocumentConflictError, DocumentValidationError, type DocumentCreateInput, type DocumentListParams, type DocumentUpdateInput } from "./documents.ts";
 import { MeValidationError, queryMeFull, queryMeProfile, updateMeProfile } from "./me.ts";
 import { queryDashboard } from "./dashboard.ts";
 import { queryHomeResume, type InvalidVisitedEntry, type VisitedRef } from "./home-resume.ts";
-import { createMemo, createMemoInTransaction, delegateMemo, deleteMemo, memoReadableSql, MemoNotFoundError, MemoValidationError, queryMemos, queryMemoShow, updateMemo } from "./memos.ts";
-import { runIdempotentCreate, type IdempotentRequest } from "./idempotency.ts";
+import { createMemo, createMemoInTransaction, delegateMemo, deleteMemo, memoReadableSql, MemoNotFoundError, MemoValidationError, queryMemos, type MemoListOptions, queryMemoShow, updateMemo } from "./memos.ts";
+import { IDEMPOTENCY_REPLAYED_HEADER, runIdempotentCreate, type IdempotentRequest } from "./idempotency.ts";
 import { deleteMemoShare, MemoShareCreateDisabledError, MemoShareNotFoundError, queryMemoShares, rejectMemoShareCreation } from "./memo-shares.ts";
 import { addMemoChannels, createMemoComment, deleteMemoChannel, listMemoComments, MemoCollaborationNotFoundError, MemoCommentValidationError } from "./memo-collaboration.ts";
 import { calendarRange, createCalendarList, deleteCalendarList, queryCalendar, respondToCalendarEvent, updateCalendarList, CalendarListNotFoundError, CalendarListValidationError, CalendarParticipantNotFoundError, CalendarResponseRequestError } from "./calendar.ts";
@@ -35,9 +41,11 @@ import {
   createProjectInvite, deleteProjectInvite, getProjectInvite, getProjectInvitePreview, joinProjectInvite,
   ProjectInviteForbiddenError, ProjectInviteNotFoundError,
 } from "./project-invites.ts";
-import { ChannelForbiddenError, ChannelMemberNotFoundError, ChannelNotFoundError, ChannelOrderError, ChannelOwnerRequiredError, ChannelValidationError, addChannelMember, createChannel, deleteChannel, joinOpenChannel, leaveChannel, pinChannel, queryChannel, queryChannelMemos, queryChannelMembers, queryChannels, queryOpenChannels, removeChannelMember, reorderChannels, updateChannel } from "./channels.ts";
+import { ChannelForbiddenError, ChannelMemberNotFoundError, ChannelNotFoundError, ChannelOrderError, ChannelOwnerRequiredError, ChannelValidationError, addChannelMember, createChannel, deleteChannel, joinOpenChannel, leaveChannel, pinChannel, queryChannel, queryChannelFocusLogs, hideChannelFocusLog, queryChannelMemos, queryChannelMembers, queryChannels, queryOpenChannels, removeChannelMember, reorderChannels, updateChannel } from "./channels.ts";
 import { ChannelInviteForbiddenError, ChannelInviteNotFoundError, createChannelInvite, deleteChannelInvite, getChannelInvite, getChannelInvitePreview, joinChannelInvite } from "./channel-invites.ts";
 import { JournalReminderPreferenceRequestError, queryJournalReminderPreference, updateJournalReminderPreference } from "./journal-reminder-preferences.ts";
+import { querySearch, type SearchParams } from "./search.ts";
+import { queryJournalReview, type ReviewRange } from "./journal-review.ts";
 import { createJournalEntry, deleteJournalEntry, JournalEntryFilterError, JournalEntryNotFoundError, JournalEntryValidationError, queryJournalEntries, queryJournalEntry, updateJournalEntry } from "./journal-entries.ts";
 import { deletePushSubscription, PushSubscriptionNotFoundError, PushSubscriptionValidationError, queryPushSubscriptions, sendTestPushDeliveries, upsertPushSubscription } from "./push-subscriptions.ts";
 import { createFocusSession, FocusSessionActiveConflictError, FocusSessionInvalidTransitionError, FocusSessionNotFoundError, FocusSessionValidationError, queryFocusSessions, transitionFocusSession } from "./focus-sessions.ts";
@@ -134,9 +142,15 @@ export {
 };
 
 export interface ProjectReader {
+  reviewShare(action: ReviewShareAction): Promise<unknown>;
+  publicReviewShare(slug: string): Promise<unknown>;
+  postReviewComment(slug: string, input: unknown, subject: string | null): Promise<unknown>;
+  protectedContent(): Promise<unknown>;
+  protect(kind: ContentKind, id: string, input: object): Promise<unknown>;
   calendar(params: { startAt?: string; endAt?: string; projectId?: string }): Promise<unknown>;
   createCalendarList(input: Record<string, unknown>): Promise<unknown>;
   updateCalendarList(id: string, input: Record<string, unknown>): Promise<unknown>;
+  projectTemplate(action: TemplateAction): Promise<unknown>;
   eventRegistration(action: RegistrationAction): Promise<unknown>;
   calendarMemos(target: CalendarMemoTarget, input?: unknown): Promise<unknown>;
   shareCalendar(request: CalendarShareRequest): Promise<unknown>;
@@ -151,13 +165,15 @@ export interface ProjectReader {
   updateNotificationReadState(id: string, isRead: boolean): Promise<unknown>;
   markAllNotificationsRead(): Promise<void>;
   deleteNotification(id: string): Promise<void>;
-  listMemos(options: { q?: string; limit?: number }): Promise<unknown>;
+  listMemos(options: MemoListOptions): Promise<unknown>;
   getMemo(id: string): Promise<unknown>;
   listChannels(pinned: boolean): Promise<unknown>;
   listOpenChannels(options: { page: number; perPage: number }): Promise<unknown>;
   joinOpenChannel(slug: string): Promise<unknown>;
   leaveChannel(slug: string): Promise<void>;
   getChannel(slug: string): Promise<unknown>;
+  listChannelFocusLogs(slug: string): Promise<unknown>;
+  hideChannelFocusLog(slug: string, id: string): Promise<void>;
   listChannelMemos(slug: string, options: { page: number; perPage: number }): Promise<unknown>;
   createChannel(input: Record<string, unknown>): Promise<unknown>;
   updateChannel(slug: string, input: Record<string, unknown>): Promise<unknown>;
@@ -178,14 +194,17 @@ export interface ProjectReader {
   upsertPushSubscription(input: unknown): Promise<unknown>;
   deletePushSubscription(id: string): Promise<void>;
   sendTestPushNotifications(env: Env): Promise<unknown>;
+  search(params: SearchParams): Promise<unknown>;
+  journalReview(range: ReviewRange): Promise<unknown>;
   listJournalEntries(input: { date?: string; from?: string; to?: string; mode?: string; summary?: string }): Promise<unknown>;
   getJournalEntry(id: string): Promise<unknown>;
+  createJournalEntryIdempotent(key: string, request: IdempotentRequest, input: Record<string, unknown>): Promise<Response>;
   createJournalEntry(input: Record<string, unknown>): Promise<unknown>;
   updateJournalEntry(id: string, input: Record<string, unknown>): Promise<unknown>;
   deleteJournalEntry(id: string): Promise<void>;
   focusSessions(options: { channelSlug?: string; includeSummary: boolean }): Promise<unknown>;
   createFocusSession(input: Record<string, unknown>): Promise<unknown>;
-  transitionFocusSession(id: string, action: "pause" | "resume" | "complete"): Promise<unknown>;
+  transitionFocusSession(id: string, action: "pause" | "resume" | "complete", completionNote?: unknown): Promise<unknown>;
   getPublicPost(slug: string): Promise<unknown>;
   listPublicPosts(options: { page: number; perPage: number; postFormat?: string; q?: string; followingSubject?: string }): Promise<unknown>;
   getPublicProfile(username: string): Promise<unknown>;
@@ -224,6 +243,7 @@ export interface ProjectReader {
   listMemoComments(memoId: string): Promise<unknown>;
   createMemoComment(memoId: string, body: unknown): Promise<unknown>;
   list(params: { q?: string; limit?: number }): Promise<unknown>;
+  timeline(): Promise<unknown>;
   show(id: string): Promise<unknown>;
   createProject(input: ProjectCreateInput): Promise<unknown>;
   updateProject(id: string, input: ProjectUpdateInput): Promise<unknown>;
@@ -243,6 +263,8 @@ export interface ProjectReader {
   inbox(id: string): Promise<unknown>;
   globalInbox(): Promise<unknown>;
   listDocuments(params: DocumentListParams): Promise<unknown>;
+  getDocumentRevisions(id: string, revisionId?: string): Promise<unknown>;
+  restoreDocumentRevision(id: string, revisionId: string, expected: unknown): Promise<unknown>;
   getDocument(id: string): Promise<unknown>;
   getDocumentSheetCapabilities(): Promise<unknown>;
   getDocumentSheet(id: string): Promise<unknown>;
@@ -295,6 +317,7 @@ export interface ProjectBoardOrderInput {
 }
 
 export interface TaskParams {
+  scope?: "next" | "active" | "references";
   status?: string;
   statusOptionId?: string;
   delegationType?: string;
@@ -377,7 +400,7 @@ function taskPayload(row: QueryResultRow) {
   };
 }
 
-const PROJECT_SQL = `
+const projectSql = (detail = false) => `
   SELECT p.*, CASE WHEN p.user_id = $1 THEN 'owner' ELSE 'editor' END AS role,
     count(t.id) FILTER (WHERE t.status IN ('pending','in_progress','waiting_approval','revising')) AS active_task_count,
     count(t.id) FILTER (WHERE t.status = 'waiting_approval') AS awaiting_approval_count,
@@ -386,17 +409,23 @@ const PROJECT_SQL = `
     count(t.id) AS total_task_count,
     count(t.id) FILTER (WHERE t.status = 'approved') AS completed_task_count,
     min(t.scheduled_at) FILTER (WHERE t.status <> 'approved') AS nearest_scheduled_at,
+    ${detail ? `(SELECT count(*) FROM documents d WHERE d.project_id = p.id AND d.user_id = $1
+      AND d.document_kind = 'knowledge' AND d.closed_at IS NULL) AS document_count,` : ""}
     (SELECT count(*) FROM documents d WHERE d.project_id = p.id AND d.user_id = $1
       AND d.document_kind = 'post' AND d.publication_status <> 'published') AS ready_to_publish_count, CURRENT_TIMESTAMP AS _read_at
   FROM projects p LEFT JOIN tasks t ON t.project_id = p.id
   WHERE (p.user_id = $1 OR EXISTS (SELECT 1 FROM project_memberships pm WHERE pm.project_id = p.id AND pm.user_id = $1))`;
 
 export class PostgresProjectReader implements ProjectReader {
+  async reviewShare(action: ReviewShareAction) { return documentReviewShare(this.client, this.userId, action); }
+  async publicReviewShare(slug: string) { return publicReviewShare(this.client, slug); }
+  async postReviewComment(slug: string, input: unknown, subject: string | null) { return postReviewComment(this.client, slug, input, subject); }
   async calendar(params: { startAt?: string; endAt?: string; projectId?: string }) {
     return queryCalendar(this.client, this.userId, calendarRange(params.startAt, params.endAt), { projectId: params.projectId });
   }
   async createCalendarList(input: Record<string, unknown>) { return createCalendarList(this.client, this.userId, input); }
   async updateCalendarList(id: string, input: Record<string, unknown>) { return updateCalendarList(this.client, this.userId, id, input); }
+  async projectTemplate(action: TemplateAction) { return projectTemplate(this.client, this.userId, action); }
   async eventRegistration(action: RegistrationAction) { return eventRegistration(this.client, this.userId, action); }
   async calendarMemos(target: CalendarMemoTarget, input?: unknown) { return calendarMemos(this.client, this.userId, target, input); }
   async shareCalendar(request: CalendarShareRequest) { return shareCalendar(this.client, this.userId, request); }
@@ -410,7 +439,20 @@ export class PostgresProjectReader implements ProjectReader {
 
   private frontendOrigins: readonly string[];
 
-  constructor(client: PoolClient, userId: string, frontendOrigins: readonly string[] = []) {
+  private readonly protection?: ProtectionAccess;
+
+  private readonly onSaved?: ContextSave;
+
+  protectedContent() { return listProtected(this.client, this.userId); }
+  async protect(kind: ContentKind, id: string, input: object) {
+    const result = await changeProtection(this.client, this.userId, kind, id, input, this.protection);
+    this.onSaved?.(kind,[id]);
+    return result;
+  }
+
+  constructor(client: PoolClient, userId: string, frontendOrigins: readonly string[] = [], protection?: ProtectionAccess, onSaved?: ContextSave) {
+    this.onSaved = onSaved;
+    this.protection = protection;
     this.frontendOrigins = frontendOrigins;
     this.client = client;
     this.userId = userId;
@@ -440,18 +482,24 @@ export class PostgresProjectReader implements ProjectReader {
     await deleteNotification(this.client, this.userId, id);
   }
 
-  async listMemos(options: { q?: string; limit?: number }) {
+  async listMemos(options: MemoListOptions) {
     return queryMemos(this.client, this.userId, options);
   }
 
   async getMemo(id: string) {
-    return queryMemoShow(this.client, this.userId, id);
+    return queryMemoShow(this.client, this.userId, id, this.protection);
   }
   async listChannels(pinned: boolean) { return queryChannels(this.client, this.userId, pinned); }
   async listOpenChannels(options: { page: number; perPage: number }) { return queryOpenChannels(this.client, this.userId, options); }
   async joinOpenChannel(slug: string) { return joinOpenChannel(this.client, this.userId, slug); }
   async leaveChannel(slug: string) { await leaveChannel(this.client, this.userId, slug); }
   async getChannel(slug: string) { return queryChannel(this.client, this.userId, slug); }
+  async listChannelFocusLogs(slug: string) {
+    return queryChannelFocusLogs(this.client, this.userId, slug);
+  }
+  async hideChannelFocusLog(slug: string, id: string) {
+    return hideChannelFocusLog(this.client, this.userId, slug, id);
+  }
   async listChannelMemos(slug: string, options: { page: number; perPage: number }) {
     return queryChannelMemos(this.client, this.userId, slug, options);
   }
@@ -472,10 +520,17 @@ export class PostgresProjectReader implements ProjectReader {
   async updateJournalReminderPreference(input: { enabled?: unknown; time?: unknown }) {
     return updateJournalReminderPreference(this.client, this.userId, input);
   }
+  async search(params: SearchParams) { return querySearch(this.client, this.userId, params); }
+  async journalReview(range: ReviewRange) { return queryJournalReview(this.client, this.userId, range); }
   async listJournalEntries(input: { date?: string; from?: string; to?: string; mode?: string; summary?: string }) {
     return queryJournalEntries(this.client, this.userId, input);
   }
   async getJournalEntry(id: string) { return queryJournalEntry(this.client, this.userId, id); }
+  async createJournalEntryIdempotent(key: string, request: IdempotentRequest, input: Record<string, unknown>) {
+    return runIdempotentCreate(this.client, this.userId, { key, ...request }, async () => ({
+      status: 201, body: JSON.stringify(await this.createJournalEntry(input)),
+    }));
+  }
   async createJournalEntry(input: Record<string, unknown>) { return createJournalEntry(this.client, this.userId, input); }
   async updateJournalEntry(id: string, input: Record<string, unknown>) { return updateJournalEntry(this.client, this.userId, id, input); }
   async deleteJournalEntry(id: string) { await deleteJournalEntry(this.client, this.userId, id); }
@@ -487,8 +542,8 @@ export class PostgresProjectReader implements ProjectReader {
     return queryFocusSessions(this.client, this.userId, options);
   }
   async createFocusSession(input: Record<string, unknown>) { return createFocusSession(this.client, this.userId, input); }
-  async transitionFocusSession(id: string, action: "pause" | "resume" | "complete") {
-    return transitionFocusSession(this.client, this.userId, id, action);
+  async transitionFocusSession(id: string, action: "pause" | "resume" | "complete", completionNote?: unknown) {
+    return transitionFocusSession(this.client, this.userId, id, action, completionNote);
   }
   async getPublicPost(slug: string) { return queryPublicPost(this.client, slug); }
   async listPublicPosts(options: { page: number; perPage: number; postFormat?: string; q?: string; followingSubject?: string }) {
@@ -526,21 +581,38 @@ export class PostgresProjectReader implements ProjectReader {
   async updateOnboarding(input: Record<string, unknown>) { return updateOnboarding(this.client, this.userId, input); }
   async createFollow(input: Record<string, unknown>) { return createFollow(this.client, this.userId, input); }
   async deleteFollow(followeeId: string) { await deleteFollow(this.client, this.userId, followeeId); }
-  async createMemo(input: object) { return createMemo(this.client, this.userId, input); }
+  async createMemo(input: object) {
+    const result = await createMemo(this.client, this.userId, input);
+    this.onSaved?.("memo", [result.memo.id]);
+    return result;
+  }
   async createMemoIdempotent(key: string, request: IdempotentRequest, input: { memo_text?: unknown; mode?: unknown; project_id?: unknown; channel_ids?: unknown }) {
-    return runIdempotentCreate(this.client, this.userId, { key, ...request }, async () => {
+    let createdId: string | undefined;
+    const response = await runIdempotentCreate(this.client, this.userId, { key, ...request }, async () => {
       const id = await createMemoInTransaction(this.client, this.userId, input);
       const memo = await queryMemoShow(this.client, this.userId, id);
+      createdId = id;
       return {
         status: 201,
         body: JSON.stringify(memo),
         events: [{ name: "memo_captured", properties: { memo_id: String(id) } }],
       };
     });
+    if (createdId && response.ok && !response.headers.has(IDEMPOTENCY_REPLAYED_HEADER)) this.onSaved?.("memo", [createdId]);
+    return response;
   }
-  async updateMemo(id: string, input: object) { return updateMemo(this.client, this.userId, id, input); }
-  async deleteMemo(id: string) { await deleteMemo(this.client, this.userId, id); }
-  async delegateMemo(id: string) { return delegateMemo(this.client, this.userId, id); }
+  async updateMemo(id: string, input: object) {
+    const result = await updateMemo(this.client, this.userId, id, input, this.protection);
+    this.onSaved?.("memo", [id]);
+    return result;
+  }
+  async deleteMemo(id: string) { await deleteMemo(this.client, this.userId, id, this.protection); }
+  async delegateMemo(id: string) {
+    const result = await delegateMemo(this.client, this.userId, id);
+    this.onSaved?.("task", [result.task.id]);
+    this.onSaved?.("memo", [id]);
+    return result;
+  }
   async listMemoShares(id: string) { return queryMemoShares(this.client, this.userId, id); }
   async rejectMemoShareCreation(id: string) { return rejectMemoShareCreation(this.client, this.userId, id); }
   async deleteMemoShare(memoId: string, shareId: string) { await deleteMemoShare(this.client, this.userId, memoId, shareId); }
@@ -551,13 +623,54 @@ export class PostgresProjectReader implements ProjectReader {
 
   async list({ q, limit }: { q?: string; limit?: number }) {
     const query = q?.trim();
-    const result = await this.client.query(`${PROJECT_SQL}
+    const result = await this.client.query(`${projectSql()}
       AND ($2::text IS NULL OR p.name ILIKE '%' || $2 || '%' OR p.description ILIKE '%' || $2 || '%' OR p.outcome ILIKE '%' || $2 || '%')
       GROUP BY p.id ORDER BY p.last_activity_at DESC LIMIT $3`, [this.userId, query ? sanitizeSqlLike(query) : null, limit ?? 2147483647]);
     return { projects: result.rows.map((row) => ({
       ...projectPayload(row), total_task_count: Number(row.total_task_count),
       completed_task_count: Number(row.completed_task_count), nearest_scheduled_at: iso(row.nearest_scheduled_at),
     })) };
+  }
+
+  async timeline() {
+    // A missing completion column uses the list's legacy task counts. An explicit NULL means active.
+    const projects = await this.client.query(`SELECT p.id, p.name,
+      to_jsonb(p) ? 'completed_at' AS has_completed_at,
+      (to_jsonb(p)->>'completed_at')::timestamp AT TIME ZONE 'UTC' AS completed_at,
+      CASE WHEN p.user_id = $1 THEN 'owner' ELSE 'editor' END AS role,
+      count(t.id) AS total_task_count,
+      count(t.id) FILTER (WHERE t.status = 'approved') AS completed_task_count,
+      CURRENT_TIMESTAMP AS _read_at
+      FROM projects p LEFT JOIN tasks t ON t.project_id = p.id
+      WHERE p.user_id = $1 OR EXISTS (
+        SELECT 1 FROM project_memberships pm WHERE pm.project_id = p.id AND pm.user_id = $1
+      ) GROUP BY p.id ORDER BY p.last_activity_at DESC, p.id DESC`, [this.userId]);
+    const limit = 2000;
+    const tasks = await this.client.query(`SELECT t.id, t.project_id, t.title, t.status,
+      t.scheduled_at AT TIME ZONE 'UTC' AS scheduled_at,
+      t.approved_at AT TIME ZONE 'UTC' AS approved_at,
+      o.id AS option_id, o.key AS option_key, o.name AS option_name, o.category AS option_category,
+      o.color AS option_color, o.position AS option_position, o.canonical_status AS option_canonical_status,
+      CURRENT_TIMESTAMP AS _read_at
+      FROM tasks t JOIN projects p ON p.id = t.project_id
+      LEFT JOIN project_status_options o ON o.id = t.project_status_option_id AND o.project_id = p.id
+      WHERE p.user_id = $1 OR EXISTS (
+        SELECT 1 FROM project_memberships pm WHERE pm.project_id = p.id AND pm.user_id = $1
+      ) ORDER BY t.scheduled_at ASC NULLS LAST, t.id ASC LIMIT $2`, [this.userId, limit + 1]);
+    return {
+      projects: projects.rows.map(row => ({
+        id: String(row.id), name: row.name, role: row.role,
+        ...(row.has_completed_at ? { completed_at: iso(row.completed_at) } : {}),
+        total_task_count: Number(row.total_task_count), completed_task_count: Number(row.completed_task_count),
+      })),
+      tasks: tasks.rows.slice(0, limit).map(row => ({
+        id: String(row.id), project_id: String(row.project_id), title: row.title, status: row.status,
+        status_option: statusOption(row),
+        scheduled_at: row.scheduled_at == null ? null : new Date(row.scheduled_at).toISOString(),
+        approved_at: iso(row.approved_at),
+      })),
+      truncated: tasks.rows.length > limit,
+    };
   }
 
   async createProject(input: ProjectCreateInput) {
@@ -613,8 +726,8 @@ export class PostgresProjectReader implements ProjectReader {
     return joinProjectInvite(this.client, this.userId, token);
   }
 
-  private async project(id: string) {
-    const result = await this.client.query(`${PROJECT_SQL} AND p.id = $2 GROUP BY p.id`, [this.userId, id]);
+  private async project(id: string, detail = false) {
+    const result = await this.client.query(`${projectSql(detail)} AND p.id = $2 GROUP BY p.id`, [this.userId, id]);
     if (!result.rows[0]) throw new ProjectNotFoundError();
     return result.rows[0];
   }
@@ -628,17 +741,26 @@ export class PostgresProjectReader implements ProjectReader {
   }
 
   async show(id: string) {
-    const row = await this.project(id);
+    const row = await this.project(id, true);
     const counts = Object.fromEntries(STATUSES.map((status) => [status, 0]));
     const countRows = await this.client.query("SELECT status, count(*) AS count, CURRENT_TIMESTAMP AS _read_at FROM tasks WHERE project_id = $1 GROUP BY status", [id]);
     for (const count of countRows.rows) if (STATUSES.includes(count.status)) counts[count.status] = Number(count.count);
-    return { project: { ...projectPayload(row), status_options: await this.options(id), task_counts_by_status: counts } };
+    return { project: {
+      ...projectPayload(row), status_options: await this.options(id), task_counts_by_status: counts,
+      nearest_scheduled_at: iso(row.nearest_scheduled_at),
+      document_count: row.role === "owner" ? Number(row.document_count) : null,
+    } };
   }
 
   async tasks(id: string, params: TaskParams) {
-    const project = await this.project(id);
+    // Recheck membership on every page without recomputing all Project totals.
+    const { rows: [project] } = await this.client.query(`SELECT p.id, p.name, CURRENT_TIMESTAMP AS _read_at
+      FROM projects p WHERE p.id = $2 AND (p.user_id = $1 OR EXISTS (
+        SELECT 1 FROM project_memberships pm WHERE pm.project_id = p.id AND pm.user_id = $1))`, [this.userId, id]);
+    if (!project) throw new ProjectNotFoundError();
+    const next = params.scope === "next";
     const values: unknown[] = [id, params.status ?? null, params.statusOptionId ?? null, params.delegationType ?? null,
-      params.cursor?.timestamp ?? null, params.cursor?.id ?? null, params.limit + 1, this.userId];
+      params.cursor?.timestamp ?? null, params.cursor?.id ?? null, next ? 1 : params.limit + 1, this.userId];
     // CURRENT_TIMESTAMP is STABLE: Hyperdrive must read the DB rather than an
     // older cached result. Keep it internal to the explicit payload mappings.
     const result = await this.client.query(`SELECT t.*, p.name AS project_name, m.memo_text,
@@ -650,7 +772,10 @@ export class PostgresProjectReader implements ProjectReader {
       WHERE t.project_id = $1 AND ($2::text IS NULL OR t.status = $2)
         AND ($3::bigint IS NULL OR t.project_status_option_id = $3) AND ($4::text IS NULL OR t.delegation_type = $4)
         AND ($5::timestamp IS NULL OR (t.created_at, t.id) < ($5::timestamp, $6::bigint))
-      ORDER BY t.created_at DESC, t.id DESC LIMIT $7`, values);
+        ${next || params.scope === "active" ? "AND t.status <> 'approved'" : ""}
+        ${params.scope === "references" ? "AND t.external_url IS NOT NULL" : ""}
+      ORDER BY ${next ? "CASE WHEN t.status IN ('in_progress','revising') THEN 0 ELSE 1 END, t.scheduled_at ASC NULLS LAST," : ""}
+        t.created_at DESC, t.id DESC LIMIT $7`, values);
     const hasMore = result.rows.length > params.limit;
     const rows = result.rows.slice(0, params.limit);
     const tasks = rows.map(row => ({ ...taskPayload(row), can_link_from_sheet: String(row.user_id) === this.userId })) as Array<Record<string, unknown>>;
@@ -681,13 +806,13 @@ export class PostgresProjectReader implements ProjectReader {
       LEFT JOIN memos m ON m.id = t.source_memo_id AND ${memoReadableSql("m", "$2")} LEFT JOIN project_status_options o ON o.id = t.project_status_option_id
       WHERE t.project_id = $1 ORDER BY t.board_position ASC, t.created_at DESC`, [id, this.userId]);
     const production = await this.client.query(`SELECT CASE
-        WHEN documents.publication_status = 'published' THEN 'published'
-        WHEN documents.document_kind = 'post' THEN 'ready_to_publish'
-        WHEN tasks.status IN ('waiting_approval', 'revising') THEN 'review_waiting'
+        WHEN d.publication_status = 'published' THEN 'published'
+        WHEN d.document_kind = 'post' THEN 'ready_to_publish'
+        WHEN t.status IN ('waiting_approval', 'revising') THEN 'review_waiting'
         ELSE 'drafts'
       END AS category, COUNT(*)::int AS count, CURRENT_TIMESTAMP AS _read_at
-      FROM documents LEFT JOIN tasks ON tasks.id = documents.source_task_id
-      WHERE documents.user_id = $1 AND documents.project_id = $2 GROUP BY 1`, [this.userId, id]);
+      FROM documents d ${DOCUMENT_TASK_JOIN}
+      WHERE d.user_id = $1 AND d.project_id = $2 GROUP BY 1`, [this.userId, id]);
     const full = projectPayload(row);
     const labels = { ...DEFAULT_LANE_LABELS, ...full.board_settings.lane_labels };
     const counts = Object.fromEntries(STATUSES.map((status) => [status, 0]));
@@ -745,12 +870,22 @@ export class PostgresProjectReader implements ProjectReader {
   async createDocumentSheet(input: unknown,key: string) { return createDocumentSheet(this.client,this.userId,input,key,this.frontendOrigins); }
   async updateDocumentSheet(id: string,input: unknown) { return updateDocumentSheet(this.client,this.userId,id,input,this.frontendOrigins); }
 
+  async getDocumentRevisions(id: string, revisionId?: string) {
+    return readDocumentRevisions(this.client, this.userId, id, revisionId);
+  }
+
+  async restoreDocumentRevision(id: string, revisionId: string, expected: unknown) {
+    const result = await restoreDocumentRevision(this.client, this.userId, id, revisionId, expected);
+    this.onSaved?.("document", [id]);
+    return result;
+  }
+
   async getDocument(id: string) {
-    return queryDocumentShow(this.client, this.userId, id);
+    return queryDocumentShow(this.client, this.userId, id, this.protection);
   }
 
   async getDocumentMarkdown(id: string, now?: Date) {
-    return queryDocumentMarkdown(this.client, this.userId, id, now);
+    return queryDocumentMarkdown(this.client, this.userId, id, now, this.protection);
   }
 
   async getDocumentLinkIndex() {
@@ -762,23 +897,29 @@ export class PostgresProjectReader implements ProjectReader {
   }
 
   async importDocuments(input: unknown) {
-    return importDocuments(this.client, this.userId, input);
+    const result = await importDocuments(this.client, this.userId, input);
+    this.onSaved?.("document", result.created.map(item => item.id));
+    return result;
   }
 
   async createDocument(input: DocumentCreateInput) {
-    return createDocument(this.client, this.userId, input);
+    const result = await createDocument(this.client, this.userId, input);
+    this.onSaved?.("document", [result.document.id]);
+    return result;
   }
 
   async updateDocument(id: string, input: DocumentUpdateInput) {
-    return updateDocument(this.client, this.userId, id, input);
+    const result = await updateDocument(this.client, this.userId, id, input, this.protection);
+    this.onSaved?.("document", [id]);
+    return result;
   }
 
   async deleteDocument(id: string) {
-    return deleteDocument(this.client, this.userId, id);
+    return deleteDocument(this.client, this.userId, id, this.protection);
   }
 
   async publishDocument(id: string) {
-    return publishDocument(this.client, this.userId, id);
+    return publishDocument(this.client, this.userId, id, () => this.onSaved?.("document", [id]));
   }
 
   async listTasks(params: TaskListParams) {
@@ -790,22 +931,42 @@ export class PostgresProjectReader implements ProjectReader {
   }
 
   async createTask(input: TaskCreateInput) {
-    return createTask(this.client, this.userId, input);
+    const result = await createTask(this.client, this.userId, input);
+    this.onSaved?.("task", [result.task.id]);
+    return result;
   }
 
   async createTaskIdempotent(key: string, request: IdempotentRequest, input: TaskCreateInput) {
-    return runIdempotentCreate(this.client, this.userId, { key, ...request }, async () => {
+    let createdId: string | undefined;
+    const response = await runIdempotentCreate(this.client, this.userId, { key, ...request }, async () => {
       const { events, payload } = await createTaskInTransaction(this.client, this.userId, input);
+      createdId = payload.task.id;
       return { status: 201, body: JSON.stringify(payload), events };
     });
+    if (createdId && response.ok && !response.headers.has(IDEMPOTENCY_REPLAYED_HEADER)) this.onSaved?.("task", [createdId]);
+    return response;
   }
 
   async updateTask(id: string, input: TaskUpdateInput) {
-    return updateTask(this.client, this.userId, id, input);
+    const result = await updateTask(this.client, this.userId, id, input);
+    this.onSaved?.("task", [id]);
+    return result;
   }
-  async createTaskDocument(id: string, input: TaskDocumentInput) { return createTaskDocument(this.client, this.userId, id, input); }
-  async linkTaskDocument(id: string, documentId: string) { return linkTaskDocument(this.client, this.userId, id, documentId); }
-  async unlinkTaskDocument(id: string, documentId: string) { return unlinkTaskDocument(this.client, this.userId, id, documentId); }
+  async createTaskDocument(id: string, input: TaskDocumentInput) {
+    const result = await createTaskDocument(this.client, this.userId, id, input);
+    this.onSaved?.("document", [result.document.id]);
+    return result;
+  }
+  async linkTaskDocument(id: string, documentId: string) {
+    const result = await linkTaskDocument(this.client, this.userId, id, documentId);
+    this.onSaved?.("document", [documentId]);
+    return result;
+  }
+  async unlinkTaskDocument(id: string, documentId: string) {
+    const result = await unlinkTaskDocument(this.client, this.userId, id, documentId);
+    this.onSaved?.("document", [documentId]);
+    return result;
+  }
 
   async deleteTask(id: string) {
     return deleteTask(this.client, this.userId, id);
@@ -848,29 +1009,34 @@ export class PostgresProjectReader implements ProjectReader {
   }
 }
 
+export async function insertProjectInTransaction(client: PoolClient, userId: string, input: ProjectCreateInput) {
+  const name = input.name == null ? "" : String(input.name).trim();
+  if (!name) throw new ProjectValidationError("Name can't be blank", { name: ["can't be blank"] });
+  const inserted = await client.query(
+    `INSERT INTO projects (user_id, name, description, outcome, last_activity_at, created_at, updated_at)
+     VALUES ($1::bigint, $2, $3, $4, NOW(), NOW(), NOW()) RETURNING id::text`,
+    [userId, name, String(input.description ?? ""), String(input.outcome ?? "")],
+  );
+  const projectId = inserted.rows[0].id as string;
+  const values: unknown[] = [];
+  const rows = DEFAULT_STATUS_OPTIONS.map((option, position) => {
+    const offset = values.length;
+    values.push(projectId, option.key, option.name, option.category, option.color, option.canonical, position);
+    return `($${offset + 1}::bigint, $${offset + 2}, $${offset + 3}, $${offset + 4}, $${offset + 5}, $${offset + 6}, $${offset + 7}, NOW(), NOW())`;
+  });
+  await client.query(
+    `INSERT INTO project_status_options
+      (project_id, key, name, category, color, canonical_status, position, created_at, updated_at)
+     VALUES ${rows.join(", ")}`,
+    values,
+  );
+  return projectId;
+}
+
 export async function createProject(client: PoolClient, userId: string, input: ProjectCreateInput) {
   await client.query("BEGIN");
   try {
-    const name = input.name == null ? "" : String(input.name).trim();
-    if (!name) throw new ProjectValidationError("Name can't be blank", { name: ["can't be blank"] });
-    const inserted = await client.query(
-      `INSERT INTO projects (user_id, name, description, outcome, last_activity_at, created_at, updated_at)
-       VALUES ($1::bigint, $2, $3, $4, NOW(), NOW(), NOW()) RETURNING id::text`,
-      [userId, name, String(input.description ?? ""), String(input.outcome ?? "")],
-    );
-    const projectId = inserted.rows[0].id as string;
-    const values: unknown[] = [];
-    const rows = DEFAULT_STATUS_OPTIONS.map((option, position) => {
-      const offset = values.length;
-      values.push(projectId, option.key, option.name, option.category, option.color, option.canonical, position);
-      return `($${offset + 1}::bigint, $${offset + 2}, $${offset + 3}, $${offset + 4}, $${offset + 5}, $${offset + 6}, $${offset + 7}, NOW(), NOW())`;
-    });
-    await client.query(
-      `INSERT INTO project_status_options
-        (project_id, key, name, category, color, canonical_status, position, created_at, updated_at)
-       VALUES ${rows.join(", ")}`,
-      values,
-    );
+    const projectId = await insertProjectInTransaction(client, userId, input);
     const payload = await new PostgresProjectReader(client, userId).show(projectId);
     await client.query("COMMIT");
     await emitProductEvent(client, userId, "project_created", { project_id: String(projectId) });
@@ -1161,7 +1327,7 @@ export async function ensureUserProvisioned(client: Pick<PoolClient, "query">, s
       return id;
     } catch (error) {
       try { await client.query("ROLLBACK"); } catch { /* already outside tx */ }
-      if (error instanceof SheetUnavailableError || error instanceof SheetConflictError || error instanceof AccountWithdrawnError || error instanceof RejoinRequiredError || error instanceof UserNotProvisionedError) throw error;
+      if (error instanceof ProtectionError || error instanceof ContentKeyError || error instanceof SheetUnavailableError || error instanceof SheetConflictError || error instanceof AccountWithdrawnError || error instanceof RejoinRequiredError || error instanceof UserNotProvisionedError) throw error;
       if (isUniqueViolation(error) && attempt < PROVISION_MAX_ATTEMPTS - 1) continue;
       throw error;
     }
@@ -1189,10 +1355,10 @@ export async function withProjectReader<T>(env: Env, session: AuthenticatedSessi
     try {
       const user = await client.query("SELECT id::text FROM users WHERE supabase_id = $1::uuid LIMIT 1", [session.subject]);
       const userId = user.rows[0]?.id ?? await provisionUserWithWriter(env, session);
-      return await fn(new PostgresProjectReader(client, userId, (env.FRONTEND_URLS ?? "http://localhost:3000").split(",").map(value=>value.trim()).filter(Boolean)));
+      return await fn(new PostgresProjectReader(client, userId, (env.FRONTEND_URLS ?? "http://localhost:3000").split(",").map(value=>value.trim()).filter(Boolean), { session, secret: env.CONTENT_PROTECTION_KEY }));
     } finally { client.release(); }
   } catch (error) {
-    if (error instanceof SheetUnavailableError || error instanceof SheetConflictError || error instanceof AccountWithdrawnError || error instanceof RejoinRequiredError || error instanceof UserNotProvisionedError || error instanceof ProjectNotFoundError || error instanceof ProjectForbiddenError
+    if (error instanceof ReviewShareError || error instanceof ProtectionError || error instanceof ContentKeyError || error instanceof SheetUnavailableError || error instanceof SheetConflictError || error instanceof AccountWithdrawnError || error instanceof RejoinRequiredError || error instanceof UserNotProvisionedError || error instanceof ProjectNotFoundError || error instanceof ProjectForbiddenError
       || error instanceof OwnedProjectNotFoundError || error instanceof DocumentNotFoundError || error instanceof DocumentConflictError || error instanceof DocumentValidationError
       || error instanceof AccessibleProjectNotFoundError || error instanceof TaskNotFoundError
       || error instanceof ProjectInviteForbiddenError || error instanceof ProjectInviteNotFoundError
@@ -1201,13 +1367,14 @@ export async function withProjectReader<T>(env: Env, session: AuthenticatedSessi
       || error instanceof ChannelInviteForbiddenError || error instanceof ChannelInviteNotFoundError
       || error instanceof ChannelMemberNotFoundError
       || error instanceof JournalEntryFilterError || error instanceof JournalEntryNotFoundError
+      || error instanceof TemplateError
       || error instanceof FocusSessionNotFoundError || error instanceof FollowPeerNotFoundError) throw error;
     logUnhandledError("reader request", error);
     throw new DatabaseUnavailableError();
   } finally { await pool.end(); }
 }
 
-export async function withProjectWriter<T>(env: Env, session: AuthenticatedSession, fn: (writer: ProjectReader) => Promise<T>): Promise<T> {
+export async function withProjectWriter<T>(env: Env, session: AuthenticatedSession, fn: (writer: ProjectReader) => Promise<T>, ctx?: ContextExecution): Promise<T> {
   if (!env.HYPERDRIVE_WRITER?.connectionString) throw new DatabaseUnavailableError();
   const pool = new Pool({ connectionString: env.HYPERDRIVE_WRITER.connectionString, ...WORKER_PG_POOL_OPTIONS });
   try {
@@ -1215,11 +1382,12 @@ export async function withProjectWriter<T>(env: Env, session: AuthenticatedSessi
     try {
       const user = await client.query("SELECT id::text FROM users WHERE supabase_id = $1::uuid LIMIT 1", [session.subject]);
       const userId = user.rows[0]?.id ?? await ensureUserProvisioned(client, session);
-      return await fn(new PostgresProjectReader(client, userId, (env.FRONTEND_URLS ?? "http://localhost:3000").split(",").map(value=>value.trim()).filter(Boolean)));
+      return await fn(new PostgresProjectReader(client, userId, (env.FRONTEND_URLS ?? "http://localhost:3000").split(",").map(value=>value.trim()).filter(Boolean), { session, secret: env.CONTENT_PROTECTION_KEY },
+        (kind,ids) => scheduleSavedContext(env,ctx,userId,kind,ids)));
     } finally { client.release(); }
   } catch (error) {
-    if (error instanceof SheetUnavailableError || error instanceof SheetConflictError || error instanceof AccountWithdrawnError || error instanceof RejoinRequiredError || error instanceof UserNotProvisionedError || error instanceof ProjectNotFoundError || error instanceof ProjectForbiddenError
-      || error instanceof RegistrationError || error instanceof CalendarMemoError || error instanceof CalendarSharingError || error instanceof CalendarListNotFoundError || error instanceof CalendarListValidationError
+    if (error instanceof ReviewShareError || error instanceof ProtectionError || error instanceof ContentKeyError || error instanceof SheetUnavailableError || error instanceof SheetConflictError || error instanceof AccountWithdrawnError || error instanceof RejoinRequiredError || error instanceof UserNotProvisionedError || error instanceof ProjectNotFoundError || error instanceof ProjectForbiddenError
+      || error instanceof TemplateError || error instanceof RegistrationError || error instanceof CalendarMemoError || error instanceof CalendarSharingError || error instanceof CalendarListNotFoundError || error instanceof CalendarListValidationError
       || error instanceof CalendarEventNotFoundError || error instanceof CalendarEventValidationError
       || error instanceof CalendarParticipantNotFoundError || error instanceof CalendarResponseRequestError
       || error instanceof ProjectBoardOrderError
@@ -1261,9 +1429,23 @@ export async function withAnonymousProjectReader<T>(env: Env, fn: (reader: Proje
       return await fn(new PostgresProjectReader(client, ""));
     } finally { client.release(); }
   } catch (error) {
-    if (error instanceof RegistrationError || error instanceof ProjectInviteNotFoundError || error instanceof ChannelInviteNotFoundError
+    if (error instanceof ReviewShareError || error instanceof TemplateError || error instanceof RegistrationError || error instanceof ProjectInviteNotFoundError || error instanceof ChannelInviteNotFoundError
       || error instanceof PublicPostNotFoundError || error instanceof PublicProfileNotFoundError
       || error instanceof PeopleInviteNotFoundError) throw error;
+    throw new DatabaseUnavailableError();
+  } finally { await pool.end(); }
+}
+
+// Anonymous capability writes must not resolve/provision a browser user.
+export async function withAnonymousReviewWriter<T>(env: Env, fn: (writer: ProjectReader) => Promise<T>): Promise<T> {
+  if (!env.HYPERDRIVE_WRITER?.connectionString) throw new DatabaseUnavailableError();
+  const pool = new Pool({ connectionString: env.HYPERDRIVE_WRITER.connectionString, ...WORKER_PG_POOL_OPTIONS });
+  try {
+    const client = await pool.connect();
+    try { return await fn(new PostgresProjectReader(client, "")); }
+    finally { client.release(); }
+  } catch (error) {
+    if (error instanceof ReviewShareError) throw error;
     throw new DatabaseUnavailableError();
   } finally { await pool.end(); }
 }

@@ -26,7 +26,8 @@ function sessionPayload(row: QueryResultRow, includeUser = false, includeTask = 
   const payload: Record<string, unknown> = {
     id: String(row.id), status: row.status, planned_seconds: Number(row.planned_seconds), elapsed_seconds: elapsed,
     started_at: iso(row.started_at), paused_at: iso(row.paused_at), ended_at: iso(row.ended_at),
-    channel: row.channel_id == null ? null : {
+    intention: row.channel_slug == null ? null : row.intention ?? null,
+    channel: row.channel_slug == null ? null : {
       id: Number(row.channel_id), name: row.channel_name, slug: row.channel_slug, color: row.channel_color,
     },
     task: includeTask && row.task_id != null ? { id: String(row.task_id), title: row.task_title } : null,
@@ -46,6 +47,9 @@ const SESSION_SELECT = `SELECT f.*, CURRENT_TIMESTAMP AS current_at,
   t.title AS task_title
   FROM focus_sessions f
   LEFT JOIN channels c ON c.id = f.channel_id
+    AND (c.user_id = f.user_id OR EXISTS (
+      SELECT 1 FROM channel_memberships cm WHERE cm.channel_id = c.id AND cm.user_id = f.user_id
+    ))
   LEFT JOIN tasks t ON t.id = f.task_id`;
 
 function tokyoDate(now: Date): string {
@@ -98,7 +102,7 @@ export async function queryFocusSessions(
 ) {
   let channelId: string | undefined;
   if (options.channelSlug?.trim()) {
-    const channel = await client.query(`SELECT c.id::text FROM channels c
+    const channel = await client.query(`SELECT c.id::text, CURRENT_TIMESTAMP AS _read_at FROM channels c
       WHERE c.slug = $2 AND (c.user_id = $1::bigint OR EXISTS (
         SELECT 1 FROM channel_memberships access_cm
         WHERE access_cm.channel_id = c.id AND access_cm.user_id = $1::bigint
@@ -115,11 +119,14 @@ export async function queryFocusSessions(
       c.name AS channel_name, c.slug AS channel_slug, c.color AS channel_color,
       u.username, u.display_name
       FROM focus_sessions f
-      LEFT JOIN channels c ON c.id = f.channel_id
+      JOIN channels c ON c.id = f.channel_id AND (c.user_id = $2::bigint OR EXISTS (
+        SELECT 1 FROM channel_memberships viewer WHERE viewer.channel_id = c.id AND viewer.user_id = $2::bigint
+      ))
       JOIN users u ON u.id = f.user_id
-      JOIN channel_memberships cm ON cm.user_id = u.id AND cm.channel_id = f.channel_id
-      WHERE cm.channel_id = $1::bigint AND f.status IN ('running', 'paused')
-      ORDER BY f.started_at`, [channelId]);
+      LEFT JOIN channel_memberships cm ON cm.user_id = u.id AND cm.channel_id = f.channel_id
+      WHERE f.channel_id = $1::bigint AND (cm.channel_id = $1::bigint OR c.user_id = f.user_id)
+        AND f.status IN ('running', 'paused')
+      ORDER BY f.started_at`, [channelId, userId]);
     activeMembers = members.rows.map((row) => sessionPayload(row, true, false));
   }
   const response: Record<string, unknown> = {
@@ -128,6 +135,16 @@ export async function queryFocusSessions(
   };
   if (options.includeSummary) response.summary = await focusSummary(client, userId, now);
   return response;
+}
+
+function shortLine(field: "intention" | "completion_note", value: unknown) {
+  if (value === undefined) return null;
+  if (typeof value !== "string" || value.includes("\0")) {
+    throw new FocusSessionValidationError({ [field]: ["must be text"] });
+  }
+  const line = value.trim().replace(/[\r\n\u2028\u2029]/g, " ");
+  if ([...line].length > 60) throw new FocusSessionValidationError({ [field]: ["maximum 60 characters"] });
+  return line || null;
 }
 
 function optionalId(value: unknown): string | undefined {
@@ -149,6 +166,7 @@ export async function createFocusSession(client: PoolClient, userId: string, inp
   if (!Number.isInteger(plannedSeconds) || plannedSeconds < 300 || plannedSeconds > 7_200) {
     throw new FocusSessionValidationError({ planned_seconds: ["must be in 300..7200"] });
   }
+  const intention = shortLine("intention", input.intention);
   const channelId = optionalId(input.channel_id);
   const taskId = optionalId(input.task_id);
   await client.query("BEGIN");
@@ -169,9 +187,9 @@ export async function createFocusSession(client: PoolClient, userId: string, inp
       if (!task.rows[0]) throw new FocusSessionNotFoundError(String(input.task_id));
     }
     const inserted = await client.query(`INSERT INTO focus_sessions
-      (user_id, channel_id, task_id, planned_seconds, status, started_at, created_at, updated_at)
-      VALUES ($1::bigint, $2::bigint, $3::bigint, $4::integer, 'running', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-      RETURNING id::text`, [userId, channelId, taskId, plannedSeconds]);
+      (user_id, channel_id, task_id, planned_seconds, intention, status, started_at, created_at, updated_at)
+      VALUES ($1::bigint, $2::bigint, $3::bigint, $4::integer, $5, 'running', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+      RETURNING id::text`, [userId, channelId, taskId, plannedSeconds, channelId ? intention : null]);
     const row = await sessionById(client, userId, String(inserted.rows[0].id));
     await client.query("COMMIT");
     return { data: sessionPayload(row) };
@@ -185,13 +203,18 @@ export async function createFocusSession(client: PoolClient, userId: string, inp
 }
 
 export async function transitionFocusSession(
-  client: PoolClient, userId: string, id: string, action: "pause" | "resume" | "complete",
+  client: PoolClient, userId: string, id: string, action: "pause" | "resume" | "complete", completionNote?: unknown,
 ) {
+  const note = shortLine("completion_note", completionNote);
   if (!/^\d+$/.test(id)) throw new FocusSessionNotFoundError(id);
   await client.query("BEGIN");
   try {
     const locked = await client.query(
-      "SELECT * FROM focus_sessions WHERE id = $1::bigint AND user_id = $2::bigint FOR UPDATE", [id, userId],
+      `SELECT f.*, f.channel_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM channels c WHERE c.id=f.channel_id AND (c.user_id=f.user_id OR EXISTS (
+          SELECT 1 FROM channel_memberships cm WHERE cm.channel_id=c.id AND cm.user_id=f.user_id
+        ))
+      ) AS departed FROM focus_sessions f WHERE f.id = $1::bigint AND f.user_id = $2::bigint FOR UPDATE OF f`, [id, userId],
     );
     const current = locked.rows[0];
     if (!current) throw new FocusSessionNotFoundError(id);
@@ -210,11 +233,16 @@ export async function transitionFocusSession(
           WHERE id = $1::bigint AND user_id = $2::bigint`, [id, userId]);
       }
     } else if (current.status !== "completed") {
+      // After leaving, only allow stopping the now personal timer, never posting to the room.
+      if (current.departed && note) throw new FocusSessionNotFoundError(id);
       await client.query(`UPDATE focus_sessions SET status = 'completed',
+        completion_note = $3, channel_id = CASE WHEN $4 THEN NULL ELSE channel_id END,
+        intention = CASE WHEN $4 THEN NULL ELSE intention END,
         duration_seconds = LEAST(planned_seconds, GREATEST(
           FLOOR(EXTRACT(EPOCH FROM ((CASE WHEN status = 'paused' THEN paused_at ELSE CURRENT_TIMESTAMP END) - started_at)))::integer - paused_seconds, 0
         )), ended_at = CURRENT_TIMESTAMP, paused_at = NULL, updated_at = CURRENT_TIMESTAMP
-        WHERE id = $1::bigint AND user_id = $2::bigint`, [id, userId]);
+        WHERE id = $1::bigint AND user_id = $2::bigint`,
+      [id, userId, current.channel_id ? note : null, !!current.departed]);
     }
     const row = await sessionById(client, userId, id);
     await client.query("COMMIT");

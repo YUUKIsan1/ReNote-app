@@ -18,6 +18,10 @@ export interface DocumentProject {
 }
 
 export interface DocumentItem {
+  offline_pending?: boolean
+  protection_enabled?: boolean
+  locked?: boolean
+  unlocked_until?: number
   content_format?: "page" | "sheet"
   id: string
   title: string

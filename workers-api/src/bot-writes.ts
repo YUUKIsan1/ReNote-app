@@ -1,3 +1,6 @@
+import { botVisibility } from "./bot-visibility.ts";
+import { inspectReferenceLines } from "../../shared/bot-references.ts";
+import { recordDocumentRevision } from "./document-revisions.ts";
 import { z } from "zod";
 import type { PoolClient } from "pg";
 export { botWritesEnabled } from "./bot-controls.ts";
@@ -38,8 +41,9 @@ const statusFields = {
 export const draftWriteSchema = z.strictObject(draftFields);
 export const statusWriteSchema = z.strictObject(statusFields);
 export const linkedRequestIdHint = "bot_request_idを付けて依頼を完了するときは、request_idにlist_bot_requestsで取得したその依頼のwrite_request_idを渡してください。";
+export const linkedProjectHint = "依頼の下書きは同じ項目のproject_idをそのまま渡し、nullのときだけ省略する。再試行でもbot_request_idとrequest_idの組を維持し、単独の下書きとして保存しない。";
 const linkedRequestId = requestId.describe(linkedRequestIdHint);
-export const linkedDraftWriteSchema = z.strictObject({ ...draftFields, request_id: linkedRequestId, bot_request_id: requestId.optional() });
+export const linkedDraftWriteSchema = z.strictObject({ ...draftFields, project_id: draftFields.project_id.describe(linkedProjectHint), request_id: linkedRequestId, bot_request_id: requestId.optional() });
 export const linkedStatusWriteSchema = z.strictObject({ ...statusFields, request_id: linkedRequestId, bot_request_id: requestId.optional() });
 // append-only tools. Cell values are re-validated by the shared sheet parser against the stored columns.
 const SECTION_BODY_BYTES = 16 * 1024;
@@ -82,6 +86,11 @@ export class BotWriteError extends Error {
     this.code = code;
   }
 }
+class LinkedProjectMismatch extends BotWriteError {
+  constructor() {
+    super("request_id_conflict");
+  }
+}
 export class LinkedRequestIdMismatch extends BotWriteError {
   constructor() {
     super("request_id_conflict");
@@ -95,6 +104,7 @@ export type AppendTool = "append_sheet_rows" | "append_document_section";
 export function botWriteHint(error: BotWriteError, tool: Tool | AppendTool,
   available: { documents: boolean; tasks: boolean; received: boolean }): string | undefined {
   if (error instanceof LinkedRequestIdMismatch) return linkedRequestIdHint;
+  if (error instanceof LinkedProjectMismatch) return linkedProjectHint;
   switch (error.code) {
     case "version_conflict": {
       const task = tool === "set_task_status";
@@ -160,9 +170,10 @@ async function ownedTask(client: Client, session: BotSession, taskId: string) {
   if (!before.rows[0]) throw new BotWriteError("target_unavailable");
   const projectId = before.rows[0].project_id;
   if (projectId) await ownedProject(client, session, projectId);
+  const visible = await botVisibility(client);
   const locked = await client.query(
     `SELECT t.id::text,t.status,t.project_id::text,${VERSION("t")} AS version
-    FROM tasks t WHERE t.id=$1::bigint AND t.user_id=$2::bigint AND t.project_id IS NOT DISTINCT FROM $3::bigint FOR UPDATE`,
+    FROM tasks t WHERE t.id=$1::bigint AND t.user_id=$2::bigint AND t.project_id IS NOT DISTINCT FROM $3::bigint AND ${visible.task("t")} FOR UPDATE`,
     [taskId, session.userId, projectId],
   );
   if (!locked.rows[0]) throw new BotWriteError("target_unavailable");
@@ -218,7 +229,7 @@ export async function runBotWrite(
       const loadRequest = async (filter: string) => {
         const requestSql =
           `SELECT operation, source_kind, source_task_id::text, source_document_id::text, project_id::text, source_version, target_status,
-            write_request_id::text, state, expires_at > clock_timestamp() AS actionable
+            write_request_id::text, state, instruction, expires_at > clock_timestamp() AS actionable
            FROM bot_requests WHERE id=$1::uuid AND user_id=$2::bigint AND connection_id=$3::uuid${filter}`;
         // Update policies expose only pending rows, so a completed replay is not visible FOR UPDATE.
         const locked = await client.query(`${requestSql} FOR UPDATE`, [botRequestId, session.userId, session.connectionId]);
@@ -243,7 +254,8 @@ export async function runBotWrite(
         loaded = await loadRequest("");
       }
       const request = loaded.request;
-      if (!request || (request.state === "pending" && !loaded.pendingVisible)) throw new BotWriteError("request_unavailable");
+      if (!request || (request.state === "pending" && (!loaded.pendingVisible || inspectReferenceLines(request.instruction ?? "").needsEdit)))
+        throw new BotWriteError("request_unavailable");
       linkedRequest = request;
       if (request.write_request_id !== input.request_id) throw new LinkedRequestIdMismatch();
       if (request.operation !== tool)
@@ -253,7 +265,7 @@ export async function runBotWrite(
           request.target_status !== input.status || request.source_version !== input.expected_version)
           throw new BotWriteError("request_id_conflict");
       } else if ((request.project_id ?? null) !== (input.project_id ?? null)) {
-        throw new BotWriteError("request_id_conflict");
+        throw new LinkedProjectMismatch();
       }
     }
     const found = await client.query(
@@ -269,13 +281,18 @@ export async function runBotWrite(
       throw new BotWriteError("request_id_conflict");
     if (!receipt && linkedRequest && linkedRequest.state !== "pending") throw new BotWriteError("request_unavailable");
     if (!receipt && linkedRequest && !linkedRequest.actionable) throw new BotWriteError("request_expired");
-    if (!receipt && linkedRequest) {
+    // Lock the project before its source task, matching task moves and deletion.
+    if ("title" in input && input.project_id) await ownedProject(client, session, input.project_id);
+    if (linkedRequest && (!receipt || "title" in input)) {
       const sourceId = linkedRequest.source_kind === "task" ? linkedRequest.source_task_id : linkedRequest.source_document_id;
       const table = linkedRequest.source_kind === "task" ? "tasks" : "documents";
+      const visible = await botVisibility(client);
       const live = await client.query(
         `SELECT 1 FROM ${table} s WHERE s.id=$1::bigint AND s.user_id=$2::bigint
            AND s.project_id IS NOT DISTINCT FROM $3::bigint
-           AND ($3::bigint IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.id=$3::bigint AND p.user_id=$2::bigint))`,
+           AND ${visible.source(linkedRequest.source_kind)}
+           AND ($3::bigint IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.id=$3::bigint AND p.user_id=$2::bigint))
+           ${"title" in input ? "FOR SHARE OF s" : ""}`,
         [sourceId, session.userId, linkedRequest.project_id],
       );
       if (!live.rows[0]) throw new BotWriteError("request_unavailable");
@@ -284,13 +301,13 @@ export async function runBotWrite(
     if ("task_id" in input)
       current = await ownedTask(client, session, input.task_id);
     else {
-      if (input.project_id)
-        await ownedProject(client, session, input.project_id);
       if (receipt) {
         deniedTarget = { type: "document", id: receipt.id };
+        const visible = await botVisibility(client);
         const target = await client.query(
           `SELECT id FROM documents WHERE id=$1::bigint AND user_id=$2::bigint
-          AND project_id IS NOT DISTINCT FROM $3::bigint FOR SHARE`,
+          AND project_id IS NOT DISTINCT FROM $3::bigint
+          AND ${visible.document("documents")} FOR SHARE`,
           [receipt.id, session.userId, input.project_id ?? null],
         );
         if (!target.rows[0]) throw new BotWriteError("target_unavailable");
@@ -340,10 +357,11 @@ export async function runBotWrite(
     } else if ("title" in input) {
       const inserted = await client.query(
         `INSERT INTO documents AS d
-        (user_id,project_id,title,excerpt,document_type,document_kind,post_format,publication_status,generated_at,created_at,updated_at)
-        VALUES ($1::bigint,$2::bigint,$3,$4,'draft','knowledge','article','draft',NOW(),NOW(),NOW())
+        (user_id,project_id,title,excerpt,source_task_id,document_type,document_kind,post_format,publication_status,generated_at,created_at,updated_at)
+        VALUES ($1::bigint,$2::bigint,$3,$4,$5::bigint,'draft','knowledge','article','draft',NOW(),NOW(),NOW())
         RETURNING d.id::text,d.publication_status AS status,${VERSION("d")} AS version`,
-        [session.userId, input.project_id ?? null, input.title, input.body],
+        [session.userId, input.project_id ?? null, input.title, input.body,
+          linkedRequest?.source_kind === "task" ? linkedRequest.source_task_id : null],
       );
       result = dto(tool, inserted.rows[0]);
       summary = { connection_id: session.connectionId, changed: true };
@@ -468,9 +486,10 @@ export async function runBotAppend(
     if (receipt && (receipt.tool !== tool || receipt.fingerprint !== fingerprint))
       throw new BotWriteError("request_id_conflict");
     // Owner's Document in an owner Project (or unfiled). Anything else is indistinguishable from absent.
+    const visible = await botVisibility(client);
     const owned = await client.query(
       `SELECT d.content_format,d.publication_status FROM documents d
-       WHERE d.id=$1::bigint AND d.user_id=$2::bigint
+       WHERE d.id=$1::bigint AND d.user_id=$2::bigint AND ${visible.document("d")}
          AND (d.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.id=d.project_id AND p.user_id=$2::bigint))`,
       [receipt ? receipt.id : input.document_id, session.userId],
     );
@@ -482,11 +501,12 @@ export async function runBotAppend(
     }
     if (botRequestId) {
       const request = await client.query(
-        `SELECT state, expires_at > clock_timestamp() AS actionable FROM bot_requests
+        `SELECT state, instruction, expires_at > clock_timestamp() AS actionable FROM bot_requests
          WHERE id=$1::uuid AND user_id=$2::bigint AND connection_id=$3::uuid`,
         [botRequestId, session.userId, session.connectionId],
       );
-      if (!request.rows[0] || request.rows[0].state !== "pending") throw new BotWriteError("request_unavailable");
+      if (!request.rows[0] || request.rows[0].state !== "pending" || inspectReferenceLines(request.rows[0].instruction ?? "").needsEdit)
+        throw new BotWriteError("request_unavailable");
       if (!request.rows[0].actionable) throw new BotWriteError("request_expired");
     }
     const format = tool === "append_sheet_rows" ? "sheet" : "page";
@@ -513,7 +533,7 @@ export async function runBotAppend(
     } else {
       const locked = await client.query(
         `SELECT ${VERSION("d")} AS version, octet_length(coalesce(d.excerpt,'')) AS body_bytes FROM documents d
-         WHERE d.id=$1::bigint AND d.user_id=$2::bigint AND d.content_format='page' AND d.publication_status='draft'
+         WHERE d.id=$1::bigint AND d.user_id=$2::bigint AND d.content_format='page' AND d.publication_status='draft' AND ${visible.document("d")}
            AND (d.project_id IS NULL OR EXISTS(SELECT 1 FROM projects p WHERE p.id=d.project_id AND p.user_id=$2::bigint))
          FOR UPDATE OF d`,
         [input.document_id, session.userId],
@@ -522,10 +542,11 @@ export async function runBotAppend(
       if (locked.rows[0].version !== input.expected_version) throw new BotWriteError("version_conflict");
       const appendedBytes = bytes(section);
       if (Number(locked.rows[0].body_bytes) + appendedBytes > DOCUMENT_BODY_BYTES) throw new BotWriteError("document_too_large");
+      await recordDocumentRevision(client, session.userId, input.document_id, "bot");
       // Append only: the stored prefix is concatenated server-side, never re-sent or rewritten.
       const updated = await client.query(
         `UPDATE documents d SET excerpt=coalesce(d.excerpt,'') || $3, updated_at=NOW()
-         WHERE d.id=$1::bigint AND d.user_id=$2::bigint AND d.content_format='page' AND d.publication_status='draft'
+         WHERE d.id=$1::bigint AND d.user_id=$2::bigint AND d.content_format='page' AND d.publication_status='draft' AND ${visible.document("d")}
          RETURNING ${VERSION("d")} AS version`,
         [input.document_id, session.userId, section],
       );

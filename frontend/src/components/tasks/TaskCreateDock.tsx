@@ -12,14 +12,14 @@ import {
   type TaskCreateDraft,
 } from "@/lib/tasks/create-draft"
 
-export function TaskCreateDock() {
+export function TaskCreateDock({ owner }: { owner: string }) {
   const pathname = usePathname()
   const router = useRouter()
   const [draft, setDraft] = useState<TaskCreateDraft | null>(null)
 
   useEffect(() => {
     function sync() {
-      setDraft(readTaskCreateDraft(window.sessionStorage))
+      setDraft(readTaskCreateDraft(owner))
     }
 
     sync()
@@ -29,7 +29,7 @@ export function TaskCreateDock() {
       window.removeEventListener(TASK_CREATE_DRAFT_CHANGED_EVENT, sync)
       window.removeEventListener("storage", sync)
     }
-  }, [])
+  }, [owner])
 
   if (!shouldShowTaskCreateDock(pathname, draft) || !draft) return null
 
@@ -55,7 +55,7 @@ export function TaskCreateDock() {
         <button
           aria-label="下書きを破棄"
           className="action-icon-danger shrink-0"
-          onClick={() => clearTaskCreateDraft(window.sessionStorage)}
+          onClick={() => clearTaskCreateDraft(owner)}
           type="button"
         >
           <X aria-hidden className="h-4 w-4" />

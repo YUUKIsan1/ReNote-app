@@ -69,18 +69,18 @@ test("quick memo create completes even when the telemetry insert fails", async (
 });
 
 test("memo update changes only an owned memo and keeps project_id when omitted", async () => {
-  const client = clientWith([[{ id: 9 }], [row]]);
+  const client = clientWith([[], [{ id: "9" }], [{ id: 9 }], [row], []]);
   await updateMemo(client, "7", "9", { memo_text: "updated" });
-  assert.match(client.calls[0].text, /WHERE id = \$1::bigint AND user_id = \$2::bigint/);
-  assert.match(client.calls[0].text, /CASE WHEN \$4::boolean THEN \$5::bigint ELSE project_id END/);
-  assert.deepEqual(client.calls[0].values, ["9", "7", "updated", false, null]);
+  assert.match(client.calls[2].text, /WHERE id = \$1::bigint AND user_id = \$2::bigint/);
+  assert.match(client.calls[2].text, /CASE WHEN \$4::boolean THEN \$5::bigint ELSE project_id END/);
+  assert.deepEqual(client.calls[2].values, ["9", "7", "updated", false, null]);
 });
 
 test("memo update can attach an owned project without clearing omitted fields", async () => {
-  const client = clientWith([[{ id: 3 }], [{ id: 9 }], [row]]);
+  const client = clientWith([[{ id: 3 }], [], [{ id: "9" }], [{ id: 9 }], [row], []]);
   await updateMemo(client, "7", "9", { memo_text: "updated", project_id: "3" });
   assert.deepEqual(client.calls[0].values, ["3", "7"]);
-  assert.deepEqual(client.calls[1].values, ["9", "7", "updated", true, "3"]);
+  assert.deepEqual(client.calls[3].values, ["9", "7", "updated", true, "3"]);
 });
 
 test("memo delete locks ownership before removing Rails-dependent records", async () => {
@@ -88,7 +88,7 @@ test("memo delete locks ownership before removing Rails-dependent records", asyn
   await deleteMemo(client, "7", "9");
   assert.deepEqual(client.calls.map((call) => call.text.trim().split(/\s+/).slice(0, 3).join(" ")), [
     "BEGIN",
-    "SELECT id FROM",
+    "SELECT id, protection_enabled",
     "UPDATE tasks SET",
     "DELETE FROM memo_channels",
     "DELETE FROM channel_suggestion_rejections",
@@ -105,7 +105,7 @@ test("memo delete rejects inaccessible ids before touching related records", asy
   await assert.rejects(deleteMemo(client, "7", "9"), MemoNotFoundError);
   assert.deepEqual(client.calls.map((call) => call.text.trim()), [
     "BEGIN",
-    "SELECT id FROM memos WHERE id = $1::bigint AND user_id = $2::bigint FOR UPDATE",
+    "SELECT id, protection_enabled FROM memos WHERE id = $1::bigint AND user_id = $2::bigint FOR UPDATE",
     "ROLLBACK",
   ]);
 });
@@ -116,7 +116,7 @@ test("memo delete rolls back when dependent cleanup fails", async () => {
     calls,
     async query(text, values) {
       calls.push({ text, values });
-      if (text.startsWith("SELECT id FROM memos")) return { rows: [{ id: 9 }] };
+      if (text.startsWith("SELECT id, protection_enabled FROM memos")) return { rows: [{ id: 9 }] };
       if (text.startsWith("DELETE FROM memo_comments")) throw new Error("cleanup failed");
       return { rows: [] };
     },
@@ -181,4 +181,36 @@ test("memo delegate rejects missing or foreign memos before locking task usage",
   await assert.rejects(delegateMemo(client, "7", "9"), MemoNotFoundError);
   assert.equal(client.calls.some((call) => call.text.includes("FROM users")), false);
   assert.equal(client.calls.at(-1).text, "ROLLBACK");
+});
+
+test("personal memo pages keep microseconds and use ID to resolve ties", async () => {
+  const stamp = "2026-09-18T00:00:00.123456Z";
+  const client = clientWith([[{ ...row, cursor_created_at: stamp }, { ...row, id: 8 }], [{ ...row, id: 8 }]]);
+  const first = await queryMemos(client, "7", { limit: 1, quick: true, q: "50%" });
+  assert.equal(first.memos.length, 1);
+  const { decodeCursor } = await import("../src/cursor.ts");
+  const cursor = decodeCursor(first.next_cursor);
+  assert.deepEqual(cursor, { timestamp: stamp, id: "9" });
+  const last = await queryMemos(client, "7", { limit: 1, quick: true, cursor, q: "50%" });
+  assert.equal(last.memos[0].id, "8");
+  assert.equal(last.next_cursor, null);
+  const { text, values } = client.calls[1];
+  assert.match(text, /m[.]user_id = [$]1::bigint AND m[.]status = 'stored'/);
+  assert.match(text, /ORDER BY m[.]created_at DESC, m[.]id DESC/);
+  assert.match(text, /[(]m[.]created_at, m[.]id[)] </);
+  assert.match(text, /protection_label/);
+  assert.doesNotMatch(text, /p[.]name ILIKE/);
+  assert.deepEqual(values.slice(-2), [stamp, "9"]);
+});
+
+test("legacy unpaged memo clients can still filter the 51st row locally", async () => {
+  const rows = Array.from({ length: 51 }, (_, i) => ({ ...row, id: 100 - i,
+    memo_text: i === 50 ? "旧画面の検索結果" : "recent", cursor_created_at: "2026-12-27T01:02:03.123456Z" }));
+  const client = clientWith([rows, rows]);
+  const legacy = await queryMemos(client, "7", {});
+  assert.equal(legacy.memos.filter(m => m.memo_text.includes("検索結果")).length, 1);
+  assert.equal(client.calls[0].values[2], null);
+  const quick = await queryMemos(client, "7", { quick: true });
+  assert.equal(quick.memos.length, 50);
+  assert.ok(quick.next_cursor);
 });

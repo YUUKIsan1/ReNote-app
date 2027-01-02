@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import test from "node:test";
+import { Pool } from "pg";
+import { DatabaseUnavailableError } from "../src/db.ts";
 import { handleBotMcp } from "../src/bot-mcp.ts";
 import { AuthenticationError } from "../src/auth.ts";
-import { useBotConnection } from "../src/bot-connections.ts";
+import { useBotConnection, withBotConnection } from "../src/bot-connections.ts";
 const subject = "2f1cc6e1-8f0b-4db9-929f-511e157fe821";
 const connectionId = "4f1cc6e1-8f0b-4db9-929f-511e157fe821";
 const identity = () => ({
@@ -44,6 +47,7 @@ function fixture(scopes = ["tasks:read"]) {
   };
   const client = {
     async query(sql, values) {
+      if (sql.includes("AS lineage")) return { rows: [{lineage:false}] };
       calls.push({ sql, values });
       return { rows: [] };
     },
@@ -178,12 +182,12 @@ test("MCP rechecks the SQL connection on the same valid credential after revocat
     let taskReads = 0;
     const client = {
       async query(sql) {
-        if (sql.includes("SELECT u.id::text FROM users")) return { rows: [{ id: "42" }] };
-        if (sql.includes("SELECT id::text, scopes FROM bot_connections")) {
+        if (sql.includes("FROM bot_connections c")) {
+          assert.match(sql, /FROM users u/);
           assert.equal(events.at(-1).action, "request_received");
           connectionChecks++;
           assert.match(sql, /revoked_at IS NULL/);
-          return { rows: revoked ? [] : [{ id: connectionId, scopes: ["tasks:read"] }] };
+          return { rows: revoked ? [] : [{ user_id: "42", scopes: ["tasks:read"] }] };
         }
         if (sql.includes("FROM tasks t")) taskReads++;
         return { rows: [] };
@@ -512,6 +516,7 @@ test("bot request tools stay hidden unless the dedicated flag and scope are both
   assert.deepEqual(await names(enabled.env, enabled.run), ["list_tasks", "list_bot_requests", "create_document_draft"]);
   const requestTool=(await message(await handleBotMcp(rpc("tools/list"),enabled.env,enabled.run))).result.tools.find(tool=>tool.name==="list_bot_requests");
   assert.match(requestTool.description, /受信.*view=completed.*result_id.*result_status/);
+  assert.match(requestTool.description, /移動.*閉鎖.*保護/);
   assert.match(requestTool.description, /result_statusは依頼完了時点の値/);
   assert.match(requestTool.description,/Task本文は目的・判断\/問題\/成果・作成時の説明だけ/);
   assert.match(requestTool.description,/関連資料は含まない/);
@@ -755,6 +760,103 @@ async function discover(f) {
   return { instructions: result.instructions, tools };
 }
 
+test("a linked project mismatch keeps the request pair instead of suggesting an unlinked draft", async () => {
+  const f = workflowFixture(["bot_requests:read", "documents:draft:create"]);
+  const { instructions, tools } = await discover(f);
+  const draft = tools.find(tool => tool.name === "create_document_draft");
+  const request_id = crypto.randomUUID(), bot_request_id = crypto.randomUUID();
+  for (const [project, supplied] of [["12345", {}], [null, {project_id: "12345"}]]) {
+    f.client.query = async sql => ({ rows: sql.includes("FROM bot_requests WHERE")
+      ? [{ operation: draft.name, write_request_id: request_id, project_id: project, state: "pending" }] : [] });
+    const args = { request_id, bot_request_id, title: "テスト", body: "本文", ...supplied };
+    const { result } = await message(await handleBotMcp(rpc("tools/call", {name: draft.name, arguments: args}), f.env, f.run));
+    assert.equal(result.isError, true);
+    assert.equal(result.content[0].text, "request_id_conflict");
+    const hint = result.content[1].text;
+    assert.doesNotMatch(hint, /別のUUID|12345/);
+    assert.ok(!hint.includes(request_id) && !hint.includes(bot_request_id));
+    for (const text of [instructions, draft.description, draft.inputSchema.properties.project_id.description, hint]) {
+      assert.match(text, /project_id.*null.*省略/);
+      assert.match(text, /bot_request_id.*request_id.*維持/);
+    }
+  }
+});
+
+test("draft guidance checks reference limits before style and verifies unchanged requirements on redo", async () => {
+  const f = workflowFixture(["documents:read", "bot_requests:read", "documents:draft:create"]);
+  const { instructions, tools } = await discover(f);
+  const describe = name => tools.find(tool => tool.name === name).description;
+  assert.match(instructions, /list_bot_requests[\s\S]*参照範囲[\s\S]*get_style_note/);
+  for (const text of [instructions, describe("get_style_note"), describe("list_bot_requests")]) {
+    assert.match(text, /前稿だけ.*他の資料.*不要.*get_style_note.*呼ばない/);
+    assert.doesNotMatch(text, /最初に読む本人|最初にget_style_note/);
+  }
+  for (const text of [instructions, describe("create_document_draft")]) {
+    assert.match(text, /保存前.*必須条件.*日時.*手順.*文字数/);
+    assert.match(text, /初稿.*同じ事実.*一度.*明示.*繰り返し/);
+    assert.match(text, /やり直し.*明示.*変更.*元依頼.*維持/);
+    assert.match(text, /短縮.*前稿.*文字数.*短く/);
+    assert.match(text, /元依頼.*操作.*順番.*前稿.*復元/);
+    assert.match(text, /短縮.*工程.*省略しない/);
+    assert.match(text, /前提操作.*最終操作.*両方/);
+    assert.match(text, /短縮.*敬語.*重複/);
+    assert.match(text, /文字数指定.*本文.*実測.*範囲外.*再計測/);
+    assert.match(text, /両立できない.*保存せず.*確認/);
+  }
+  assert.match(describe("list_bot_requests"), /元依頼.*維持/);
+  assert.equal(f.calls.length, 0);
+});
+
+test("draft guidance states each unknown once and gathers unconfirmed points in both delivery locations", async () => {
+  const f = workflowFixture(["documents:read", "bot_requests:read", "documents:draft:create"]);
+  const { instructions, tools } = await discover(f);
+  const draft = tools.find(tool => tool.name === "create_document_draft");
+  // Evidence can be missing on a first draft or on a redo, so both are covered.
+  const clauses = [
+    /初稿でも修正稿でも.*同じ不明点・確認できない事項.*言い換えや別の見出し.*下書き全体で一度だけ/,
+    /資料が不足.*依頼された事項のうち確認できないもの.*一つの文または一つの確認事項にまとめる/,
+    /根拠がないこと自体.*本文やまとめの各所で繰り返さず/,
+    /依頼されていない不明点を追加しない/,
+    /依頼者が明示した繰り返しや指定の形式・必須手順は残す/,
+    /保存前に下書き全体を読み直し、重複があればまとめる/,
+  ];
+  for (const text of [instructions, draft.description]) {
+    for (const clause of clauses) assert.match(text, clause);
+    // Shortening removes duplicated wording; it never asks to restate an unknown.
+    assert.doesNotMatch(text, /不明点.*(繰り返す|再度|それぞれ述べ)/);
+    assert.match(text, /短縮.*敬語.*重複.*短く/);
+  }
+  assert.equal(instructions.split("同じ不明点・確認できない事項").length - 1, 1);
+  assert.equal(f.calls.length, 0);
+});
+
+test("task, resume and context reads respect reference limits without document access", async () => {
+  for (const scope of ["tasks:read", "resume:read", "context:read"]) {
+    const f = workflowFixture(["bot_requests:read", scope]);
+    if (scope === "context:read") f.env.MCP_CONTEXT_PACK_ENABLED = "true";
+    const { instructions, tools } = await discover(f);
+    assert.equal(tools.some(tool => tool.name === "get_context_pack"), scope === "context:read");
+    const requests = tools.find(tool => tool.name === "list_bot_requests");
+    for (const text of [instructions, requests.description]) {
+      assert.match(text, /範囲外の資料は一覧も本文も取得しない/);
+      assert.doesNotMatch(text, /get_document|get_style_note|スタイルノート/);
+    }
+  }
+});
+
+test("request guidance does not advertise unavailable reads or draft writes", async () => {
+  for (const grant of [["bot_requests:read"], ["documents:draft:create"], ["bot_requests:read", "documents:read"]]) {
+    const f = workflowFixture(grant);
+    f.env.MCP_STYLE_NOTE_ENABLED = "false";
+    const { instructions, tools } = await discover(f);
+    const text = [instructions, ...tools.map(t => t.description)].join("\n");
+    assert.doesNotMatch(text, /get_style_note|スタイルノート/);
+    if (!grant.includes("documents:read")) assert.doesNotMatch(text, /get_document/);
+    if (!grant.includes("documents:draft:create")) assert.doesNotMatch(text, /保存前に.*必須条件/);
+    if (!grant.includes("bot_requests:read")) assert.doesNotMatch(text, /reply_to_result_id|やり直し/);
+  }
+});
+
 test("initialize describes available steps only, including the previous draft and explicit references", async () => {
   const scopes = ["tasks:read", "documents:read", "documents:append", "bot_requests:read", "documents:draft:create", "tasks:status:update"];
   const { instructions, tools } = await discover(workflowFixture(scopes));
@@ -829,4 +931,192 @@ test("write and append failures preserve the code, with safe operation-specific 
   await check("append_document_section", { ...section, body: "あ".repeat(5500) }, "document_too_large", /16KiB.*64KiB/);
   await check("append_sheet_rows", rows, "version_conflict", /get_document.*revision.*同じrequest_id/);
   await check("append_sheet_rows", rows, "invalid_rows", /get_document.*sheet.columns.*列ID.*型.*選択肢/);
+});
+
+test("context packs require new consent and request grants before any data SQL", async () => {
+  const invoke = async (f, args) => message(await handleBotMcp(rpc("tools/call",
+    { name: "get_context_pack", arguments: args }), f.env, f.run));
+  const direct = { scope: { task_id: "7" } };
+  for (const [scopes, flag] of [[["documents:read", "tasks:read", "bot_requests:read"], "true"], [["tasks:read", "context:read"], "false"]]) {
+    const f = workflowFixture(scopes);
+    f.env.MCP_CONTEXT_PACK_ENABLED = flag;
+    const { instructions, tools } = await discover(f);
+    assert.ok(!tools.some(t => t.name === "get_context_pack"));
+    assert.doesNotMatch(instructions, /get_context_pack/);
+    const denied = await invoke(f, direct);
+    assert.ok(denied.error || denied.result?.isError);
+    assert.equal(f.calls.length, 0);
+  }
+  const f = workflowFixture(["context:read"]);
+  f.env.MCP_CONTEXT_PACK_ENABLED = "true";
+  const { tools } = await discover(f);
+  assert.equal(tools.find(t => t.name === "get_context_pack")?.annotations.readOnlyHint, true);
+  assert.match(tools.find(t => t.name === "get_context_pack").description, /retry_after_seconds/);
+  assert.match((await discover(f)).instructions, /retry_after_seconds.*同じ.*index_pending.*最大5回.*index_propagating.*最大5回.*合計10回/);
+  for (const args of [{ bot_request_id: crypto.randomUUID() }, { ...direct, document_ids: ["42"] }, {}, { scope: { project_id: "5" } }]) {
+    const denied = await invoke(f, args);
+    assert.ok(denied.error || denied.result?.isError);
+    assert.equal(f.calls.length, 0);
+  }
+  const received = workflowFixture(["context:read", "bot_requests:read"]);
+  received.env.MCP_CONTEXT_PACK_ENABLED = "true";
+  assert.match((await discover(received)).instructions, /list_bot_requests[\s\S]*参照範囲[\s\S]*get_context_pack[\s\S]*bot_request_id/);
+  const missing = await invoke(received, { bot_request_id: crypto.randomUUID() });
+  assert.equal(missing.result.isError, true);
+  assert.equal(received.calls.length, 1);
+  assert.ok(received.calls[0].values.includes(connectionId));
+  assert.ok(received.calls[0].values.includes(subject));
+  f.client.query = async sql => ({ rows: sql.includes("AS match_rank") ? [
+    { kind: "task", id: "7", title: "記事", body: "記事の目的", updated_at: "2026-12-01T01:00:00Z", task_id: "7" },
+  ] : [{ title: "記事", task_id: "7" }] });
+  const result = await invoke(f, direct);
+  assert.equal(JSON.parse(result.result.content[0].text).items[0].excerpt, "記事の目的");
+});
+
+test("context timing: opt-in measures one pack through commit without inputs or identifiers", async t => {
+  let clock=0;
+  t.mock.method(performance,"now",()=>clock);
+  const f=workflowFixture(["context:read"]);
+  f.env.MCP_CONTEXT_PACK_ENABLED="true";
+  const token={...identity(),scopes:["context:read"]};
+  f.env.BOT_AUTH.verifyAccessToken=async()=>{clock+=37;return token};
+  const run=async (_env,token,required,callback,options)=>{
+    assert.equal(options.pipeline,true);
+    const db={query:async sql=>{
+      if(sql.includes("FROM bot_connections c")&&sql.includes("FOR SHARE OF c")){
+        clock+=9;
+        return {rows:[{user_id:"42",scopes:required}]};
+      }
+      if(sql.includes("AS match_rank")){
+        clock+=28;
+        return {rows:[{kind:"task",id:"7",task_id:"7",body:"private-body",title:"private-title"}]};
+      }
+      if(sql.includes("AS installed")){clock+=13;return {rows:[{task_id:"7",title:"private-title"}]} }
+      if(sql==="COMMIT")clock+=19;
+      return {rows:[]};
+    }};
+    return useBotConnection(db,token,required,callback,options);
+  };
+  const invoke=()=>handleBotMcp(rpc("tools/call",{name:"get_context_pack",
+    arguments:{scope:{task_id:"7"},query:"private-input"}}),f.env,run);
+  await observed(async events=>{
+    for(const flag of [undefined,"false","true"]){
+      f.env.MCP_DIAGNOSTICS_ENABLED=flag;
+      const res=await invoke();
+      assert.equal(res.status,200);
+      assert.match((await message(res)).result.content[0].text,/private-body/);
+    }
+    const timings=events.filter(e=>e.event==="context_pack_timing");
+    assert.equal(timings.length,1);
+    const [m]=timings;
+    assert.equal(m.outcome,"ok");
+    assert.equal(m.auth_ms,37);
+    assert.equal(m.grant_ms,9);
+    assert.equal(m.anchor_ms,13);
+    assert.equal(m.rank_ms,28);
+    assert.equal(m.commit_ms,19);
+    assert.equal(m.total_ms,106);
+    for(const [key,value] of Object.entries(m)){
+      if(!["event","outcome"].includes(key))assert.ok(key.endsWith("_ms")&&Number.isSafeInteger(value)&&value>=0,key);
+    }
+    assert.doesNotMatch(JSON.stringify(m),/private|subject|request_id|fixture|connection_id|select /i);
+    await discover(f);
+    assert.equal(events.filter(e=>e.event==="context_pack_timing").length,1);
+  });
+  t.mock.method(console,"info",()=>{throw Error("log unavailable")});
+  assert.match((await message(await invoke())).result.content[0].text,/private-body/);
+});
+
+test("context timing: an unavailable grant produces no successful pack or private log fields", async ()=>{
+  const f=workflowFixture(["context:read"]);
+  Object.assign(f.env,{MCP_CONTEXT_PACK_ENABLED:"true",MCP_DIAGNOSTICS_ENABLED:"true"});
+  await observed(async events=>{
+    const res=await handleBotMcp(rpc("tools/call",{name:"get_context_pack",arguments:{scope:{task_id:"7"}}}),
+      f.env,async()=>{throw Error("private database details")});
+    assert.equal(res.status,503);
+    assert.deepEqual(events.filter(e=>e.event==="context_pack_timing").map(e=>e.outcome),["failed"]);
+    assert.doesNotMatch(JSON.stringify(events),/private database/);
+  });
+});
+
+test("MCP pipeline sends setup in order, drains errors, and never enters the callback on failure", async ()=>{
+  for(const fail of [0,1,2,-1]){
+    const sent=[],settled=[];
+    let entered=false;
+    const client={pipeline:true,query:async sql=>{
+      const i=sent.length;
+      sent.push(sql);
+      await new Promise(resolve=>setImmediate(resolve));
+      settled.push(i);
+      if(i===fail)throw Error("setup "+i);
+      return {rows:[{user_id:"42",scopes:["context:read"]}]};
+    }};
+    const result=useBotConnection(client,{...identity(),scopes:["context:read"]},["context:read"],async()=>{
+      assert.deepEqual(settled,[0,1,2]);
+      entered=true;
+    },{pipeline:true}).then(()=>null,e=>e);
+    const batch=sent.slice();
+    const error=await result;
+    assert.equal(batch.length,3);
+    assert.match(batch[0],/^BEGIN/);
+    assert.match(batch[1],/pg_advisory_xact_lock_shared/);
+    assert.match(batch[2],/FOR SHARE OF c/);
+    assert.equal(entered,fail===-1);
+    assert.equal(sent[3],fail===-1?"COMMIT":"ROLLBACK");
+    assert.equal(error?.message,fail>=0?"setup "+fail:undefined);
+  }
+});
+
+test("MCP pipeline handles a socket closed by a query timeout without an uncaught error", async t=>{
+  // Exercise pg's real timeout and Pool lifecycle. Acknowledge startup
+  // with ReadyForQuery, then leave every pipelined command unanswered.
+  class SilentSocket extends EventEmitter {
+    writable=true;
+    connect(){setImmediate(()=>this.emit("connect"))}
+    setNoDelay(){}
+    setKeepAlive(){}
+    write(){
+      if(!this.started){
+        this.started=true;
+        setImmediate(()=>this.emit("data",Buffer.from([90,0,0,0,5,73])));
+      }
+      return true;
+    }
+    destroy(){
+      if(this.closed)return;
+      this.closed=true;
+      process.nextTick(()=>this.emit("close"));
+    }
+    end(){this.destroy()}
+  }
+  const socket=new SilentSocket();
+  const connect=Pool.prototype.connect;
+  t.mock.method(Pool.prototype,"connect",function(...args){
+    Object.assign(this.options,{stream:socket,query_timeout:35,ssl:false});
+    return connect.apply(this,args);
+  });
+  let entered=false;
+  await assert.rejects(withBotConnection({HYPERDRIVE_WRITER:{connectionString:"postgres://localhost/noop"}},
+    {...identity(),scopes:["context:read"]},["context:read"],async()=>{entered=true},{pipeline:true}), DatabaseUnavailableError);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(socket.started,true);
+  assert.equal(socket.closed,true);
+  assert.equal(entered,false);
+});
+
+test("context timing: a failed search is not counted as response serialization", async t=>{
+  const f=workflowFixture(["context:read"]);
+  Object.assign(f.env,{MCP_CONTEXT_PACK_ENABLED:"true",MCP_DIAGNOSTICS_ENABLED:"true"});
+  let clock=0;
+  t.mock.method(performance,"now",()=>clock);
+  f.client.query=async()=>{clock+=410;throw Error("private failure")};
+  await observed(async events=>{
+    const msg=await message(await handleBotMcp(rpc("tools/call",{
+      name:"get_context_pack",arguments:{scope:{task_id:"7"}}}),f.env,f.run));
+    assert.equal(msg.result.isError,true);
+    const [record]=events.filter(e=>e.event==="context_pack_timing");
+    assert.equal(record.outcome,"failed");
+    assert.equal(record.anchor_ms,410);
+    assert.equal(record.serialize_ms,0);
+  });
 });

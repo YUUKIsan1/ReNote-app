@@ -1,3 +1,4 @@
+import { botVisibility } from "./bot-visibility.ts";
 import { z } from "zod";
 import type { PoolClient } from "pg";
 import type { BotSession } from "./types.ts";
@@ -43,6 +44,7 @@ export async function queryBotTasks(
   afterId: string | null = null,
 ) {
   requireScope(session, "tasks:read");
+  const visible = await botVisibility(client);
   const result = await client.query(
     `SELECT t.id::text, left(t.title, 200) AS title, length(t.title) > 200 AS title_truncated,
        t.status, t.project_id::text, to_char(t.scheduled_at, ${STAMP}) || 'Z' AS scheduled_at,
@@ -50,7 +52,7 @@ export async function queryBotTasks(
      FROM tasks t
      WHERE t.user_id = $1::bigint AND (t.project_id IS NULL OR EXISTS (
        SELECT 1 FROM projects p WHERE p.id = t.project_id AND p.user_id = $1::bigint))
-       AND ($2::bigint IS NULL OR t.project_id = $2::bigint)
+       AND ${visible.task("t")} AND ($2::bigint IS NULL OR t.project_id = $2::bigint)
        AND ($3::text IS NULL OR t.status = $3::text)
        AND ($4::bigint IS NULL OR t.id < $4::bigint)
      ORDER BY t.id DESC LIMIT $5::int`,
@@ -81,22 +83,23 @@ export async function queryBotTasks(
 export async function queryBotResumeCards(client: Client, session: BotSession) {
   requireScope(session, "resume:read");
   // Dedicated owner-only inputs: Home deliberately includes memberships and must stay unchanged.
+  const visible = await botVisibility(client);
   const result = await client.query(
     `WITH owned_projects AS MATERIALIZED (
        SELECT id, left(name,200) AS name, length(name) > 200 AS name_truncated FROM projects WHERE user_id = $1::bigint
      ), owned_tasks AS MATERIALIZED (
        SELECT t.id,t.project_id,left(t.title,200) AS title,length(t.title)>200 AS title_truncated,
          t.status,t.scheduled_at,t.updated_at
-       FROM tasks t JOIN owned_projects p ON p.id=t.project_id WHERE t.user_id=$1::bigint
+       FROM tasks t JOIN owned_projects p ON p.id=t.project_id WHERE t.user_id=$1::bigint AND ${visible.task("t")}
      ), task_stats AS (
        SELECT project_id, count(*) FILTER (WHERE status IN ('pending','in_progress','waiting_approval','revising','failed'))::int AS remaining,
          max(updated_at) AS latest_at FROM owned_tasks GROUP BY project_id
      ), memo_stats AS (
        SELECT m.project_id,count(*) FILTER (WHERE m.status='suggested')::int AS suggested,max(m.created_at) AS latest_at
-       FROM memos m JOIN owned_projects p ON p.id=m.project_id WHERE m.user_id=$1::bigint GROUP BY m.project_id
+       FROM memos m JOIN owned_projects p ON p.id=m.project_id WHERE m.user_id=$1::bigint AND NOT m.protection_enabled GROUP BY m.project_id
      ), doc_stats AS (
        SELECT d.project_id,max(d.updated_at) AS latest_at
-       FROM documents d JOIN owned_projects p ON p.id=d.project_id WHERE d.user_id=$1::bigint GROUP BY d.project_id
+       FROM documents d JOIN owned_projects p ON p.id=d.project_id WHERE d.user_id=$1::bigint AND ${visible.document("d")} GROUP BY d.project_id
      )
      SELECT p.id::text AS project_id,p.name AS project_name,p.name_truncated,
        coalesce(overdue.id,active.id)::text AS task_id,coalesce(overdue.title,active.title) AS task_title,

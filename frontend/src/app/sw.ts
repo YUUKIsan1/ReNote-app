@@ -13,6 +13,9 @@ import type {
   SerwistGlobalConfig,
   StrategyHandler,
 } from "serwist"
+import { reviewNavigation } from "../lib/pwa/review-navigation"
+import { receiveShare } from "../lib/share/handoff"
+import { handleShareShell } from "../lib/pwa/share-shell"
 import {
   CACHE_LIMITS,
   classifySwRequest,
@@ -50,7 +53,38 @@ class ShellNavigationFirst extends NetworkFirst {
   }
 }
 
+function isReviewUrl(url: URL) {
+  return url.origin === self.location.origin && url.pathname.startsWith("/s/")
+}
+
 const runtimeCaching: RuntimeCaching[] = [
+  {
+    method: "POST",
+    matcher: ({ url }) => url.origin === self.location.origin && url.pathname === "/share/receive",
+    handler: ({ request }) => receiveShare(request),
+  },
+  {
+    matcher: ({ request, url }) => request.destination === "document" && isReviewUrl(url),
+    handler: reviewNavigation,
+  },
+  {
+    matcher: ({ request, url }) => routeOf(request, url) === "shell-nav" && /^\/share\/?$/.test(url.pathname),
+    handler: async ({ request }) => {
+      const cache = await caches.open("renote-share-shell-v1")
+      try {
+        return await handleShareShell(request, {
+          fetch: clean => fetch(clean),
+          match: key => cache.match(key),
+          put: (key, response) => cache.put(key, response),
+        })
+      } catch (error) {
+        if (request.destination !== "document") throw error
+        const offline = await serwist.matchPrecache("/~offline")
+        if (offline) return offline
+        throw error
+      }
+    },
+  },
   {
     // 画面枠だけのページ（/memos）: ネットワーク優先、オフラインならキャッシュから開き直せる。
     // 本文はクライアントで API から読むので、URL キーのキャッシュに他人の内容は入らない。
@@ -104,19 +138,25 @@ const serwist = new Serwist({
   precacheOptions: { cleanupOutdatedCaches: true },
   skipWaiting: false,
   clientsClaim: true,
-  navigationPreload: true,
+  // Preload bypasses the clean /share request and could fetch the original query.
+  navigationPreload: false,
   runtimeCaching,
   fallbacks: {
     entries: [
       {
         url: "/~offline",
-        matcher: ({ request }) => request.destination === "document",
+        matcher: ({ request }) => request.destination === "document" && !isReviewUrl(new URL(request.url)),
       },
     ],
   },
 })
 
 serwist.addEventListeners()
+
+// Serwist does not disable a previous registration's enabled preload when false.
+self.addEventListener("activate", (event) => {
+  event.waitUntil(self.registration.navigationPreload?.disable() ?? Promise.resolve())
+})
 
 function safeInternalUrl(raw: unknown): string {
   if (typeof raw !== "string") return "/"
@@ -176,12 +216,25 @@ self.addEventListener("sync", (event) => {
     self.clients
       .matchAll({ type: "window", includeUncontrolled: true })
       .then((clients) => {
-        for (const client of clients) client.postMessage({ type: "RENOTE_OUTBOX_FLUSH" })
+        for (const client of clients) {
+          if (!isReviewUrl(new URL(client.url))) client.postMessage({ type: "RENOTE_OUTBOX_FLUSH" })
+        }
       }),
   )
 })
 
 self.addEventListener("message", (event) => {
+  if (event.data?.type === "RENOTE_WARM_SHARE_SHELL") {
+    event.waitUntil((async () => {
+      const cache = await caches.open("renote-share-shell-v1")
+      await handleShareShell(new Request(new URL("/share", self.location.origin)), {
+        fetch: clean => fetch(clean),
+        match: key => cache.match(key),
+        put: (key, response) => cache.put(key, response),
+      })
+    })().catch(() => {}))
+    return
+  }
   if (event.data?.type !== "RENOTE_CLEAR_RUNTIME_CACHES") return
   event.waitUntil(
     self.caches

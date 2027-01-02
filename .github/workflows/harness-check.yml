@@ -32,6 +32,8 @@ jobs:
         run: bin/check
       - name: Lint frontend with no warnings
         run: pnpm -C frontend lint --max-warnings=0
+      - name: Check landing interactions and client navigation in Japanese and English
+        run: pnpm -C frontend test:landing
       - name: Check Workers-only frontend API routing
         run: pnpm -C frontend test:api-routing
       - name: Check authentication forms and Bot OAuth account confirmation
@@ -41,15 +43,33 @@ jobs:
       - name: Check mobile tabs, sidebar links, journal draft protection and schedule navigation
         run: |
           pnpm test:navigation
-          pnpm -C frontend exec node --experimental-strip-types --test src/lib/home/daily-document-entry-ui.test.ts
+          pnpm -C frontend exec node --experimental-strip-types --test src/lib/home/daily-document-entry-ui.test.ts src/lib/home/today-shipments.test.ts
+      - name: Check Home notice dates across time zones
+        run: |
+          for zone in UTC America/Los_Angeles Pacific/Kiritimati; do
+            TZ="$zone" pnpm -C frontend exec node --experimental-strip-types --test src/lib/home/announcement-dismissal.test.ts
+          done
       - name: Check global search interactions
         run: pnpm -C frontend exec node --experimental-strip-types --test src/lib/home/global-search.test.ts
       - name: Type-check service worker source
         run: pnpm -C frontend exec tsc --noEmit -p tsconfig.sw.json
       - name: Build frontend from the workspace lock
         run: pnpm -C frontend build
+      - name: Check the public reader without authentication settings
+        run: pnpm -C frontend exec node --test --test-name-pattern="a first visit" test/review-offline.test.mjs
+      - name: Check shared memo and task capture
+        run: pnpm -C frontend test:share
       - name: Check PWA offline and update behavior
         run: pnpm -C frontend test:pwa
+      # Next inlines public settings at build time. The real home needs
+      # client configuration even for anonymous visits. No live service is used.
+      - name: Build with public test settings for home navigation
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: https://auth.example.invalid
+          NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: public-test-fixture
+        run: pnpm -C frontend build
+      - name: Check first visits and offline review links in Chrome
+        run: pnpm -C frontend exec node --test test/review-offline.test.mjs
       - name: Check Bot passkey browser boundaries
         run: pnpm -C frontend test:bot
       - name: Check Bot request owner and assignee browser boundaries
@@ -65,9 +85,9 @@ jobs:
       - name: Check Sentry privacy and invite token masking
         run: pnpm -C frontend test:observability
       - name: Check Project list views and overview progress
-        run: pnpm -C frontend exec node --experimental-strip-types --test src/lib/projects/project-list-meta.test.ts src/lib/projects/overview-summary.test.ts src/lib/projects/home-view.test.ts src/lib/projects/project-list-ui.test.ts src/lib/projects/project-deletion-sync.test.ts src/lib/projects/delete-navigation.test.ts
+        run: pnpm -C frontend exec node --experimental-strip-types --test src/lib/projects/timeline.test.ts src/lib/projects/timeline-ui.test.ts src/lib/projects/project-list-meta.test.ts src/lib/projects/overview-summary.test.ts src/lib/projects/switcher-badges.test.ts src/lib/projects/home-view.test.ts src/lib/projects/project-list-ui.test.ts src/lib/projects/project-templates.test.ts src/lib/projects/project-deletion-sync.test.ts src/lib/projects/delete-navigation.test.ts
       - name: Check Project Document reader boundaries
-        run: pnpm -C frontend exec node --experimental-strip-types --test src/lib/projects/project-view.test.ts src/lib/projects/document-reader.test.ts src/lib/documents/sheet-save.test.ts src/lib/documents/sheet-import.test.ts src/lib/documents/sheet-columns.test.ts src/lib/documents/sheet-ui.test.ts src/lib/documents/markdown-export-ui.test.ts src/lib/projects/mobile-list-density-contract.test.ts src/lib/projects/mobile-detail.test.ts src/lib/projects/mobile-project-ui.test.ts
+        run: pnpm -C frontend exec node --experimental-strip-types --test src/lib/projects/project-view.test.ts src/lib/projects/document-reader.test.ts src/lib/documents/sheet-save.test.ts src/lib/documents/sheet-import.test.ts src/lib/documents/sheet-columns.test.ts src/lib/documents/sheet-ui.test.ts src/lib/documents/markdown-export-ui.test.ts src/lib/documents/review-blocks.test.ts src/lib/documents/review-routes.test.ts src/lib/documents/review-ui.test.ts src/lib/documents/review-layout.test.ts src/lib/projects/mobile-list-density-contract.test.ts src/lib/projects/mobile-detail.test.ts src/lib/projects/mobile-project-ui.test.ts
       - name: Check Task saving and popup list synchronization
         run: pnpm -C frontend exec node --experimental-strip-types --test src/lib/tasks/create-save.test.ts src/lib/tasks/task-list-sync.test.ts src/lib/tasks/simple-create.test.ts src/lib/tasks/create-draft.test.ts src/lib/tasks/create-form-contract.test.ts src/lib/tasks/status-select.test.ts src/lib/tasks/scheduled-at.test.ts
       - name: Check Workers API contracts and types

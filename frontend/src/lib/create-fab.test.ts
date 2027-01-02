@@ -43,6 +43,17 @@ describe("create FAB actions", () => {
     assert.equal(createFabMascotSrc(createFabMascotPose(true, true)), "/brand/mascot-wave.webp")
   })
 
+  it("hides the floating menu during channel focus setup and timing but keeps it on channel details", () => {
+    const channel = "/channels/example"
+    assert.equal(shouldShowCreateFab(channel), true)
+    assert.equal(shouldShowBotRequestMascot(channel), true)
+    for (const path of [`${channel}/focus`, `${channel}/focus/`]) {
+      assert.equal(shouldShowCreateFab(path), false)
+      assert.equal(shouldShowCreateFab(path, "", true), false)
+      assert.equal(shouldShowBotRequestMascot(path), false)
+    }
+  })
+
   it("stays out of the way on settings and focused create/edit routes", () => {
     assert.equal(shouldShowCreateFab("/settings"), false)
     assert.equal(shouldShowCreateFab("/settings/integrations"), false)
@@ -110,4 +121,12 @@ it("reserves mobile Home notice space beside the unchanged FAB and releases it o
   assert.ok(trigger, "find the FAB trigger")
   for (const expected of ["h-14", "w-14"])
     assert.ok(tokens(trigger[1]).has(expected), `FAB size must keep ${expected}; review notice clearance if changed`)
+})
+
+
+it("keeps the share capture form clear of floating creation and Bot menus", () => {
+  for (const path of ["/share", "/share/"]) {
+    assert.equal(shouldShowCreateFab(path), false)
+    assert.equal(shouldShowBotRequestMascot(path), false)
+  }
 })
