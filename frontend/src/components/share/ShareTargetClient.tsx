@@ -14,7 +14,7 @@ import {
 } from "@/lib/share/editor"
 import { SHARE_OWNER } from "@/lib/share/handoff"
 import { watchShareSession } from "@/lib/share/session"
-import { cleanShareBody, cleanShareText, readShareTarget, SHARE_LIMITS } from "@/lib/share/share-target"
+import { appendShareUrl, cleanShareBody, cleanShareText, readShareTarget, SHARE_LIMITS } from "@/lib/share/share-target"
 
 const field = "mt-2 min-h-11 w-full min-w-0 rounded-lg border border-border-default bg-primary px-3 py-3 text-base text-text-primary outline-none placeholder:text-text-muted focus-visible:border-brand focus-visible:ring-2 focus-visible:ring-brand/30"
 
@@ -94,7 +94,7 @@ export function ShareTargetClient() {
       else {
         // Keep the shared source URL even when the user edits the note body.
         const sourceUrl = draft?.url || draft?.externalUrl || ""
-        const source = [body, sourceUrl && !body.includes(sourceUrl) ? sourceUrl : ""].filter(Boolean).join("\n")
+        const source = appendShareUrl(body, sourceUrl)
         const externalUrl = draft?.url ? draft.externalUrl : draft?.externalUrl ?? readShareTarget(new URLSearchParams({ text: body })).externalUrl
         await createTask({ title, source_memo_text: source, delegation_type: "other", time_budget_minutes: 30, ...(externalUrl ? { external_url: externalUrl } : {}) }, owner)
       }

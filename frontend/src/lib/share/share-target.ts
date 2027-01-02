@@ -20,11 +20,33 @@ export function shareExternalUrl(value: string): string | null {
   }
 }
 
-// Suppress redundant fields without rewriting the shared text itself.
+// Compare whole, consecutive lines without rewriting the original body.
+function containsLines(text: string, field: string): boolean {
+  const block = (value: string) => "\n" + value.split("\n").map(line => line.trim()).join("\n") + "\n"
+  return block(text).includes(block(field))
+}
+
+function* embeddedUrls(text: string) {
+  for (const [url] of text.matchAll(/https?:\/\/[^\s<>"'\u3000-\u303f\uff08\uff09]+/gi)) {
+    yield url.replace(/[.,;!?]+$/, "")
+  }
+}
+
+export function appendShareUrl(body: string, url: string): string {
+  if (!url || containsLines(body, url)) return body
+  const target = shareExternalUrl(url)
+  if (target) {
+    for (const candidate of embeddedUrls(body)) {
+      if (shareExternalUrl(candidate) === target) return body
+    }
+  }
+  return body ? body + "\n" + url : url
+}
+
 function joinFields(title: string, text: string, url: string): string {
-  const includeTitle = title && !text.split("\n").some(line => line.trim() === title)
-  const includeUrl = url && title !== url && !text.includes(url)
-  return [includeTitle ? title : "", text, includeUrl ? url : ""].filter(Boolean).join("\n")
+  const includeTitle = title && !containsLines(text, title)
+  const body = [includeTitle ? title : "", text].filter(Boolean).join("\n")
+  return appendShareUrl(body, url)
 }
 
 export function readShareTarget(params: Pick<URLSearchParams, "get">) {
@@ -33,7 +55,7 @@ export function readShareTarget(params: Pick<URLSearchParams, "get">) {
   const text = raw.text.slice(0, SHARE_LIMITS.text)
   const url = raw.url.slice(0, SHARE_LIMITS.url)
   // A rejected explicit URL stays plain text; never silently substitute a different target.
-  const candidate = raw.url || (raw.text.match(/https?:\/\/[^\s<>"'\u3000-\u303f\uff08\uff09]+/i)?.[0] ?? "").replace(/[.,;!?]+$/, "")
+  const candidate = raw.url || embeddedUrls(raw.text).next().value || ""
   const externalUrl = shareExternalUrl(candidate)
   const memoText = joinFields(title, text, url).slice(0, SHARE_LIMITS.memo)
   const taskTitle = (title || text.trim().split("\n")[0].trim() || url).slice(0, SHARE_LIMITS.title)

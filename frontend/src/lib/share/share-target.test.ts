@@ -69,3 +69,30 @@ test("only overlapping fields are omitted; repeated steps, blanks and indentatio
   assert.equal(read({ title: "出発前", text, url: "https://example.com" }).memoText, text + "\nhttps://example.com")
   assert.equal(read({ title: "確認", text: "  作業\n\n  作業" }).memoText, "確認\n  作業\n\n  作業")
 })
+
+test("multiline titles match only a contiguous block of whole lines, preserving repeats", () => {
+  const title = "上巻\n下巻"
+  for (const text of ["上巻\n下巻\n上巻\n下巻", "序章\n  上巻\n下巻\n\n終章"]) {
+    assert.equal(read({ title, text }).memoText, text)
+  }
+  for (const text of ["上巻\n別章\n下巻", "上巻\n下巻の続き"]) {
+    assert.equal(read({ title, text }).memoText, title + "\n" + text)
+  }
+})
+
+test("share URLs compare complete paths, queries and fragments rather than prefixes", () => {
+  const url = "https://example.com/1"
+  for (const suffix of ["0", "/", "?a=2", "#section"]) {
+    const text = "参照 " + url + suffix
+    assert.equal(read({ text, url }).memoText, text + "\n" + url)
+  }
+  const text = "先に https://example.com/10 次に（https://example.com/1）。"
+  assert.equal(read({ text, url }).memoText, text)
+})
+
+test("equivalent source URLs are omitted without rewriting the original text", () => {
+  const url = "https://example.com/"
+  const text = "参照 https://EXAMPLE.com:443"
+  assert.equal(read({ text, url }).memoText, text)
+  assert.equal(read({ title: "https://example.com", url }).memoText, "https://example.com")
+})

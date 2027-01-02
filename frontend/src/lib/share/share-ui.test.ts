@@ -520,3 +520,29 @@ for (const [label, key] of [["メモに保存", "memo_text"], ["タスクとし�
     assert.equal(f.s.writes[0].input[key], text)
   })
 }
+
+test("memo retains a distinct share URL after a longer path in the preview", async t => {
+  const text = "読む https://example.com/10"
+  const url = "https://example.com/1"
+  const f = await fixture(t, { search: new URLSearchParams({ text, url }).toString() })
+  assert.equal(f.container.querySelector("textarea").value, text + "\n" + url)
+  await f.click("メモに保存")
+  assert.equal(f.s.writes[0].input.memo_text, text + "\n" + url)
+})
+
+test("task keeps a distinct source URL when the edited body has a longer path", async t => {
+  const url = "https://example.com/1"
+  const f = await fixture(t, { search: new URLSearchParams({ text: "参考", url }).toString() })
+  await f.input("textarea", "読む https://example.com/10")
+  await f.click("タスクとして保存")
+  assert.equal(f.s.writes[0].input.source_memo_text, "読む https://example.com/10\n" + url)
+  assert.equal(f.s.writes[0].input.external_url, url)
+})
+
+test("task does not append the normalized root URL to a text-only share", async t => {
+  const text = "読む https://example.com"
+  const f = await fixture(t, { search: new URLSearchParams({ text }).toString() })
+  await f.click("タスクとして保存")
+  assert.equal(f.s.writes[0].input.source_memo_text, text)
+  assert.equal(f.s.writes[0].input.external_url, "https://example.com/")
+})
