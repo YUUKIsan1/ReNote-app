@@ -1,6 +1,6 @@
 import { SHARE_TTL } from "./handoff.ts"
 import { readShareTarget } from "./share-target.ts"
-import { discardShare, pendingShare } from "./storage.ts"
+import { discardShare, pendingShare, scheduleShareExpiry } from "./storage.ts"
 
 export type SaveKind = "memo" | "task"
 type Save = { kind: SaveKind }
@@ -19,7 +19,7 @@ type Editor = {
 // One active handoff per tab, independent of AppShell's keyed subtree. Only
 // openEditor (after browser auth) creates state. Edits never enter storage.
 let current: Editor | null = null
-let timer: number | undefined
+let stopExpiry: (() => void) | undefined
 const listeners = new Set<() => void>()
 const expired = "共有内容の有効期限が切れました。もう一度共有してください。"
 
@@ -32,8 +32,8 @@ export function getEditor() { return current }
 
 function publish(next: Editor | null) {
   if (current?.expires !== next?.expires || current?.id !== next?.id) {
-    window.clearTimeout(timer)
-    if (next?.expires) timer = window.setTimeout(expireEditor, Math.max(0, next.expires - Date.now()))
+    stopExpiry?.()
+    stopExpiry = next?.expires ? scheduleShareExpiry(next.expires, expireEditor) : undefined
   }
   current = next
   listeners.forEach(listener => listener())

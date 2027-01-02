@@ -1,5 +1,5 @@
 import { SHARE_OWNER } from "./handoff.ts"
-import { discardShare, pendingShare } from "./storage.ts"
+import { discardShare, pendingShare, scheduleShareExpiry } from "./storage.ts"
 import { reconcileEditor } from "./editor.ts"
 
 // Only the account marker is shared across tabs. Never use it to authorize a save.
@@ -19,7 +19,7 @@ export function observeShareAccount(owner: string | null, signedOut: boolean) {
 export function watchPendingShare() {
   const pending = pendingShare()
   const check = () => { pendingShare() }
-  const timer = pending && window.setTimeout(check, Math.max(0, pending.expires - Date.now()))
+  const stopExpiry = pending && scheduleShareExpiry(pending.expires, check)
   const changed = (event: StorageEvent) => {
     if (event.key !== null && event.key !== SHARE_OWNER) return
     const owner = event.newValue
@@ -30,7 +30,7 @@ export function watchPendingShare() {
   window.addEventListener("storage", changed)
   window.addEventListener("pageshow", check)
   return () => {
-    if (timer !== null) window.clearTimeout(timer)
+    stopExpiry?.()
     window.removeEventListener("storage", changed)
     window.removeEventListener("pageshow", check)
   }
