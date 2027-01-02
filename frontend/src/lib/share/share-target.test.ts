@@ -62,3 +62,10 @@ test("share remains inside the actual app-lock boundary", () => {
   assert.equal(lockablePath("/share"), true)
   assert.equal(lockablePath("/share/"), true)
 })
+
+test("only overlapping fields are omitted; repeated steps, blanks and indentation survive", () => {
+  const text = "出発前\n  施錠確認\n\n帰宅後\n  施錠確認\n\t記録\n\t記録"
+  assert.equal(read({ text: text.replaceAll("\n", "\r\n") }).memoText, text)
+  assert.equal(read({ title: "出発前", text, url: "https://example.com" }).memoText, text + "\nhttps://example.com")
+  assert.equal(read({ title: "確認", text: "  作業\n\n  作業" }).memoText, "確認\n  作業\n\n  作業")
+})

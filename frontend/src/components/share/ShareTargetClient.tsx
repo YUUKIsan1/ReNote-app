@@ -14,7 +14,7 @@ import {
 } from "@/lib/share/editor"
 import { SHARE_OWNER } from "@/lib/share/handoff"
 import { watchShareSession } from "@/lib/share/session"
-import { cleanShareText, readShareTarget, SHARE_LIMITS } from "@/lib/share/share-target"
+import { cleanShareBody, cleanShareText, readShareTarget, SHARE_LIMITS } from "@/lib/share/share-target"
 
 const field = "mt-2 min-h-11 w-full min-w-0 rounded-lg border border-border-default bg-primary px-3 py-3 text-base text-text-primary outline-none placeholder:text-text-muted focus-visible:border-brand focus-visible:ring-2 focus-visible:ring-brand/30"
 
@@ -69,7 +69,7 @@ export function ShareTargetClient() {
 
   async function save(kind: SaveKind) {
     if (!owner || accountChanged || !entry || liveOwner.current !== owner) return
-    const body = cleanShareText(memoText).slice(0, SHARE_LIMITS.memo)
+    const body = cleanShareBody(memoText).slice(0, SHARE_LIMITS.memo)
     const title = cleanShareText(taskTitle).slice(0, SHARE_LIMITS.title)
     if ((kind === "memo" && !body) || (kind === "task" && !title)) return
     const attempt = beginSave(entry, kind)

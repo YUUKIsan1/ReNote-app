@@ -509,3 +509,14 @@ test("a different account in another tab clears edits even while the editor is a
   assert.equal(f.container.querySelector("textarea")?.value, "")
   assert.equal(win.sessionStorage.getItem("renote.share.pending"), null)
 })
+
+for (const [label, key] of [["メモに保存", "memo_text"], ["タスクとして保存", "source_memo_text"]]) {
+  test(label + " keeps repeated steps and indentation from preview to request", async t => {
+    const text = "出発前\n施錠確認\n\n帰宅後\n施錠確認\n  写真を撮る\n\t記録"
+    const f = await fixture(t, { search: new URLSearchParams({ text }).toString() })
+    assert.equal(f.container.querySelector("textarea").value, text)
+    await f.click(label)
+    assert.equal(f.s.writes.length, 1)
+    assert.equal(f.s.writes[0].input[key], text)
+  })
+}
