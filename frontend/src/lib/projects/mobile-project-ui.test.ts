@@ -636,8 +636,25 @@ async function typeSearch(f, value) {
   })
 }
 
-async function waitForSearch() {
-  await act(async () => new Promise(resolve => setTimeout(resolve, 300)))
+// Make list loads and retries outlast the fixture's initial render and click flushes.
+async function delayedMemoResponse(data) {
+  await new Promise(resolve => setTimeout(resolve, 160))
+  return jsonResponse(data)
+}
+
+async function waitForMemoUI(f, ready) {
+  const deadline = performance.now() + 5000
+  while (!ready() || f.container.querySelector('[role="status"][aria-busy="true"]')) {
+    assert.ok(performance.now() < deadline, "memo UI did not settle within 5 seconds")
+    await f.flush()
+  }
+}
+
+async function searchAndWait(f, value) {
+  const before = f.state.calls.length
+  await typeSearch(f, value)
+  // Do not mistake the previous results or the debounce interval for completion.
+  await waitForMemoUI(f, () => f.state.calls.slice(before).some(call => call.path === "/api/v1/memos/search"))
 }
 
 for (const memosPage of [true, false]) {
@@ -652,13 +669,13 @@ for (const memosPage of [true, false]) {
           if (!url.pathname.startsWith("/api/v1/memos")) return
           if (init.body) sent.push({ user: new Headers(init.headers).get("Authorization"), path: url.pathname })
           if (url.pathname.endsWith("/search")) return jsonResponse({ memos: [] })
-          if (!init.body && s.owner === "owner-a") return jsonResponse({
+          if (!init.body && s.owner === "owner-a") return delayedMemoResponse({
             memos: [{ id: "8", memo_text: "以前の記録", status: "stored", created_at: "2026-12-27T00:00:00Z" }],
           })
         }
       })
       if (!memosPage) await f.click("共通メモ入口")
-      await f.flush()
+      await waitForMemoUI(f, () => f.container.textContent.includes("以前の記録"))
       assert.match(f.container.textContent, /以前の記録/)
       await f.fill("利用者Aの下書き")
       await typeSearch(f, "利用者Aの検索語")
@@ -668,7 +685,7 @@ for (const memosPage of [true, false]) {
         t.after(() => { delete navigator.onLine })
       }
       if (action !== "search") await f.click("保存する")
-      await waitForSearch()
+      await waitForMemoUI(f, () => ![...f.container.querySelectorAll("textarea,input")].some(input => input.value.includes("利用者A")))
       assert.deepEqual(sent, [])
       assert.deepEqual(await listOutbox("owner-b"), [])
       assert.deepEqual(await listOutbox("owner-a"), [])
@@ -712,14 +729,17 @@ async function checkProtectedSearch(t, scenario) {
     s.indexed = true
     s.beforeRequest = async url => {
       if (offline) throw new TypeError("Failed to fetch")
-      if (url.pathname.endsWith("/search")) return jsonResponse({ memos: [locked], next_cursor: "private-cursor" })
+      if (url.pathname.endsWith("/search")) {
+        // Exercise a response that arrives after the former 300 ms fixed wait.
+        return delayedMemoResponse({ memos: [locked], next_cursor: "private-cursor" })
+      }
       const cursor = url.searchParams.get("cursor")
       if (cursor?.startsWith("bulk-")) return jsonResponse({ memos: Array.from({ length: 50 }, (_, n) =>
         ({ ...old, id: String(1000 + Number(cursor.slice(5)) * 50 + n), memo_text: "別のメモ" })) })
       return delayed ? pending.promise : jsonResponse({ memos: [old, { ...old, id: "79", memo_text: "他の記録" }] })
     }
   })
-  await f.flush()
+  await waitForMemoUI(f, () => f.container.textContent.includes("旧本文の秘密"))
   assert.match(f.container.textContent, /旧本文の秘密/)
   assert.match(JSON.stringify(await savedViews()), /旧本文の秘密/)
   let failed = false
@@ -738,8 +758,7 @@ async function checkProtectedSearch(t, scenario) {
   delayed = true
   const page = fetchQuickMemoPage("owner-a", "", "old-cursor", new AbortController().signal)
   await f.flush()
-  await typeSearch(f, "施錠後")
-  await waitForSearch()
+  await searchAndWait(f, "施錠後")
   assert.match(f.container.textContent, /施錠後の名前/)
   if (scenario === "write failure") assert.equal(failed, true)
   if (scenario === "eviction") {
@@ -759,13 +778,11 @@ async function checkProtectedSearch(t, scenario) {
   }
   assert.doesNotMatch(JSON.stringify(late), /旧本文/)
   offline = true
-  await typeSearch(f, "旧本文")
-  await waitForSearch()
+  await searchAndWait(f, "旧本文")
   assert.doesNotMatch(f.container.textContent, /旧本文の秘密/)
   assert.match(f.container.textContent, /オフライン/)
   if (scenario !== "normal") return
-  await typeSearch(f, "施錠後")
-  await waitForSearch()
+  await searchAndWait(f, "施錠後")
   assert.match(f.container.textContent, /施錠後の名前/)
 }
 
@@ -825,7 +842,7 @@ for (const action of ["search", "save", "offline", "queued"]) {
       f.state.owner = "owner-b"
       await act(async () => pending.resolve())
     }
-    await waitForSearch()
+    await waitForMemoUI(f, () => !f.container.querySelector('[role="dialog"]'))
     assert.deepEqual(sent, action === "queued" ? ["owner-a"] : [])
     assert.equal((await listOutbox("owner-a")).length, action === "queued" ? 1 : 0)
     assert.deepEqual(await listOutbox("owner-b"), [])
@@ -840,16 +857,17 @@ for (const reading of [false, true]) {
     const f = await fixture(t, s => {
       s.memosPage = true
       s.indexed = true
-      s.beforeRequest = async url => jsonResponse({ memos: [url.pathname.endsWith("/search") ?
+      s.beforeRequest = async url => delayedMemoResponse({ memos: [url.pathname.endsWith("/search") ?
         { ...originalMemo, protection_enabled: true, locked: true, protection_label: "施錠済み", memo_text: "施錠済み" } : originalMemo] })
     })
     const open = () => [...f.container.querySelectorAll("button")].find(b => b.textContent.includes("一覧の旧本文"))
+    await waitForMemoUI(f, open)
     assert.ok(open())
     if (reading) await act(async () => open().click())
     await f.click("共通メモ入口")
     const dialog = f.container.querySelector('[role="dialog"]')
     await typeSearch({ container: dialog }, "施錠")
-    await waitForSearch()
+    await waitForMemoUI(f, () => dialog.textContent.includes("施錠済み"))
     assert.match(dialog.textContent, /施錠済み/)
     await act(async () => dialog.querySelector('button[aria-label="閉じる"]').click())
     assert.doesNotMatch(f.container.textContent, /一覧の旧本文/)
@@ -871,22 +889,24 @@ for (const searching of [false, true]) {
         if (unavailable) throw new DOMException("storage unavailable", "UnknownError")
         return open.apply(this, args)
       })
-      s.beforeRequest = async () => jsonResponse({ memos: empty ? [] : [originalMemo] })
+      s.beforeRequest = async () => delayedMemoResponse({ memos: empty ? [] : [originalMemo] })
     })
     if (searching) {
+      await waitForMemoUI(f, () => f.container.textContent.includes(originalMemo.memo_text))
       unavailable = true
-      await typeSearch(f, "一覧")
-      await waitForSearch()
+      await searchAndWait(f, "一覧")
     }
+    await waitForMemoUI(f, () => [...f.container.querySelectorAll("button")].some(button => button.textContent.trim() === "もう一度試す"))
     assert.doesNotMatch(f.container.textContent, /まだメモはありません|一致するメモはありません|一覧の旧本文/)
     assert.match(f.container.textContent, /もう一度試す/)
     unavailable = false
     await f.click("もう一度試す")
+    await waitForMemoUI(f, () => f.container.textContent.includes(originalMemo.memo_text))
     assert.match(f.container.textContent, /一覧の旧本文/)
     empty = true
     if (searching) await typeSearch(f, "一致しない語")
     else await act(async () => { win.dispatchEvent(new win.Event("renote-outbox-flushed")) })
-    await waitForSearch()
+    await waitForMemoUI(f, () => /一致するメモはありません|まだメモはありません/.test(f.container.textContent))
     assert.match(f.container.textContent, searching ? /一致するメモはありません/ : /まだメモはありません/)
     assert.doesNotMatch(f.container.textContent, /もう一度試す/)
   })
