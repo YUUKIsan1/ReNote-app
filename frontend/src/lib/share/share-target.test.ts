@@ -123,3 +123,16 @@ test("a closing parenthesis inside an unwrapped URL never turns it into a shorte
   assert.equal(read({ text: "参照 " + url, url: "https://example.com/a" }).memoText, "参照 " + url + "\nhttps://example.com/a")
   assert.equal(read({ text: "https://name)@example.com/" }).externalUrl, null)
 })
+
+test("an opening parenthesis on a previous line cannot shorten or duplicate a URL", () => {
+  const url = "https://example.com/a)b"
+  const title = "半角の開始記号は『(』"
+  for (const gap of ["\n\n", "\n \t\n", "\r\n\r\n", "\n", "\u2028", "\u2029"]) {
+    const text = title + gap + "参照 " + url
+    assert.equal(read({ text }).externalUrl, url)
+    assert.equal(read({ text, url }).memoText, text.replaceAll("\r\n", "\n"))
+  }
+  assert.equal(read({ title, text: "参照 " + url, url }).memoText, title + "\n参照 " + url)
+  assert.equal(read({ text: title + "\n\nhttps://name)@example.com/" }).externalUrl, null)
+  assert.equal(read({ text: title + "\n\n[資料](https://example.com/a_(b))" }).externalUrl, "https://example.com/a_(b)")
+})

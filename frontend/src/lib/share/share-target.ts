@@ -27,10 +27,15 @@ function containsLines(text: string, field: string): boolean {
 }
 
 function* embeddedUrls(text: string) {
-  const token = /[()]|https?:\/\//gi
+  const token = /[()\n\u2028\u2029]|https?:\/\//gi
   let wrappers = 0
   let match
   while ((match = token.exec(text)) !== null) {
+    // Only parentheses on this line can enclose a URL.
+    if (match[0] === "\n" || match[0] === "\u2028" || match[0] === "\u2029") {
+      wrappers = 0
+      continue
+    }
     if (match[0] === "(") {
       wrappers++
       continue

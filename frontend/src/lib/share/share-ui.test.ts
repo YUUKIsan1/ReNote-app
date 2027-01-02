@@ -567,3 +567,19 @@ test("a text-only task excludes the wrapper from the link and keeps the original
   assert.equal(f.s.writes[0].input.external_url, url)
   assert.equal(f.s.writes[0].input.source_memo_text, text)
 })
+
+for (const [label, key] of [["メモに保存", "memo_text"], ["タスクとして保存", "source_memo_text"]]) {
+  for (const explicit of [false, true]) {
+    test(label + " ignores a previous paragraph's opening parenthesis " + (explicit ? "with source URL" : "in text alone"), async t => {
+      const url = "https://example.com/a)b"
+      const text = "半角の開始記号は『(』\n\n参照 " + url
+      const search = new URLSearchParams(explicit ? { text, url } : { text })
+      const f = await fixture(t, { search: search.toString() })
+      assert.equal(f.container.querySelector("textarea").value, text)
+      await f.click(label)
+      assert.equal(f.s.writes.length, 1)
+      assert.equal(f.s.writes[0].input[key], text)
+      if (key === "source_memo_text") assert.equal(f.s.writes[0].input.external_url, url)
+    })
+  }
+}
